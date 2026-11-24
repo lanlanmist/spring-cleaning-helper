@@ -608,14 +608,20 @@ class UIPanelsMixin:
         field(1, 1, "滚动后延时(ms)", "delay_scroll_settle")
         field(2, 0, "答题数量上限", "question_limit")
 
-        self.save_shots_var = tk.BooleanVar(value=False)
-        RoundCheck(parent, "保存每题判分截图", self.save_shots_var,
+        self.save_records_var = tk.BooleanVar(value=True)
+        RoundCheck(parent, "保存题目与答案（md + xlsx）", self.save_records_var,
                    command=self._save_params).pack(anchor="w", padx=10,
                                                    pady=(12, 0))
 
+        self.save_shots_var = tk.BooleanVar(value=False)
+        RoundCheck(parent, "保存每题判分截图", self.save_shots_var,
+                   command=self._save_params).pack(anchor="w", padx=10,
+                                                   pady=(4, 0))
+
         self._caption(parent, "· 操作间微延迟：每步点击之间的缓冲\n"
                               "· 滚动后延时：自动滚动全部结束后，等此时长再 OCR 识别答案\n"
-                              "· 判分截图存到以启动时间命名的文件夹",
+                              "· 每点一次「开始答题」建一个 screenshots/时间戳/ 目录，\n"
+                              "  内含 题目与答案.md/.xlsx；勾截图则另有 截图/ 子目录",
                       padx=12, pady=(10, 0))
 
     # ==================================================================

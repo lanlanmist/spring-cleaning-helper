@@ -1,0 +1,166 @@
+"""判分结果导出：一个任务一个目录，markdown 供细看、xlsx 供扫读。
+
+目录与文件规则（详见 docs/V4_PLAN.md 的 S2 段）：
+
+- 目录由调用方在「点击开始」那一刻创建并保留到任务结束；暂停 / 断线重连
+  继续写同一个目录，不新建。
+- markdown 每题立即追加，进程崩溃也只丢最后一题。
+- xlsx 每次 add 后整表原子重写（几十行几十毫秒），保证与 markdown 一致；
+  主文件被 Excel 占用时降级写到固定的备用文件名，释放后恢复。
+- 两个文件都在第一题落笔时才出现；整批 0 题时由调用方删除空目录。
+
+表头只留复习要用的列：序号 / 时间 / 题型 / 题干 / 正确答案。选项正文只写进
+markdown —— 光看「正确答案 A,C」而没有选项内容，复习时无法理解答案。
+"""
+
+import os
+import re
+import time
+
+MD_NAME = "题目与答案.md"
+XLSX_NAME = "题目与答案.xlsx"
+XLSX_BUSY_NAME = "题目与答案_占用中.xlsx"
+HEADERS = ("序号", "时间", "题型", "题干", "正确答案")
+COL_WIDTHS = (6, 10, 10, 80, 14)
+MAX_CELL_CHARS = 32000      # Excel 单元格上限 32767 字符，留余量
+MISSING_QUESTION = "（未采集到答题页内容）"
+MISSING_CORRECT = "（未识别到正确答案）"
+
+# 题干开头的题型标签：「[多选题]」「【判断题】」；白名单限定，避免把
+# 「[1] 下列…」这类题号当成题型。
+_QTYPE_RE = re.compile(
+    r"^\s*[\[【]\s*((?:单选|多选|判断|填空|问答|不定项)[^\]】]{0,4}?)\s*[\]】]\s*")
+
+
+def split_question(text):
+    """把题干开头的题型标签拆出来，返回 (题型, 正文)；无标签时题型为空串。"""
+    text = (text or "").strip()
+    match = _QTYPE_RE.match(text)
+    if not match:
+        return "", text
+    return match.group(1), text[match.end():].strip()
+
+
+class SessionExporter:
+    """把每题记录写进一个任务目录。
+
+    非线程安全：只在自动化工作线程里创建与调用，UI 线程不碰。
+    """
+
+    def __init__(self, run_dir, on_warn=None):
+        self.run_dir = run_dir
+        self.md_path = os.path.join(run_dir, MD_NAME)
+        self.xlsx_path = os.path.join(run_dir, XLSX_NAME)
+        self.records = []
+        self._warn = on_warn or (lambda msg: None)
+        self._xlsx_blocked = False       # 主文件被占用后改走备用名
+        self._missing_warned = False     # openpyxl 缺失只提示一次
+
+    @property
+    def count(self):
+        return len(self.records)
+
+    def add(self, record):
+        """写入一题，返回当前题数。markdown 立即落盘，xlsx 整表重写。"""
+        record = dict(record)
+        record.setdefault("index", len(self.records) + 1)
+        record.setdefault("time", time.strftime("%H:%M:%S"))
+        record.setdefault("correct", "")
+        self.records.append(record)
+        self._append_md(record)
+        self._write_xlsx()
+        return len(self.records)
+
+    def finalize(self):
+        """任务结束：补写一次 xlsx（markdown 已逐题落盘），返回题数。"""
+        if self.records:
+            self._write_xlsx()
+        return len(self.records)
+
+    # ------------------------------------------------------------------
+    # markdown
+    # ------------------------------------------------------------------
+    def _append_md(self, record):
+        lines = []
+        if not os.path.isfile(self.md_path):
+            name = os.path.basename(os.path.normpath(self.run_dir))
+            lines += ["# 题目与答案", "",
+                      f"- 目录：{name}",
+                      f"- 创建：{time.strftime('%Y-%m-%d %H:%M:%S')}", ""]
+        lines.append(f"## {record['index']}. {record.get('qtype') or '题目'}"
+                     f"  {record.get('time', '')}")
+        lines.append("")
+        lines.append(record.get("question") or MISSING_QUESTION)
+        options = record.get("options") or {}
+        if options:
+            lines.append("")
+            for letter in sorted(options):
+                lines.append(f"- {letter}. {options[letter] or '（未识别到文本）'}")
+        lines.append("")
+        lines.append(f"**正确答案：{record.get('correct') or MISSING_CORRECT}**")
+        lines.append("")
+        try:
+            os.makedirs(self.run_dir, exist_ok=True)
+            with open(self.md_path, "a", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        except OSError as e:
+            self._warn(f"{MD_NAME} 写入失败：{e}")
+
+    # ------------------------------------------------------------------
+    # xlsx
+    # ------------------------------------------------------------------
+    def _write_xlsx(self):
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Alignment
+            from openpyxl.utils import get_column_letter
+        except ImportError:
+            if not self._missing_warned:
+                self._missing_warned = True
+                self._warn("未安装 openpyxl，只写 markdown，不生成 xlsx。")
+            return
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "题目与答案"
+        sheet.append(list(HEADERS))
+        for record in self.records:
+            question = record.get("question") or ""
+            if len(question) > MAX_CELL_CHARS:
+                question = question[:MAX_CELL_CHARS] + "…（已截断）"
+            sheet.append([record["index"], record.get("time", ""),
+                          record.get("qtype", ""), question,
+                          record.get("correct") or ""])
+        for index, width in enumerate(COL_WIDTHS, start=1):
+            sheet.column_dimensions[get_column_letter(index)].width = width
+        for row in sheet.iter_rows(min_row=2):
+            for cell in row:
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
+        sheet.freeze_panes = "A2"
+
+        target = (os.path.join(self.run_dir, XLSX_BUSY_NAME)
+                  if self._xlsx_blocked else self.xlsx_path)
+        try:
+            self._save_workbook(workbook, target)
+            return
+        except OSError as e:
+            if self._xlsx_blocked:
+                self._warn(f"{XLSX_NAME} 写入失败：{e}")
+                return
+            # 主文件被 Excel 打开时 Windows 会拒绝替换：改用固定备用名，
+            # 后续题继续写它，避免每题都去撞一次主文件
+            self._xlsx_blocked = True
+            try:
+                self._save_workbook(
+                    workbook, os.path.join(self.run_dir, XLSX_BUSY_NAME))
+                self._warn(f"{XLSX_NAME} 写入失败（{e}），"
+                           f"已改写到 {XLSX_BUSY_NAME}")
+            except OSError as e2:
+                self._warn(f"{XLSX_NAME} 写入失败：{e2}")
+
+    @staticmethod
+    def _save_workbook(workbook, path):
+        """先写临时文件再替换，避免作者崩在保存中途留下半截表。"""
+        tmp = path + ".tmp"
+        workbook.save(tmp)
+        os.replace(tmp, path)

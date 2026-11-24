@@ -145,6 +145,23 @@ screenshots/20261120_164612/
 - 参数新增 `save_session_records`（默认 true）
 - 验收：真机 3 题 → 结构与内容正确、md 与 xlsx 一致、Excel 打开无修复提示；单测覆盖 多选/判断/正确答案缺失
 
+**完成态（2026-11-24）**
+
+- **表结构按用户要求收窄为 5 列**：`序号 | 时间 | 题型 | 题干 | 正确答案`（原计划的「我的选择」「是否一致」两列去掉）——“我的选择”本来就是外部 AI 给的答案，不用记；Excel 只为复习时一眼看到正确答案
+- 选项正文只进 markdown：光有“正确答案 A,C”而没有选项内容，复习时无法理解。xlsx 侧只做单元格换行 + 题干列宽 80 + 冻结首行，不做美化
+- `core/exporter.py`（166 行）+ `tests/test_exporter.py`（15 条）+ `tests/test_records.py`（7 条）
+  - `split_question()` 剥题型标签，白名单 `单选|多选|判断|填空|问答|不定项` 限定，`[1] 下列…` 不会被误判成题型
+  - markdown 逐题追加；**xlsx 每题整表原子重写**（临时文件 + `os.replace`），不依赖“结束时才写” → 崩溃不丢表、与 md 永远一致
+  - 主表被 Excel 占用（Windows 拒绝替换）→ 自动改写到 `题目与答案_占用中.xlsx`，后续题继续写它，不逐题撞主文件
+  - 未装 openpyxl → 只写 md 并提示一次；题干超 32000 字符 → 截断并标注（Excel 上限 32767）
+- 跨轮拼接：`_handle_question` 提交前把题干/题型/选项存进 `_pending_record`；判分页 `_record_result()` 补上正确答案后落盘并清空
+  - 判分页没有对应答题页记录时（中途启动、人工插手）**照写一行**，题干填占位：宁可不完整也不把正确答案错配到上一题的题干上
+  - 导出异常只记日志，绝不打断答题流程
+- 目录分层：`screenshots/<%Y%m%d_%H%M%S>/`（点开始那一刻）+ `截图/` 子目录（仅勾截图时）；`RunConfig.save_records` 对应参数 `save_session_records`，默认 true
+- 空批次：`_finish_export()` 先 `rmdir` 空的 `截图/`、再 `rmdir` 任务目录；`rmdir` 只在空目录上成功 → **有内容的目录与 600+ 历史目录一律不动**
+- 验收：**61 tests OK / 0.50 s**；离线演练（真实夹具题干 + 假 App 跑同一套落盘路径）产物归档在 `_snapshots/v4-s2-export/sample/`，md 与 xlsx 三题一致、第 2 题正确答案留空、空批次目录被清理
+- **与计划不符**：真机 3 题验收尚未执行（需要用户手动点“开始答题”配合），代码侧验收已闭环
+
 ### S3 OCR 换 RapidOCR（功能 2）
 
 - `core/ocr/` provider 协议统一输出 `[[box4pts, (text, score)], ...]`（与 paddle 一致）
@@ -302,5 +319,6 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s0-baseline` | 2026-11-20 | V3.4 全部源码 25 文件 | `_snapshots/v4-s0-baseline.zip`（78.3 KB，sha256 `3b408881…e04064`） | `v4-s0-baseline` | 验收：解压后 10 个模块全部可导入，版本 `大扫除小助手 V3.4` |
 | `v4-s1-testing` | 2026-11-24 | 44 文件（新增 `core/`、`tests/`、`tools/`、`docs/`；含 9 个夹具） | `_snapshots/v4-s1-testing.zip`（113.1 KB，sha256 `d93db6ab…efb8cb9`） | `v4-s1-testing` | 验收：解压后 28 tests OK、`import ocr_app/core.state/core.overlay` 通过；replay 9/9 端到端一致；叠加层证据在 `_snapshots/v4-s1-overlays/` |
 | `v4-s1-band` | 2026-11-24 | 46 文件（S1 + `core/band.py`、`tests/test_band.py`） | `_snapshots/v4-s1-band.zip`（117.7 KB，sha256 `dbd386d6…11a0c79`） | `v4-s1-band` | 验收：39 tests OK（+11 竖带自适应）、replay 9/9 不变；竖带只在 `q_longpage` 触发，结果一致 |
+| `v4-s2-export` | 2026-11-24 | 49 文件（新增 `core/exporter.py`、`tests/test_exporter.py`、`tests/test_records.py`；改动 `automation/ocr_app/app_state/ui_panels/requirements`） | `_snapshots/v4-s2-export.zip`（127.3 KB，sha256 `f9ee90a9…9a10ad`） | `v4-s2-export` | 验收：61 tests OK；解压后同样 61 tests OK；离线样例在 `_snapshots/v4-s2-export/sample/`；真机 3 题待跑 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。

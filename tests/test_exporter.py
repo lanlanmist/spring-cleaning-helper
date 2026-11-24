@@ -1,0 +1,172 @@
+# -*- coding: utf-8 -*-
+"""判分导出：目录里两个文件的内容、原子写入与占用降级。
+
+全部在临时目录里跑，不碰 screenshots/；xlsx 用 openpyxl 读回校验。
+"""
+
+import os
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+
+from core.exporter import (HEADERS, MD_NAME, MISSING_CORRECT, XLSX_BUSY_NAME,
+                           XLSX_NAME, SessionExporter, split_question)
+
+HAS_OPENPYXL = True
+try:
+    from openpyxl import load_workbook
+except ImportError:      # 环境缺 openpyxl 时跳过表结构断言，md 断言照跑
+    HAS_OPENPYXL = False
+
+
+def record(index=None, question="关于 Java 的说法正确的是？",
+           options=None, correct="A,C", qtype="多选题"):
+    item = {
+        "time": "16:48:21",
+        "qtype": qtype,
+        "question": question,
+        "options": {"A": "编译型语言", "B": "纯解释执行", "C": "用 JVM 运行"}
+        if options is None else options,
+        "correct": correct,
+    }
+    if index is not None:
+        item["index"] = index
+    return item
+
+
+class SplitQuestionTest(unittest.TestCase):
+    def test_square_bracket_label(self):
+        self.assertEqual(split_question("[多选题] 关于 Java"),
+                         ("多选题", "关于 Java"))
+
+    def test_lenticular_bracket_label(self):
+        self.assertEqual(split_question("【判断题】1+1=2"), ("判断题", "1+1=2"))
+
+    def test_no_label_kept_whole(self):
+        self.assertEqual(split_question("Java 是编译型语言"),
+                         ("", "Java 是编译型语言"))
+
+    def test_number_bracket_is_not_question_type(self):
+        self.assertEqual(split_question("[1] 下列哪个正确"),
+                         ("", "[1] 下列哪个正确"))
+
+    def test_label_only(self):
+        self.assertEqual(split_question("[单选题]"), ("单选题", ""))
+
+
+class SessionExporterTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="export_test_")
+        self.warns = []
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def export(self):
+        return SessionExporter(self.dir, on_warn=self.warns.append)
+
+    def read_md(self):
+        with open(os.path.join(self.dir, MD_NAME), encoding="utf-8") as f:
+            return f.read()
+
+    def load_xlsx(self, name=XLSX_NAME):
+        return load_workbook(os.path.join(self.dir, name))
+
+    def test_first_add_creates_both_files(self):
+        exporter = self.export()
+        self.assertEqual(exporter.add(record()), 1)
+        self.assertTrue(os.path.isfile(exporter.md_path))
+        self.assertTrue(os.path.isfile(exporter.xlsx_path))
+
+    def test_index_and_time_filled_automatically(self):
+        exporter = self.export()
+        exporter.add({"question": "第一题", "correct": "A"})
+        exporter.add({"question": "第二题", "correct": "B"})
+        self.assertEqual([r["index"] for r in exporter.records], [1, 2])
+        self.assertTrue(all(r["time"] for r in exporter.records))
+
+    @unittest.skipUnless(HAS_OPENPYXL, "未安装 openpyxl")
+    def test_xlsx_header_and_rows(self):
+        exporter = self.export()
+        for n in range(3):
+            exporter.add(record(question=f"第 {n + 1} 题"))
+        sheet = self.load_xlsx().active
+        self.assertEqual(tuple(c.value for c in sheet[1]), HEADERS)
+        self.assertEqual(sheet.max_row, 4)
+        self.assertEqual([sheet.cell(row=r, column=1).value for r in (2, 3, 4)],
+                         [1, 2, 3])
+        self.assertEqual(sheet.cell(row=2, column=5).value, "A,C")
+
+    def test_md_appends_in_order(self):
+        exporter = self.export()
+        exporter.add(record(question="第一题"))
+        exporter.add(record(question="第二题"))
+        exporter.finalize()
+        text = self.read_md()
+        self.assertEqual(text.count("# 题目与答案"), 1)      # 头部只写一次
+        self.assertLess(text.index("第一题"), text.index("第二题"))
+        self.assertEqual(text.count("## "), 2)
+
+    def test_missing_correct_left_blank(self):
+        exporter = self.export()
+        exporter.add(record(correct=""))
+        self.assertIn(MISSING_CORRECT, self.read_md())
+        if HAS_OPENPYXL:
+            self.assertIn(self.load_xlsx().active.cell(row=2, column=5).value,
+                          (None, ""))
+
+    def test_options_go_to_md_only(self):
+        exporter = self.export()
+        exporter.add(record(options={"A": "选项甲", "B": "选项乙"}))
+        text = self.read_md()
+        self.assertIn("- A. 选项甲", text)
+        self.assertIn("- B. 选项乙", text)
+        if HAS_OPENPYXL:
+            self.assertEqual(self.load_xlsx().active.max_column, len(HEADERS))
+
+    def test_empty_exporter_writes_nothing(self):
+        exporter = self.export()
+        self.assertEqual(exporter.finalize(), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, MD_NAME)))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, XLSX_NAME)))
+
+    @unittest.skipUnless(HAS_OPENPYXL, "未安装 openpyxl")
+    def test_long_question_truncated(self):
+        exporter = self.export()
+        exporter.add(record(question="题" * 40000))
+        cell = self.load_xlsx().active.cell(row=2, column=4).value
+        self.assertLessEqual(len(cell), 32000 + 10)
+        self.assertTrue(cell.endswith("（已截断）"))
+
+    @unittest.skipUnless(HAS_OPENPYXL, "未安装 openpyxl")
+    def test_busy_target_falls_back_to_alternate_name(self):
+        exporter = self.export()
+        real_replace = os.replace
+
+        def flaky(src, dst, *args, **kwargs):
+            if os.path.basename(dst) == XLSX_NAME:
+                raise PermissionError(13, "被 Excel 占用")
+            return real_replace(src, dst, *args, **kwargs)
+
+        with mock.patch("core.exporter.os.replace", side_effect=flaky):
+            exporter.add(record(question="占用时写入的题"))
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, XLSX_BUSY_NAME)))
+        self.assertTrue(any("占用" in w or "写入失败" in w for w in self.warns))
+        sheet = self.load_xlsx(XLSX_BUSY_NAME).active
+        self.assertEqual(sheet.cell(row=2, column=4).value, "占用时写入的题")
+        # 降级后不再逐题去撞主文件：后续题继续写备用名
+        exporter.add(record(question="第二题"))
+        self.assertEqual(self.load_xlsx(XLSX_BUSY_NAME).active.max_row, 3)
+
+    def test_special_characters_kept(self):
+        exporter = self.export()
+        exporter.add(record(question="第一行\n第二行 | 竖线\t制表"))
+        self.assertIn("第二行 | 竖线", self.read_md())
+        if HAS_OPENPYXL:
+            cell = self.load_xlsx().active.cell(row=2, column=4).value
+            self.assertIn("\n", cell)
+
+
+if __name__ == "__main__":
+    unittest.main()

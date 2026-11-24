@@ -4,6 +4,7 @@
 负责把它们串成流程并操作手机。
 """
 
+import os
 import time
 
 from adb_service import AdbError
@@ -11,6 +12,7 @@ from app_state import (STATE_GROUP_END, STATE_QUESTION, STATE_RESULT,
                        STATE_SUBMITTED, STATE_UNKNOWN)
 from config import (ADB_TIMEOUT, MAX_CONSECUTIVE_FAILURES,
                     MAX_LONG_Q_SCROLLS, SCROLL_SETTLE_S, WORD_FINISH)
+from core.exporter import split_question
 from layout_profile import DEFAULT_LAYOUT
 
 
@@ -45,6 +47,7 @@ class AutomationMixin:
             self.log(f"任务异常终止：{e}")
         finally:
             self.is_running = False
+            self._finish_export()
             self.log(f">>> 自动化已安全停止，本次共完成 {self.stats['answered']} 题。")
 
     def _one_round(self):
@@ -98,6 +101,8 @@ class AutomationMixin:
                         self.log(f"作答对比：我方 {mine} / 正确答案 {theirs}"
                                  + ("，一致。" if mine == theirs
                                     else "，不一致。"))
+                if self._exporter is not None:
+                    self._record_result(correct)
                 if self._shot_dir:
                     self._save_result_shot(frame, ocr_lines)
             # 按钮文案同样只看顶部区域，避免答案解析里的“完成”字样误判
@@ -116,6 +121,55 @@ class AutomationMixin:
 
         self.log("当前页面无法识别，请确认手机处于答题 APP。")
         return False
+
+    # ------------------------------------------------------------------
+    # 题目与答案落盘
+    # ------------------------------------------------------------------
+    def _record_result(self, correct):
+        """把答题页存的题目与判分页读到的正确答案合成一行写入导出器。
+
+        导出不是答题的关键路径：写入异常只记日志，不影响流程。
+        """
+        pending = self._pending_record or {}
+        self._pending_record = None
+        qtype, question = split_question(pending.get("question", ""))
+        record = {
+            "index": self.stats["answered"],
+            "time": pending.get("time") or time.strftime("%H:%M:%S"),
+            "qtype": qtype,
+            "question": question,
+            "options": pending.get("options") or {},
+            "correct": correct or "",
+        }
+        try:
+            self._exporter.add(record)
+        except Exception as e:      # 导出失败绝不影响答题
+            self.log(f"题目记录写入失败：{e}")
+
+    def _finish_export(self):
+        """任务结束：补写 xlsx；整批 0 题时只清理本次创建的空目录。"""
+        exporter, self._exporter = self._exporter, None
+        run_dir = self._run_dir
+        if exporter is not None:
+            try:
+                count = exporter.finalize()
+            except Exception as e:
+                count = 0
+                self.log(f"题目与答案收尾失败：{e}")
+            if count:
+                self.log(f"题目与答案已保存：{count} 题 → {run_dir}/")
+        if self.stats["answered"] or not run_dir:
+            return
+        # 整批 0 题：先删可能建出来的空「截图/」子目录再删任务目录。
+        # rmdir 只在空目录上成功，历史目录与有内容的目录一律不动
+        for path in (self._shot_dir, run_dir):
+            if not path or not os.path.isdir(path):
+                continue
+            try:
+                os.rmdir(path)
+                self.log(f"本次未记录到题目，已清理空目录：{path}")
+            except OSError:
+                self.log(f"本次未记录到题目，但目录非空，已保留：{path}")
 
     def _tap_pos(self, pos, name):
         if not pos:
@@ -232,7 +286,14 @@ class AutomationMixin:
                 if self._interruptible_sleep(self.cfg.step_ms / 1000.0):
                     return False
 
-        # 5. 提交：等页面出现"确定"后点击
+        # 5. 提交：等页面出现"确定"后点击。判分页只读得到正确答案，
+        #    题干/选项要在这里先存下来，等判分页到了再补全落盘
+        self._pending_record = {
+            "time": time.strftime("%H:%M:%S"),
+            "question": question_text,
+            "options": {letter: info["text"]
+                        for letter, info in option_pos.items()},
+        }
         ok = self._wait_and_submit(interval)
         if ok:
             # 本题已进入判分页：清空缓存，避免“再来一组”重做同一道题时

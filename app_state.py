@@ -39,5 +39,6 @@ class RunConfig:
     step_ms: int
     scroll_settle_ms: int
     question_limit: int
+    save_records: bool
     save_shots: bool
     auto_scroll: bool

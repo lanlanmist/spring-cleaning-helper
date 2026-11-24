@@ -39,6 +39,7 @@ from config import (APP_VERSION, DEFAULT_AI_WAIT_MS, DEFAULT_CLICK_RESPONSE_MS,
                     DEFAULT_SCRCPY_OPTIONS, DEFAULT_SCROLL_SETTLE_MS,
                     DEFAULT_STEP_MS, LOG_DIR, PARAMS_FILE, SCRCPY_OPTIONS,
                     SHOT_DIR)
+from core.exporter import SessionExporter
 from device import DeviceMixin
 from ocr_engine import (is_ocr_ready, ocr_error, wait_ocr_ready, warm_up_ocr)
 from ui_panels import (PREVIEW_COL_WIDTH, WINDOW_HEIGHT, WINDOW_WIDTH,
@@ -116,7 +117,10 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
         self.stats = {"answered": 0}
         self._worker = None          # 当前自动化线程，用于识别停止/启动竞态
         self.cfg = None              # 本次运行的参数快照（RunConfig，工作线程只读）
+        self._run_dir = None         # 本次任务目录（题目与答案、截图共用）
+        self._exporter = None        # 题目与答案导出器（None 表示不记录）
         self._shot_dir = None        # 本次运行的判分截图目录（None 表示不截图）
+        self._pending_record = None  # 答题页暂存，判分页补上正确答案后落盘
         self._last_result_fp = None  # 上一张判分页指纹，避免同一页重复计数
         self._answer_ctx = None      # 同一题的 AI 答案与已点击字母（防重复点击）
         self._last_answer = None     # 上一题我方作答，用于与正确答案对比打日志
@@ -249,6 +253,7 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
             "delay_scroll_settle_ms", DEFAULT_SCROLL_SETTLE_MS)))
         self.question_limit.insert(0, str(params.get("question_limit",
                                                      DEFAULT_QUESTION_LIMIT)))
+        self.save_records_var.set(bool(params.get("save_session_records", True)))
         self.save_shots_var.set(bool(params.get("save_result_screens", False)))
         self.auto_scroll_var.set(bool(params.get("auto_scroll_bottom", False)))
         # 连接时追加的设置项：参数文件里没有这一项时用默认（锁屏 + 亮度）
@@ -304,6 +309,7 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
                                                    DEFAULT_SCROLL_SETTLE_MS),
             "question_limit": self._int_of(self.question_limit,
                                            DEFAULT_QUESTION_LIMIT),
+            "save_session_records": bool(self.save_records_var.get()),
             "save_result_screens": bool(self.save_shots_var.get()),
             "auto_scroll_bottom": bool(self.auto_scroll_var.get()),
             "ui_theme": self._ui_theme,
@@ -346,6 +352,7 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
                                           DEFAULT_SCROLL_SETTLE_MS),
             question_limit=self._int_of(self.question_limit,
                                         DEFAULT_QUESTION_LIMIT),
+            save_records=bool(self.save_records_var.get()),
             save_shots=bool(self.save_shots_var.get()),
             auto_scroll=bool(self.auto_scroll_var.get()),
         )
@@ -382,17 +389,31 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
         self._scroll_index = {}
         self._scrolled_down = 0
         self._last_state = None
-        # 判分截图目录：以启动时间命名，本次运行的截图全部存入
+        # 任务目录：以「点击开始」那一刻命名，暂停/继续/断线重连都写同一个；
+        # 题目记录与截图共用，任一开关打开都要建目录。
+        self._run_dir = None
         self._shot_dir = None
-        if self.cfg.save_shots:
-            self._shot_dir = os.path.join(SHOT_DIR,
-                                          time.strftime("%Y%m%d_%H%M%S"))
+        self._exporter = None
+        self._pending_record = None
+        if self.cfg.save_records or self.cfg.save_shots:
+            run_dir = os.path.join(SHOT_DIR, time.strftime("%Y%m%d_%H%M%S"))
             try:
-                os.makedirs(self._shot_dir, exist_ok=True)
-                self.log(f"判分截图将保存到：{self._shot_dir}/")
+                os.makedirs(run_dir, exist_ok=True)
+                self._run_dir = run_dir
             except OSError as e:
-                self._shot_dir = None
-                self.log(f"截图目录创建失败，已禁用截图：{e}")
+                self.log(f"任务目录创建失败，本次不记录题目也不截图：{e}")
+        if self._run_dir:
+            if self.cfg.save_records:
+                self._exporter = SessionExporter(self._run_dir, on_warn=self.log)
+                self.log(f"题目与答案将保存到：{self._run_dir}/")
+            if self.cfg.save_shots:
+                shot_dir = os.path.join(self._run_dir, "截图")
+                try:
+                    os.makedirs(shot_dir, exist_ok=True)
+                    self._shot_dir = shot_dir
+                    self.log(f"判分截图将保存到：{shot_dir}/")
+                except OSError as e:
+                    self.log(f"截图目录创建失败，已禁用截图：{e}")
         self._worker = threading.Thread(target=self._main_loop, daemon=True)
         self._worker.start()
         self.log(">>> 自动化任务已启动。")
