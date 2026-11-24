@@ -12,17 +12,12 @@ import numpy as np
 from PIL import Image
 
 from adb_service import AdbError
-from app_state import (AI_PAGE_ANSWER_WORD_RE, STATE_GROUP_END,
-                       STATE_QUESTION, STATE_RESULT, STATE_SUBMITTED,
-                       STATE_UNKNOWN)
-from config import (ADB_TIMEOUT, WORD_CORRECT_ANSWER, WORD_FINISH,
-                    WORD_GROUP_END, WORD_LOADING, WORD_NEXT, WORD_SUBMIT)
+from config import ADB_TIMEOUT, WORD_LOADING
+from core import state as page_state
 from image_clean import remove_watermark
 from layout_profile import DEFAULT_LAYOUT
 from ocr_engine import get_ocr
-from quiz_parser import (HINT_WORD, OPTION_PREFIX_RE, QUESTION_MARKER,
-                         TYPE_WORDS, extract_slots_from_band,
-                         parse_question_page)
+from quiz_parser import extract_slots_from_band, parse_question_page
 
 
 class VisionMixin:
@@ -41,58 +36,19 @@ class VisionMixin:
     def _detect_state(self, ocr_lines, frame_h):
         """按优先级判定页面状态，返回 (state, 目标按钮中心坐标或 None)。
 
-        确定 / 下一题 / 完成 都固定在页面顶部四分之一内（实机截图确认），
-        加位置约束可避免题干或答案解析里出现同样的词时误判状态。
+        判定规则已析出到 core.state.detect_state（纯函数，可离线测试），
+        这里只做委托，调用点与返回值不变。
         """
-        top_zone = frame_h * DEFAULT_LAYOUT.button_top_ratio
-
-        def _in_top_zone(box):
-            return self._box_center(box)[1] <= top_zone
-
-        for box, text in ocr_lines:
-            if WORD_GROUP_END in text:
-                return STATE_GROUP_END, self._box_center(box)
-        for box, text in ocr_lines:
-            # 判分页：“下一题”或本组最后一题的“完成”
-            if (WORD_NEXT in text or text.strip() == WORD_FINISH) \
-                    and _in_top_zone(box):
-                return STATE_RESULT, self._box_center(box)
-        for box, text in ocr_lines:
-            if text.strip() == WORD_SUBMIT and _in_top_zone(box):
-                return STATE_SUBMITTED, self._box_center(box)
-        # 选项前缀或"查看提示"均视为答题页（判断题可能漏检全部字母前缀）
-        if any(OPTION_PREFIX_RE.match(text) or HINT_WORD in text
-               for _, text in ocr_lines):
-            return STATE_QUESTION, None
-        # 长题页：选项前缀可能全部被挤出屏幕，用题型标签/"题目"标记兜底
-        if any(any(w in text for w in TYPE_WORDS)
-               or QUESTION_MARKER in text for _, text in ocr_lines):
-            return STATE_QUESTION, None
-        return STATE_UNKNOWN, None
+        return page_state.detect_state(ocr_lines, frame_h)
 
     @staticmethod
     def _box_center(box):
-        cx = (box[0][0] + box[2][0]) / 2
-        cy = (box[0][1] + box[2][1]) / 2
-        return cx, cy
+        return page_state.box_center(box)
 
     @staticmethod
     def _extract_correct_answer(ocr_lines):
-        """从判分页取“正确答案：X”。
-
-        只取“答案”后面紧跟的字母串：整行可能还带解析文字（如“根据 B 条
-        款…”），直接 findall 会把解析里的字母也算进答案。
-        """
-        for _, text in ocr_lines:
-            if WORD_CORRECT_ANSWER not in text:
-                continue
-            m = AI_PAGE_ANSWER_WORD_RE.search(text.upper())
-            if not m:
-                continue
-            letters = re.sub(r"[,，、\s]", "", m.group(1))
-            if letters:
-                return ",".join(letters)
-        return None
+        """从判分页取“正确答案：X”；实现见 core.state.extract_correct_answer。"""
+        return page_state.extract_correct_answer(ocr_lines)
 
     @staticmethod
     def _normalize_answer(text):

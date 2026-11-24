@@ -1,0 +1,299 @@
+# V4.0 实现规划与备份台账
+
+> 状态：**进行中**（S0 已完成）
+> 起草：2026-11-20 ｜ 基线：`大扫除小助手 V3.4`
+> 本文档是跨会话的唯一事实来源：接手时先读第 1、2、3 节与第 8 节台账，再动手。
+
+---
+
+## 1. 已定选型（不再讨论）
+
+| 项 | 决定 | 理由 |
+|---|---|---|
+| Qt 绑定 | **PySide6** | Qt 官方绑定、LGPL 可闭源分发；PyInstaller 对 QtWebEngine 的 hook 最全 |
+| OCR 引擎 | **RapidOCR + onnxruntime** | Paddle 模型的 ONNX 推理壳，输出可归一化到与 paddle 完全一致，`quiz_parser` 不用改 |
+| 打包形态 | **onedir 主发布 + onefile 可选** | QtWebEngine 在 onefile 下要把 `WebEngineProcess.exe` 解到 temp 再拉起，偶发白屏；目录版启动 1–2 秒 |
+| UI 迁移 | **直接替换 Tk，不做双 UI 并行** | 过渡期靠源码快照兜底，不留 `--ui` 开关 |
+| 运行环境 | 沿用 `Python 3.9.13` 现有 `.venv` | PySide6 6.8 与 onnxruntime 均支持 3.9 |
+
+### 由选型推出的三条硬约束
+
+1. **直接替换 Tk** → 过渡期只有一条可用链路。S0 的 `v4-s0-baseline.zip` 必须能独立解压即跑。
+2. **Qt WebEngine** → 内置浏览器只能长在 Qt 里，S6 不得早于 S5。同时 `gui_selectors.py`（外部 AI 框选标定）在 S5 会被删，但 S6 之前仍要用 pyautogui 老方案 → **S5 需先补一个约 80 行的 QML 版框选器**，待 S6 完成随 `legacy_ai` 一起删。
+3. **onedir 主发布** → 整个应用打包归到 S9；但**OCR 的 onefile 冒烟必须在 S3 就验**（这是功能点 2 的唯一硬验收）。
+
+附加收益：`pyautogui` / `pyperclip` / `keyboard`（全局 Esc 需管理员）在 V4 全部消失。
+
+---
+
+## 2. 目标目录结构
+
+```
+main.py                     # 唯一入口（Qt 引导）
+config.py                   # 常量/路径/新参数键
+core/                       # 零 UI 依赖，可 headless 测试
+├── adb.py                  ← adb_service.py
+├── layout.py               ← layout_profile.py
+├── image.py                ← image_clean.py
+├── parser.py               ← quiz_parser.py
+├── config_store.py         # params.json 原子写 + RunConfig 快照（从 ocr_app 抽出）
+├── capture.py              # 截图→抹水印→OCR→Frame(含 debug_items)
+├── overlay.py              # 纯函数：把"程序眼里的页面"画出来
+├── session.py              # 状态机（原 automation.py 去 Mixin 化，依赖注入 Adb）
+├── exporter.py             # 判分导出：截图/ + md + xlsx
+├── ocr/{rapid,paddle}.py   # 引擎 provider，输出格式与 paddle 兼容
+├── answer/
+│   ├── extract.py          # 纯函数：从 AI 回复里提取选项字母
+│   ├── browser_ai.py       # Qt WebEngine 驱动
+│   └── legacy_ai.py        # pyautogui（S6 后删除）
+├── cdp.py                  ← tools/cdp_probe.py 的 Session 生产化
+└── supermode/{navigator,dashboard}.py
+ui/
+├── bridge.py models.py preview.py theme.py
+└── qml/{Main,Theme}.qml + components/ + pages/
+tools/
+├── replay.py               # 离线回放（无设备跑整条视觉链路）
+├── bench_ocr.py            # Paddle vs RapidOCR A/B
+├── snapshot.py             # 一键源码快照（S0 已建）
+├── sync_release.py         # 发布目录同步（S1 需扩展支持包目录）
+└── build.py                # onedir / onefile
+tests/                      # stdlib unittest，不引入新 dev 依赖
+docs/V4_PLAN.md             # 本文档
+```
+
+---
+
+## 3. 阶段总览
+
+| 阶段 | 内容 | 依赖 | 可并行 | 规模 | 风险 |
+|---|---|---|---|---|---|
+| **S0** | 基线冻结 + 快照机制 + 本文档 | — | — | ~140 行 | 无 |
+| **S1** | 离线测试基建（replay + tests + overlay 纯函数） | S0 | — | ~300 行 | 低 |
+| **S2** | 判分导出（功能 4） | S1 | ✅ 与 S3 并行 | ~200 行 | 低 |
+| **S3** | OCR 换 RapidOCR（功能 2） | S1 | ✅ 与 S2 并行 | ~320 行 | 中 |
+| **S4** | core 分层 + Session 门面 | S2, S3 | — | ~1200 行（搬迁） | 中高 |
+| **S5** | Qt/QML 外壳替换 Tk（功能 1 + 6a 显示端） | S4 | 5.2/5.3 可并行 | ~1900 行 | **高** |
+| **S6** | 内置浏览器（功能 3） | S5 | ✅ 与 S7 并行 | ~850 行 | **高** |
+| **S7** | 超能模式（功能 5） | S5 | ✅ 与 S6 并行 | ~750 行 | 高 |
+| **S8** | 断线自愈（功能 6b） | S7 | — | ~150 行 | 中 |
+| **S9** | 打包发版 V4.0 | S8 | — | ~200 行 | 中 |
+
+净增约 2000 行（Tk 侧 1100 行被删），源码 3400 → 约 5300 行。
+
+---
+
+## 4. 阶段明细
+
+### S0 基线冻结（已完成）
+
+- `tools/snapshot.py`：生成 `_snapshots/<标签>.zip`，**同名已存在直接报错，绝不覆盖历史备份**；包内附 `SNAPSHOT_INFO.txt`（标签/时间/版本/逐文件 sha256）
+- `_snapshots/v4-s0-baseline.zip`：S0 之前的 V3.4 全部源码（25 个文件）
+- `D:\Code\Git_Repo` 建 `feature/v4` 分支 + `v4-s0-baseline` 标签
+- 验收：解压 25 个源码文件齐全，`import ocr_app` 等 10 个模块全通过、版本为 `大扫除小助手 V3.4`
+
+### S1 离线测试基建
+
+- `core/overlay.py`：`render_overlay(pil_img, debug_items) -> pil_img`
+  - `debug_items = {ocr_boxes, option_band, slots, click_point, state_label}`
+  - **只负责画，不知道 UI 是什么** → S5 换 QPainter 时复用同一份数据，不做 Tk 版叠加层（避免白做）
+- `tools/replay.py --shot x.png [--overlay out.png] [--json]`：无设备离线跑 `抹水印 → OCR → 解析 → 判态`，一次输出全部中间结果
+- `tests/` 用 stdlib `unittest`；从 `screenshots/` 挑 6 张代表图（单选/多选/判断/判分页/超长题干/水印密集）作固定夹具
+- `tools/sync_release.py` 扩展支持包目录（`core/`、`ui/`、`tests/` 必须能进发布目录）
+- 验收：`python -m unittest discover -s tests -v` 全绿；replay 6 张图结论与人工一致
+
+**完成态（2026-11-24）**
+
+- 夹具实为 **9 个**（比计划多 3 个）：`q_single` / `q_multi` / `q_watermark` / `q_longpage`（答题页 4）、`s_submitted`、`r_correct` / `r_multi`、`g_end`、`n_desktop`，**5 种状态全覆盖**；只存 `ocr_lines`，31 KB，不进图片
+- 断言 **28 条**（计划 ≥12）：判态回归 + **新旧实现等价性**（`VisionMixin._detect_state` vs `core.state.detect_state` 逐字段相等）+ 解析 + 叠加层几何 + 夹具自检
+- replay 端到端（读图 → 抹水印 → OCR → 判态 → 解析）**9/9 与夹具期望一致，合计 14.4 s**（首张 4.3 s 含预热，后续 0.6–1.8 s/张）
+- 叠加层证据留档：`_snapshots/v4-s1-overlays/`（9 张 png + `report.txt` 明细），不进 git
+- `sync_release.py` 两层拆分落地：`SOURCE_DIRS=("core",)` 进发布目录；`--git-mirror` 额外镜像 `docs/tests/tools`
+- **本阶段记录到的既有缺陷（S1 不修，交后续阶段）**：
+  - 判分页的正确答案字母若是**独立彩色徽标**，OCR 不识别 → `extract_correct_answer` 返回 None（例：`screenshots/20261112_100511/003_100643.png`），S6 调试叠加层配套加兜底
+  - **超长题干**把选项顶出屏幕时只能读到露出的选项（`q_longpage` 仅 A），需滚动找选项，归 S6/S7
+
+### S2 判分导出（功能 4）
+
+**目录规则**（`20260825_163203` 只是示例，实际是 `%Y%m%d_%H%M%S`）：
+
+- 依然全部落在 `screenshots/` 下，每批任务一个时间戳目录，命名 `YYYYmmdd_HHMMSS`
+- 时间戳取**点击「开始答题」的那一刻**，与截图的时间无关
+- **每点一次开始 = 一个新目录**；同一次任务内的 暂停 / 断线重连 / 继续 都追加到同一个目录，不新建
+- 目录创建与「保存判分截图」**解耦**：现在 `_shot_dir` 只在勾了 `save_result_screens` 时才建；V4 改为记录目录必建（由 `save_session_records` 控制，默认 true），截图开关只决定里面有没有 `截图/` 子目录
+- **空批次清理**：目录在点开始时立即创建；`题目与答案.md` / `.xlsx` 在第一题落笔时才生成；若整批 0 题就停止，结束时**只删除这个空目录**（不碰任何历史目录）
+- 存量 600+ 个旧时间戳目录不动，S1 的 replay 夹具直接读它们
+
+```
+screenshots/20261120_164612/
+├── 截图/                  # 仅在开启「保存判分截图」时出现
+│   └── 001_164821.png …
+├── 题目与答案.md
+└── 题目与答案.xlsx
+```
+
+- `core/exporter.py` → `SessionExporter(dir)`：`add(record)` / `finalize()`
+  - markdown **增量追加**（每题立刻落盘，崩溃不丢）
+  - xlsx 用 openpyxl 一次性写：`序号 | 时间 | 题型 | 题干 | 我的选择 | 正确答案 | 是否一致`
+  - 判分页没抓到正确答案时该列留空，**不猜**
+- 钩子：图片进 `截图/`；题目与判分结果同时 `exporter.add`
+- 参数新增 `save_session_records`（默认 true）
+- 验收：真机 3 题 → 结构与内容正确、md 与 xlsx 一致、Excel 打开无修复提示；单测覆盖 多选/判断/正确答案缺失
+
+### S3 OCR 换 RapidOCR（功能 2）
+
+- `core/ocr/` provider 协议统一输出 `[[box4pts, (text, score)], ...]`（与 paddle 一致）
+- 模型显式放 `models/rapid/`（det/rec/cls 三个 onnx，约 15MB），不用包内自带 → 打包路径可控、用户可换模型
+- 参数：`ocr_engine="rapid"`、`ocr_model_dir`、`ocr_upscale=1`（小字召回不足时调 2 补偿）
+- `tools/bench_ocr.py`：双引擎跑夹具语料，输出 `文本行数 / 选项数 / 解析成功率 / 耗时` + 逐行 diff
+- `tools/ocr_smoke.py` + onefile 构建 → **单文件 exe 跑出文本**
+- 验收：解析成功率 ≥ Paddle、单题耗时不变差、onefile 冒烟通过、卸载 paddle 后仍可跑
+
+### S4 core 分层 + Session 门面
+
+- Mixin 全部去化：`Session(adb, params, hooks)`，`hooks = {on_log, on_stats, on_frame, on_state}`
+- **依赖注入 Adb** 是关键收益：`FakeAdb` 回放录制 png 序列 → `tests/test_session_fsm.py` 能在无设备下跑通 5 题全流程
+- 过渡期留约 50 行 `ocr_app_tk.py` 适配器，S5 完成后删除
+- 验收：FakeAdb 全流程单测通过、真机 5 题行为与 S3 一致、旧 Tk 仍可启动
+
+### S5 Qt/QML 外壳（功能 1 + 6a 显示端）
+
+| 步 | 内容 |
+|---|---|
+| 5.1 | `QQmlApplicationEngine` + `Main.qml` 空壳；窗口尺寸/置顶记忆 |
+| 5.2 | `Theme.qml` 单例（4 套主题平移）+ 组件库 `Card / NavRail / PrimaryButton / ToggleRow / SlimSlider / StatusPill / LogPanel` |
+| 5.3 | `PreviewItem(QQuickPaintedItem)`：numpy → `QImage`，QPainter 直接画叠加层（不走 PIL） |
+| 5.4 | 四页：设备 / 答题 / 日志 / 设置；参数双向绑定 + 800ms 防抖写回 |
+| 5.5 | 删 Tk 全套 + 80 行 QML 框选器顶上；`main.py` 切 Qt |
+
+MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强调 `#4A9EFF`、左 72px 图标导航、内容区 16px 间距、日志等宽字体、状态胶囊。首版保留系统原生标题栏（自定义边框在 DPI 缩放下坑多，留 V4.1）。
+
+验收：冷启首帧 < 1.5s；真机 5 题全流程；参数重启保留；叠加层能显示 OCR 框 / 选项竖带 / A-B-C 槽位 / 点击点 / 判态文字。
+
+### S6 内置浏览器（功能 3）
+
+**存储与登录**：`QWebEngineProfile(persistentStoragePath=%LOCALAPPDATA%\CleanHelper\webprofile)` → cookie/localStorage 落盘，重启免登录。首启页列出 Kimi / DeepSeek / 豆包 / 通义千问 / 智谱清言 / 腾讯元宝 / 文心一言 / ChatGPT，点击即导航，记住上次站点。
+
+**显示/隐藏**：主窗口含"AI"页（`WebEngineView`）；自动化期间按 `browser_hidden_during_run` 隐藏，随时可点"显示浏览器"人工接管；隐藏只是不显示，页面仍活着，会话不中断。
+
+**站点适配器写在 params.json（不硬编码，用户可自改）**
+
+```json
+{"id":"deepseek","name":"DeepSeek","url":"https://chat.deepseek.com/",
+ "input":["textarea#chat-input","div[contenteditable='true']"],
+ "send":["div[role='button'][aria-disabled='false']","button[type='submit']"],
+ "assistant":".ds-markdown",
+ "stop":["div[class*='stop']","button[aria-label*='停止']"]}
+```
+
+**页面稳定判定（替代固定延时）**
+
+1. 发送前：输入框可见、未 disabled、内容为空
+2. 发送后每 300ms 轮询 JS；"生成中" = 命中 `stop` 选择器 或 最后一条助手消息长度在增长
+3. **稳定** = 连续 2 次轮询（≥600ms）同时满足：无 stop 元素、innerText 长度不变、发送按钮回到可用
+4. 最短等待 800ms（防首包未到就误判完成）
+5. 硬上限 `ai_wait_ms`（默认降到 20s），超时按"部分结果"交给提取规则
+6. 目标：平均等待 3–6s（现在是固定 15s）
+
+**发送**：纯 JS 注入，不碰剪贴板不碰鼠标。`contenteditable` 用 `document.execCommand('insertText')`（自带 input 事件）；`textarea` 用原生 setter + `dispatchEvent(new Event('input',{bubbles:true}))`；再 click 发送键，找不到则合成 Enter 键事件。
+
+**读取**：取 `assistant` 选择器**最后一个**节点的 `innerText`，剥离代码块与「复制/点赞」按钮文字。
+
+**选项提取规则 `core/answer/extract.py`（纯函数，核心）**
+
+预处理：全角→半角、去零宽字符、去 markdown 装饰（`**` `` ` `` `#`）、统一大写；候选集 `V` = 本题实际选项字母。
+
+| 层 | 规则 | 例 |
+|---|---|---|
+| L1 显式答案 | `(最终答案\|正确答案\|答案\|应选\|故选\|选择)\s*[:：]?\s*([A-F](?:\s*[、,，和/]?\s*[A-F])*)`，取**最后一个**匹配 | `正确答案：B` |
+| L2 独立字母行 | 去标点后整行 `^[A-F]{1,6}$` 或 `^[A-F](\s*[、,，]\s*[A-F])+$`，取最后一行 | `B` / `A, C` |
+| L3 加粗标题 | `**B**`、`### 答案：B` | |
+| L4 行内提及 | `选项\s*B`、`选\s*B`、`B\.`（且 B ∈ V） | |
+
+后处理：过滤到 `V` 内（空即失败）；单选取首个；多选全留去重排序；判断题把 `正确/对/√/True/是` 映射到文本含该词的选项，字母规则仅兜底。
+
+失败链（**绝不随机点选，宁可不答也不污染统计**）：① 更严提示词重发（"只输出选项字母，不要解释"）最多 2 次 → ② `difflib.SequenceMatcher` 全文对选项相似度，取最高且 > 0.35 → ③ 记录"AI 未给出可用答案"并跳过。
+
+语料回归：真实回复存 `logs/ai_replies/`，`tests/test_extract.py` 通过率要求 ≥ 95%。
+
+验收：Kimi 与 DeepSeek 各登录一次重启不丢；连问 5 题提取 5/5；平均等待 < 8s；隐藏模式无人值守 5 题；显示模式人工接管不打架。
+
+### S7 超能模式（功能 5）
+
+```json
+"supermode": {"enabled": false, "app_name": "数智江南", "package": "",
+  "steps": [{"find":"学习强行"},{"find":"信息技术部"},{"find":"我的任务"}],
+  "data_source": "ocr", "expand_depth": 2, "max_refresh": 3}
+```
+
+- **启动 App**：优先 `am start -n`；包名未知时 `monkey -p <pkg> -c android.intent.category.LAUNCHER 1`；反向读包名用 `dumpsys window` 解析 `mCurrentFocus`
+- **词语点击链**：每步 截图 → OCR → 定位文本中心 → tap → **等页面稳定**（连续 2 次截图 dHash 距离 < 阈值，间隔 400ms，上限 6s）→ 下一步；找不到就上/下滚最多 2 屏，仍失败中止并报"第 N 步未找到「xxx」"
+- **仪表盘读数**：滚动 + 截图 + OCR，同一 y 带文字聚成行，正则 `(\d+)\s*/\s*(\d+)` 提进度，`done < total` 即未完成；同 y 带右侧的「前往答题」记坐标；支持两级下钻（总览 → 研发陪练 → LINUX/PYTHON/…）；同名取最内层
+- **作答**：点「前往答题」→ 等稳定 → 走标准答题流程（`cdp` 通道单题 <100ms；`ocr` 走经典链路）
+- **刷新**：取题失败/无题 → 左上角 `<` → 弹窗点「退出」→ 重走最后一步，最多 `max_refresh` 次
+- **CDP 生产化**：`tools/cdp_probe.Session` → `core/cdp.py`，补 `close()` 与 `adb forward --remove` 清理（防 9222 泄漏），异常自动回退 OCR
+- 启用时提示：**「超能模式仅支持选择题，不支持简答题」**
+- 验收：真机从桌面走完整链路，识别 6 个刷题项并挑对未完成项；人为断题触发刷新成功；两条通道都能跑
+
+### S8 断线自愈（功能 6b）
+
+- 状态机加 `PAUSED_OFFLINE / RECONNECTING`，UI 显示"设备离线，正在重连 (n)"
+- 预览失败不再 `stop_task`，只置暂停；`adb devices` 轮询 2s、`adb reconnect` 每 15s，超过 `reconnect_timeout_min`（默认 10 分钟）才真停并保留已导出记录
+- 恢复后：重建 forward（若走 CDP）→ 重新截图 → **从当前题继续**（`_answer_ctx` 保留；点击已发出则先判分页确认再决定是否重点）
+- 验收：运行中 `adb kill-server` 再 `start-server`，任务自动恢复继续，日志时间线正确
+
+### S9 打包发版 V4.0
+
+- `tools/build.py`：PyInstaller spec，`onedir` 默认 / `--onefile` 可选；收集 Qt 插件、WebEngine resources、`models/rapid`、`adb/`
+- `excludes` 砍 paddle / torch / matplotlib / pandas → 预期 ~800MB 降到 ~300MB
+- 冒烟清单：启动 → 连设备 → 预览 → 跑 1 题 → 浏览器登录态 → 导出 md/xlsx
+- 版本 V4.0、CHANGELOG、README、sync_release → develop 提交 → main 合并 `Release v4.0.0` → tag → `gh release create`
+
+---
+
+## 5. 每步固定节奏（四拍）
+
+1. **实现** —— 只碰该阶段声明的文件
+2. **自动测试** —— `python -m unittest discover -s tests` + 该阶段专项工具（replay / bench / smoke）
+3. **真机验收** —— 需要人工点屏幕的（S2/S5/S6/S7/S8）提前说清要用户做什么
+4. **存档** —— `python tools/snapshot.py v4-sN-<名字>` + sync 到 `feature/v4` 提交并打 `v4-sN-<名字>` 标签
+
+汇报格式固定三项：**验收清单逐条打勾 + 实测数据（耗时/成功率）+ 与预期不符的地方**。
+
+### 备份纪律（用户明确要求）
+
+- **只增不删**：即使已同步 git、即使下一步已通过测试，本地 zip 与 git 提交/标签**全部保留**
+- 本地：`_snapshots/v4-s*.zip`（`snapshot.py` 拒绝覆盖同名）
+- git：`feature/v4` 分支每步一次提交 + 一个 `v4-sN-*` 标签（标签不移除、不重写历史）
+- 任何一步都可独立回退：`Expand-Archive _snapshots/v4-sN-*.zip` 到空目录即为该步完整可跑源码
+
+---
+
+## 6. 风险与兜底
+
+| 风险 | 兜底 |
+|---|---|
+| QML 重构中途不可用（直接替换 Tk） | S0 zip 独立可跑；S4 留 Tk 适配器；最坏从 `v4-s0-baseline` 重启 V4 路线 |
+| RapidOCR 对 WebView 小字召回不如 Paddle | `ocr_upscale=2` 补偿 + 保留 `paddle` provider 作 A/B 对照，S9 才彻底删 |
+| 各 AI 站点 DOM 改版 | 选择器全在 params.json，用户可自改，不必等发版 |
+| 超能模式的 App UI 一改就废 | 它就是可丢弃的额外功能；`enabled=false` 即回经典模式 |
+| 断线自愈恢复后重复答题 | 恢复前先判页面状态（判分页/答题页）再决定继续还是重点 |
+
+---
+
+## 7. 待办中的实现细节备忘
+
+- `tools/sync_release.py` 的 `SOURCE_FILES` 原是硬编码白名单，**S1 已扩展**：新增 `SOURCE_DIRS=("core",)` 递归同步包目录（`.py/.json/.md`，跳过 `__pycache__`），后续加 `ui/` 只需往 `SOURCE_DIRS` 里添一项
+- `config.APP_VERSION` 与 `params.json.app_version` 两处需同步（S9 升版本时）
+- 从 S1 起把 `sync_release.py` 拆成两层：**用户可见的发布目录**只收白名单源码；**git 仓库镜像**额外包含 `docs/`、`tests/`、`tools/`，保证 git 侧是完整工作树备份
+- `.gitignore` 的 `_*.py` / `_*.npy` / `_*.png` 必须写成 `/_*.py` 等**根目录锚定**形式：不锚定会匹配任意层级，把 `core/__init__.py`、`tests/__init__.py` 一起忽略，git 侧克隆后直接 import 失败（S1 已修；后续新增 `ui/` 包不会再撞）
+
+---
+
+## 8. 备份台账
+
+| 标签 | 时间 | 内容 | 本地 zip | git 标签 | 备注 |
+|---|---|---|---|---|---|
+| `v4-s0-baseline` | 2026-11-20 | V3.4 全部源码 25 文件 | `_snapshots/v4-s0-baseline.zip`（78.3 KB，sha256 `3b408881…e04064`） | `v4-s0-baseline` | 验收：解压后 10 个模块全部可导入，版本 `大扫除小助手 V3.4` |
+| `v4-s1-testing` | 2026-11-24 | 44 文件（新增 `core/`、`tests/`、`tools/`、`docs/`；含 9 个夹具） | `_snapshots/v4-s1-testing.zip`（113.1 KB，sha256 `d93db6ab…efb8cb9`） | `v4-s1-testing` | 验收：解压后 28 tests OK、`import ocr_app/core.state/core.overlay` 通过；replay 9/9 端到端一致；叠加层证据在 `_snapshots/v4-s1-overlays/` |
+
+> 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
