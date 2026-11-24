@@ -80,7 +80,8 @@ class AutomationMixin:
             return self._tap_pos(target, "再来一组")
 
         if state == STATE_RESULT:
-            correct = self._extract_correct_answer(ocr_lines)
+            # 整页取不到答案时会把标签行放大重认一次（见 vision._correct_answer）
+            correct = self._correct_answer(frame, ocr_lines)
             fingerprint = self._result_fingerprint(ocr_lines, correct)
             # 点完“下一题/完成”若页面没翻过去，下一轮仍是同一张判分页；
             # 用指纹识别这种重复，避免同一题被计数两次（上限判断与

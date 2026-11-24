@@ -20,6 +20,8 @@ from layout_profile import DEFAULT_LAYOUT
 from ocr_engine import get_ocr
 from quiz_parser import parse_question_page
 
+ANSWER_BAND_SCALE_TRIES = (1, 2, 3, 6)   # 标签行重认的放大档位
+
 
 class VisionMixin:
     """手机截图 OCR、页面状态判定、题干与选项解析。"""
@@ -50,6 +52,38 @@ class VisionMixin:
     def _extract_correct_answer(ocr_lines):
         """从判分页取“正确答案：X”；实现见 core.state.extract_correct_answer。"""
         return page_state.extract_correct_answer(ocr_lines)
+
+    def _correct_answer(self, frame, ocr_lines):
+        """判分页取正确答案：先用整页 OCR 结果，取不到再把标签行重认。
+
+        实机 10 张判分页里有 1 张的答案字母（孤立一个 “C”）未被检测
+        出来。把「正确答案：」连同右侧裁成一条重认：实测原尺寸就能得到
+        “正确答案：C”，放大到 3–4 倍反而只有标签、6 倍又恢复——倍数
+        对检测的影响不是单调的，所以按 1/2/3/6 依次试，首个取到即停。
+        正常情况下整页 OCR 就成，这一段不执行。
+        """
+        correct = page_state.extract_correct_answer(ocr_lines)
+        if correct or frame is None:
+            return correct
+        band = page_state.answer_label_band(ocr_lines, frame.shape[1])
+        if not band:
+            return None
+        x0, y0 = int(band[0]), int(band[1])
+        x1 = min(int(band[2]), frame.shape[1])
+        y1 = min(int(band[3]), frame.shape[0])
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return None
+        crop = Image.fromarray(frame[y0:y1, x0:x1])
+        for scale in ANSWER_BAND_SCALE_TRIES:
+            image = crop if scale == 1 else crop.resize(
+                (crop.size[0] * scale, crop.size[1] * scale), Image.LANCZOS)
+            lines = self._ocr_frame(np.array(image)) or []
+            correct = page_state.extract_correct_answer(lines)
+            if correct:
+                self.log(f"正确答案靠标签行重认取回：{correct}（{scale}x）")
+                return correct
+        self.log("标签行重认后仍未认出正确答案。")
+        return None
 
     @staticmethod
     def _normalize_answer(text):

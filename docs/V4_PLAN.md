@@ -162,6 +162,19 @@ screenshots/20261120_164612/
 - 验收：**61 tests OK / 0.50 s**；离线演练（真实夹具题干 + 假 App 跑同一套落盘路径）产物归档在 `_snapshots/v4-s2-export/sample/`，md 与 xlsx 三题一致、第 2 题正确答案留空、空批次目录被清理
 - **与计划不符**：真机 3 题验收尚未执行（需要用户手动点“开始答题”配合），代码侧验收已闭环
 
+**补丁 1：真机 10 题答案全空（2026-11-24）**
+
+真机首跑就暴露：题干/题型/时间都写进了表，**「正确答案」整列为空**。两层原因，各自修法：
+
+1. **OCR 把「正确答案：」与字母切成两个检测框**。实机 1080x2310 上标签 x 80–301 / y 1285–1328、字母 x 340–369 / y 1290–1323，而原实现只在**单个框内**找标签后的字母 → 永远 None。
+   - `core.state._letters_beside_label()`：同视觉行右侧（纵向重叠 ≥ 半个行高、x 在标签右侧半个行高内）优先，其次紧接的下一行且与标签左对齐（≤ 15% 标签宽）；只认纯字母框，`B:错误` 这类选项行不会命中
+2. **孤立单字符被检测模型漏检**。实机 10 张里有 1 张（`005_141631`）页面上答案 C 明明存在，整页 OCR 的 18 行里就是没有那个框。
+   - `vision._correct_answer(frame, ocr_lines)`：整页取不到时，按 `core.state.answer_label_band()` 算出标签行区域（左留 1 行、上留半行、右留 6 行、下留 1.6 行），裁出来重认
+   - **倍数试错非常关键**：同一张图实测原尺寸 1x 得到 `['正确答案：C']`，2x 得到两个框（也能取），**3x/4x 只剩标签（失败），6x 又恢复**。倍数对检测的影响非单调，所以按 `(1, 2, 3, 6)` 依次试、首个取到即停；正常页面整页 OCR 就成，这一段不执行
+- `automation._one_round` 改用 `_correct_answer(frame, ocr_lines)`；`_extract_correct_answer(lines)` 保留（无 frame 的场合与旧测试不变）
+- 验收：同一批 10 张真实判分页离线重算 **10/10 提取成功**（改之前 0/10）；总断言 61 → **70 条**（新增相邻框 6 条 + 重认区域 4 条）
+- 存量影响：`screenshots/20261124_141353/` 那批的 md/xlsx 仍为空，需重跑或做回填（回填可行：截图名 `NNN_` 就是 `answered` 编号，与记录 `index` 一一对应）
+
 ### S3 OCR 换 RapidOCR（功能 2）
 
 - `core/ocr/` provider 协议统一输出 `[[box4pts, (text, score)], ...]`（与 paddle 一致）
@@ -320,5 +333,6 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s1-testing` | 2026-11-24 | 44 文件（新增 `core/`、`tests/`、`tools/`、`docs/`；含 9 个夹具） | `_snapshots/v4-s1-testing.zip`（113.1 KB，sha256 `d93db6ab…efb8cb9`） | `v4-s1-testing` | 验收：解压后 28 tests OK、`import ocr_app/core.state/core.overlay` 通过；replay 9/9 端到端一致；叠加层证据在 `_snapshots/v4-s1-overlays/` |
 | `v4-s1-band` | 2026-11-24 | 46 文件（S1 + `core/band.py`、`tests/test_band.py`） | `_snapshots/v4-s1-band.zip`（117.7 KB，sha256 `dbd386d6…11a0c79`） | `v4-s1-band` | 验收：39 tests OK（+11 竖带自适应）、replay 9/9 不变；竖带只在 `q_longpage` 触发，结果一致 |
 | `v4-s2-export` | 2026-11-24 | 49 文件（新增 `core/exporter.py`、`tests/test_exporter.py`、`tests/test_records.py`；改动 `automation/ocr_app/app_state/ui_panels/requirements`） | `_snapshots/v4-s2-export.zip`（127.3 KB，sha256 `f9ee90a9…9a10ad`） | `v4-s2-export` | 验收：61 tests OK；解压后同样 61 tests OK；离线样例在 `_snapshots/v4-s2-export/sample/`；真机 3 题待跑 |
+| `v4-s2-export-b` | 2026-11-24 | 49 文件（补丁：`core/state.py` 相邻框取答案、`vision._correct_answer` 标签行重认；`tests/test_state.py` +10） | `_snapshots/v4-s2-export-b.zip`（131.1 KB，sha256 `006cd0ee…89c1b`） | `v4-s2-export-b` | 验收：70 tests OK；同一批 10 张真实判分页 **10/10** 取到正确答案（补丁前 0/10） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
