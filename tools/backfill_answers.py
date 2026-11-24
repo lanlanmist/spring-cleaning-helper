@@ -13,7 +13,11 @@
     python tools/backfill_answers.py --run-dir screenshots/20261124_141353
     python tools/backfill_answers.py --run-dir ... --dry-run   # 只报告不写盘
     python tools/backfill_answers.py --run-dir ... --force     # 覆盖已有答案
+    python tools/backfill_answers.py --run-dir ... --rewrite-only  # 不读图，按 md 重写
     python tools/backfill_answers.py --list                    # 列出可回填的批次
+
+`--rewrite-only` 用于表结构变化（比如加了一列）：不碰 OCR、不改答案，只把
+md 重新解析后整体重写，让已有批次的 xlsx 跟上新表头。
 """
 
 import argparse
@@ -28,7 +32,7 @@ if ROOT not in sys.path:
 
 from config import SHOT_DIR                              # noqa: E402
 from core.exporter import (MD_NAME, MISSING_CORRECT,     # noqa: E402
-                           MISSING_QUESTION, SessionExporter)
+                           MISSING_QUESTION, XLSX_NAME, SessionExporter)
 
 # numpy / PIL / vision 只在真要读图时才导入：只解析 md 的调用（含单测）
 # 不必为 OCR 依赖付代价。
@@ -170,13 +174,26 @@ def collect_shots(run_dir):
     return paths
 
 
-def backfill(run_dir, dry_run=False, force=False, say=print):
+def backfill(run_dir, dry_run=False, force=False, rewrite_only=False,
+             say=print):
     """重算并写回一个批次，返回统计字典。"""
     created, records = parse_md(os.path.join(run_dir, MD_NAME))
     stats = {"total": len(records), "filled": 0, "kept": 0,
              "no_shot": 0, "failed": 0}
     if not records:
         say(f"没有可回填的记录：{_rel(os.path.join(run_dir, MD_NAME))}")
+        return stats
+
+    if rewrite_only:
+        if dry_run:
+            say(f"dry-run：可按 md 重写 {len(records)} 题（不读图）。")
+            return stats
+        exporter = SessionExporter(run_dir,
+                                   on_warn=lambda msg: say(f"警告：{msg}"))
+        count = exporter.rewrite(records, created=created)
+        say(f"已按 md 重写 {count} 题（未读图，答案保持原样）→ "
+            f"{_rel(os.path.join(run_dir, MD_NAME))} / "
+            f"{_rel(os.path.join(run_dir, XLSX_NAME))}")
         return stats
 
     shots = collect_shots(run_dir)
@@ -244,6 +261,8 @@ def main():
     parser.add_argument("--run-dir", help="批次目录，如 screenshots/20261124_141353")
     parser.add_argument("--dry-run", action="store_true", help="只报告不写盘")
     parser.add_argument("--force", action="store_true", help="覆盖已有答案")
+    parser.add_argument("--rewrite-only", action="store_true",
+                        help="不读图，仅按 md 重写两个文件（表结构变化后使用）")
     parser.add_argument("--list", action="store_true", help="列出可回填的批次")
     args = parser.parse_args()
     _ensure_utf8_stdout()
@@ -256,7 +275,8 @@ def main():
     if not os.path.isdir(args.run_dir):
         print(f"目录不存在：{args.run_dir}")
         return 1
-    stats = backfill(args.run_dir, dry_run=args.dry_run, force=args.force)
+    stats = backfill(args.run_dir, dry_run=args.dry_run, force=args.force,
+                     rewrite_only=args.rewrite_only)
     print(f"小结：回填 {stats['filled']} 题 / 保留 {stats['kept']} 题 / "
           f"无截图 {stats['no_shot']} 题 / 失败 {stats['failed']} 题")
     return 0 if not stats["failed"] else 2

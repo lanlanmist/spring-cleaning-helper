@@ -117,6 +117,10 @@ class BackfillTest(unittest.TestCase):
         self.assertEqual(text.count("# 题目与答案"), 1)  # 头部没重复
         self.assertEqual(text.count("## "), 3)
         self.assertTrue(any("重认日志" in line for line in self.said))
+        if HAS_OPENPYXL:
+            sheet = load_workbook(os.path.join(
+                self.dir, "题目与答案.xlsx")).active
+            self.assertEqual(sheet.cell(row=2, column=6).value, "甲")
 
     def test_force_overwrites_existing(self):
         stats = self.run_backfill(force=True)
@@ -143,6 +147,16 @@ class BackfillTest(unittest.TestCase):
         after = [line for line in self.read_md().splitlines()
                  if line.startswith("- 创建：")]
         self.assertEqual(before, after)
+
+    def test_rewrite_only_skips_ocr(self):
+        before = self.read_md()
+        with mock.patch.object(bf, "recover_one") as recover:
+            stats = bf.backfill(self.dir, rewrite_only=True,
+                                say=self.said.append)
+        recover.assert_not_called()
+        self.assertEqual(stats["total"], 3)
+        self.assertEqual(self.read_md(), before)      # 内容不变，只重写
+        self.assertTrue(any("答案保持原样" in line for line in self.said))
 
     def test_empty_batch_writes_nothing(self):
         empty = os.path.join(self.dir, "empty")

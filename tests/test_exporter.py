@@ -10,8 +10,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-from core.exporter import (HEADERS, MD_NAME, MISSING_CORRECT, XLSX_BUSY_NAME,
-                           XLSX_NAME, SessionExporter, split_question)
+from core.exporter import (CONTENT_SEPARATOR, HEADERS, MD_NAME,
+                           MISSING_CORRECT, MISSING_OPTION, XLSX_BUSY_NAME,
+                           XLSX_NAME, SessionExporter, answer_content,
+                           split_question)
 
 HAS_OPENPYXL = True
 try:
@@ -55,6 +57,36 @@ class SplitQuestionTest(unittest.TestCase):
         self.assertEqual(split_question("[单选题]"), ("单选题", ""))
 
 
+class AnswerContentTest(unittest.TestCase):
+    OPTIONS = {"A": "编译型语言", "B": "纯解释执行", "C": "用 JVM 运行"}
+
+    def content(self, correct, options=None):
+        return answer_content({"correct": correct,
+                               "options": self.OPTIONS if options is None
+                               else options})
+
+    def test_single_answer(self):
+        self.assertEqual(self.content("B"), "纯解释执行")
+
+    def test_multiple_answers_in_letter_order(self):
+        self.assertEqual(self.content("A,C"),
+                         f"编译型语言{CONTENT_SEPARATOR}用 JVM 运行")
+
+    def test_letters_normalized(self):
+        # 小写与分隔符不影响取字母；顺序跟「正确答案」列一致（不做重排）
+        self.assertEqual(self.content(" c 、 a "),
+                         f"用 JVM 运行{CONTENT_SEPARATOR}编译型语言")
+
+    def test_empty_answer_gives_empty_content(self):
+        self.assertEqual(self.content(""), "")
+
+    def test_unknown_letter_marked(self):
+        self.assertEqual(self.content("D"), MISSING_OPTION)
+
+    def test_blank_option_text_marked(self):
+        self.assertEqual(self.content("B", {"B": "  "}), MISSING_OPTION)
+
+
 class SessionExporterTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="export_test_")
@@ -93,10 +125,13 @@ class SessionExporterTest(unittest.TestCase):
             exporter.add(record(question=f"第 {n + 1} 题"))
         sheet = self.load_xlsx().active
         self.assertEqual(tuple(c.value for c in sheet[1]), HEADERS)
+        self.assertEqual(len(HEADERS), 6)
         self.assertEqual(sheet.max_row, 4)
         self.assertEqual([sheet.cell(row=r, column=1).value for r in (2, 3, 4)],
                          [1, 2, 3])
         self.assertEqual(sheet.cell(row=2, column=5).value, "A,C")
+        self.assertEqual(sheet.cell(row=2, column=6).value,
+                         f"编译型语言{CONTENT_SEPARATOR}用 JVM 运行")
 
     def test_md_appends_in_order(self):
         exporter = self.export()

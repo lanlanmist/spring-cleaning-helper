@@ -147,8 +147,8 @@ screenshots/20261120_164612/
 
 **完成态（2026-11-24）**
 
-- **表结构按用户要求收窄为 5 列**：`序号 | 时间 | 题型 | 题干 | 正确答案`（原计划的「我的选择」「是否一致」两列去掉）——“我的选择”本来就是外部 AI 给的答案，不用记；Excel 只为复习时一眼看到正确答案
-- 选项正文只进 markdown：光有“正确答案 A,C”而没有选项内容，复习时无法理解。xlsx 侧只做单元格换行 + 题干列宽 80 + 冻结首行，不做美化
+- **表结构按用户要求收窄为 5 列**：`序号 | 时间 | 题型 | 题干 | 正确答案`（原计划的「我的选择」「是否一致」两列去掉）——“我的选择”本来就是外部 AI 给的答案，不用记；Excel 只为复习时一眼看到正确答案 → 补丁 3 按复习需要再加一列「答案内容」
+- 选项正文只进 markdown：光有“正确答案 A,C”而没有选项内容，复习时无法理解。xlsx 侧只做单元格换行 + 题干列宽 80 + 冻结首行，不做美化 → 补丁 3 起末列也带答案对应的选项正文
 - `core/exporter.py`（166 行）+ `tests/test_exporter.py`（15 条）+ `tests/test_records.py`（7 条）
   - `split_question()` 剥题型标签，白名单 `单选|多选|判断|填空|问答|不定项` 限定，`[1] 下列…` 不会被误判成题型
   - markdown 逐题追加；**xlsx 每题整表原子重写**（临时文件 + `os.replace`），不依赖“结束时才写” → 崩溃不丢表、与 md 永远一致
@@ -187,6 +187,18 @@ screenshots/20261120_164612/
   - numpy / PIL / vision 惰性导入：只解析 md 的调用与单测都不加载 OCR
 - 实测：该批 10 题 **10/10 回填**（B / B / C / A / C / B / B / C / B / B，005 仍靠标签行 1x 重认救回）；表头创建时间保持 `2026-11-24 14:14:27`；md 与 xlsx 行数一致（11 行 = 表头 + 10 题）
 - 验收：总断言 70 → **81 条**（`tests/test_backfill.py` 9 条 + `rewrite` 2 条）
+
+**补丁 3：加一列「答案内容」（2026-11-24）**
+
+只有字母还不够：复习时看到「正确答案 B」还得翻 md 找选项正文。xlsx 末尾加一列，把答案字母展开成选项原文：
+
+- 表头变 6 列：`序号 | 时间 | 题型 | 题干 | 正确答案 | 答案内容`（列宽 36）；「我的选择」「是否一致」仍不记
+- `core.exporter.answer_content(record)`：从记录的 `options` 按答案字母取正文 —— 答 B → 「错误」；多选按字母顺序用「；」拼接（`A,C` → `编译型语言；用 JVM 运行`）；**字母顺序跟「正确答案」列保持一致，不重排**
+- 选项文本缺失时写「（未识别到选项文本）」；答案为空的题两列一起留空
+- **派生而不存储**：内容在落盘时从 `options` 拼出来，`SessionExporter.add` / `rewrite` 的调用方与 `_record_result` 都不用改；md 也没动（选项本来就在题干下面）
+- `tools/backfill_answers.py --rewrite-only`：表结构变了要回写旧批次，但答案已经回填过、不能再跑一遍 OCR —— 新增这个模式不读图，只按 md 重解析后整体重写
+- 实测：`screenshots/20261124_141353` 重写后 **11 行 × 6 列**，答案内容依次为「错误 / 30天 / 信贷业务的审批 / 优于 / 《现金管理业务授权书》 / 信息技术部 / 必须登载……业绩 / 行党委 / 持有效身份证件…… / 指定用途贷款……」
+- 验收：总断言 81 → **88 条**（`answer_content` 6 条 + `--rewrite-only` 1 条）
 
 ### S3 OCR 换 RapidOCR（功能 2）
 
@@ -348,5 +360,6 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s2-export` | 2026-11-24 | 49 文件（新增 `core/exporter.py`、`tests/test_exporter.py`、`tests/test_records.py`；改动 `automation/ocr_app/app_state/ui_panels/requirements`） | `_snapshots/v4-s2-export.zip`（127.3 KB，sha256 `f9ee90a9…9a10ad`） | `v4-s2-export` | 验收：61 tests OK；解压后同样 61 tests OK；离线样例在 `_snapshots/v4-s2-export/sample/`；真机 3 题待跑 |
 | `v4-s2-export-b` | 2026-11-24 | 49 文件（补丁：`core/state.py` 相邻框取答案、`vision._correct_answer` 标签行重认；`tests/test_state.py` +10） | `_snapshots/v4-s2-export-b.zip`（131.1 KB，sha256 `006cd0ee…89c1b`） | `v4-s2-export-b` | 验收：70 tests OK；同一批 10 张真实判分页 **10/10** 取到正确答案（补丁前 0/10） |
 | `v4-s2-export-c` | 2026-11-24 | 53 文件（新增 `tools/backfill_answers.py`、`tools/__init__.py`、`tests/test_backfill.py`；`core/exporter.py` 加 `rewrite`） | `_snapshots/v4-s2-export-c.zip`（138.7 KB，sha256 `2b8358c8…24fe924`） | `v4-s2-export-c` | 验收：81 tests OK；`screenshots/20261124_141353` 10 题空答案 **10/10 回填**，md 表头创建时间未变 |
+| `v4-s2-export-d` | 2026-11-24 | 53 文件（xlsx 加「答案内容」列：`core/exporter.answer_content`；回填工具加 `--rewrite-only`；`tests/test_exporter.py` +6、`test_backfill.py` +1） | `_snapshots/v4-s2-export-d.zip`（141.6 KB，sha256 `cd1aefcc…a70980`） | `v4-s2-export-d` | 验收：88 tests OK；存量批次重写为 **11 行 × 6 列**，答案内容全部填上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
