@@ -211,12 +211,60 @@ screenshots/20261120_164612/
 
 ### S3 OCR 换 RapidOCR（功能 2）
 
-- `core/ocr/` provider 协议统一输出 `[[box4pts, (text, score)], ...]`（与 paddle 一致）
-- 模型显式放 `models/rapid/`（det/rec/cls 三个 onnx，约 15MB），不用包内自带 → 打包路径可控、用户可换模型
-- 参数：`ocr_engine="rapid"`、`ocr_model_dir`、`ocr_upscale=1`（小字召回不足时调 2 补偿）
-- `tools/bench_ocr.py`：双引擎跑夹具语料，输出 `文本行数 / 选项数 / 解析成功率 / 耗时` + 逐行 diff
-- `tools/ocr_smoke.py` + onefile 构建 → **单文件 exe 跑出文本**
-- 验收：解析成功率 ≥ Paddle、单题耗时不变差、onefile 冒烟通过、卸载 paddle 后仍可跑
+#### 0 步实测（已完成 2026-11-24）
+
+联网装 `rapidocr-onnxruntime 1.4.4` + `onnxruntime 1.19.2` + `pyyaml`（`--no-deps` 复用已有
+`opencv-python-headless`）；模型由 wheel 自带，无需下载。44 张真图（10 判分页 + 34 历史截图）对比：
+
+| 引擎 | 加载 | 平均耗时 | 判分页答案与 paddle 一致 |
+|---|---|---|---|
+| paddle（cls=False） | 3.3s | 675ms | 10/10 |
+| rapid（cls=True） | 0.5s | 2212ms | 9/10 |
+| rapid（cls=False） | 0.4s | 1763ms | 9/10 |
+
+- 加载快 7 倍；同分辨率（1080×1920）慢 **2.7 倍**，耗时随像素近线性
+- 唯一不一致的 `005_141631` 是 paddle 返回 None、rapid 直取 C → **这一题 rapid 更好**
+- 34 张历史图里仅 2 张是标准答题页，其余两引擎都判空 → **选项识别质量尚无有效证据**
+- 关掉 cls 省 20% 且判定无差异 → 默认 `use_cls=False`
+
+完整表格与安装踩坑见 **`docs/S3_OCR_SPIKE.md`**；探针脚本 `tools/spike_ocr.py`。
+结论：RapidOCR 可作默认引擎，但需补「答题页金标」与「区域裁剪提速」两件事。
+
+#### 3.0b 答题页金标对照
+
+- 从 `screenshots/20261019_150240` 等完整流程批次（根目录平铺 png，非 `截图/` 子目录）取 20~30 张真答题页
+- 人工标 `{题干关键词, 选项字母集合}` 落 `tests/fixtures/gold_answers.json`
+- `tools/spike_ocr.py` 扩一档 `--gold`：逐图比对字母集合与题干前 20 字，输出召回率 + 错字行 diff（与 S3 3.3 的 bench 共用同一套比对逻辑）
+- 门槛：字母集合命中率 ≥ 98%、题干字符准确率 ≥ 95% 才进 3.1；不达标先试 `ocr_upscale=2`
+- 验收：金标报告追加进 `docs/S3_OCR_SPIKE.md`
+
+#### 3.1 `core/ocr/` provider 抽象
+
+- 新建 `core/ocr/__init__.py`（`get_engine(params)`）、`base.py`（`OcrEngine.ocr(frame) -> [[box4pts, (text, score)], ...]`，纯协议）、`paddle_engine.py`（搬现有 `ocr_engine.get_ocr()`）、`rapid_engine.py`
+- `rapid_engine` 负责归一 `[[box, text, score]]` → `[[box, (text, score)]]`；`use_cls` / `upscale` / `model_dir` 全走 params
+- 顶层 `ocr_engine.py` 降为薄壳转发 `core.ocr.get_engine`，`ocr_app` / `vision` 的 import 不改
+- 单测用假结果 JSON，不加载真模型：`tests/test_ocr_provider.py`
+- 验收：88 tests 不退；`params.json.ocr_engine` 切 `paddle` / `rapid` 双向可跑；默认值仍留 `paddle`
+
+#### 3.2 区域裁剪提速（关键）
+
+- 整页识别是 2.7 倍慢的主因；答题页的底栏/水印区、判分页的选项区都不必识别
+- `core/ocr/roi.py`：按页面状态定 ROI——答题页取题干+选项区（复用 `core/band.py` 的竖带信息），判分页只取结果条
+- 裁剪后按偏移还原 box 坐标，`quiz_parser` 与 `core.state` 零改动
+- 验收：真答题页单图 ≤ 1200ms（对齐 paddle），字母集合命中率不降
+
+#### 3.3 bench 与冒烟
+
+- `tools/bench_ocr.py`：双引擎跑金标语料，输出 `文本行数 / 选项数 / 解析成功率 / 耗时` + 逐行 diff
+- `tools/ocr_smoke.py`：**纯净 venv（不装 paddle）** 里 `python tools/ocr_smoke.py` 跑通夹具并打印文本
+  → 取代原「onefile 单文件 exe」验收（打包在 S9 统一做，S3 只需证明「paddle 可卸载」）
+- 验收：解析成功率 ≥ Paddle、单题耗时不变差、纯净 venv 冒烟通过、卸载 paddle 后 `main.py` 仍能启动
+
+#### 依赖与打包注意
+
+- `requirements.txt` 增 `rapidocr-onnxruntime==1.4.4`、`onnxruntime==1.19.2`、`pyyaml`；**不装 `opencv-python`**（与 `opencv-python-headless` 会互相覆盖 `cv2`）
+- 模型放 `models/rapid/`（从 wheel 的 `rapidocr_onnxruntime/models/` 复制 det/rec/cls 三个 onnx，约 15MB），代码走 `ocr_model_dir` 显式传入 → 打包路径可控、用户可换模型
+- `tools/` 必须**无 `__init__.py`**：加它会让根目录常规包 `tools` 遮蔽 paddleocr 自带的 `tools` 包，`import paddleocr` 直接崩（S2 补丁 1 踩过，已回退）
 
 ### S4 core 分层 + Session 门面
 
@@ -356,6 +404,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 - `config.APP_VERSION` 与 `params.json.app_version` 两处需同步（S9 升版本时）
 - 从 S1 起把 `sync_release.py` 拆成两层：**用户可见的发布目录**只收白名单源码；**git 仓库镜像**额外包含 `docs/`、`tests/`、`tools/`，保证 git 侧是完整工作树备份
 - `.gitignore` 的 `_*.py` / `_*.npy` / `_*.png` 必须写成 `/_*.py` 等**根目录锚定**形式：不锚定会匹配任意层级，把 `core/__init__.py`、`tests/__init__.py` 一起忽略，git 侧克隆后直接 import 失败（S1 已修；后续新增 `ui/` 包不会再撞）
+- `tools/` **永远不能加 `__init__.py`**：它是命名空间目录，一旦变成常规包就会遮蔽 paddleocr 自带的 `tools` 包（`paddleocr/paddleocr.py` 内部 `from tools.infer import predict_system`），`import paddleocr` 直接崩。连带约束：`tools/*.py` 只能当脚本跑（`python tools/x.py`）或被测试用 `importlib.util.spec_from_file_location` 按路径加载
 
 ---
 
@@ -371,5 +420,6 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s2-export-c` | 2026-11-24 | 53 文件（新增 `tools/backfill_answers.py`、`tools/__init__.py`、`tests/test_backfill.py`；`core/exporter.py` 加 `rewrite`） | `_snapshots/v4-s2-export-c.zip`（138.7 KB，sha256 `2b8358c8…24fe924`） | `v4-s2-export-c` | 验收：81 tests OK；`screenshots/20261124_141353` 10 题空答案 **10/10 回填**，md 表头创建时间未变 |
 | `v4-s2-export-d` | 2026-11-24 | 53 文件（xlsx 加「答案内容」列：`core/exporter.answer_content`；回填工具加 `--rewrite-only`；`tests/test_exporter.py` +6、`test_backfill.py` +1） | `_snapshots/v4-s2-export-d.zip`（141.6 KB，sha256 `cd1aefcc…a70980`） | `v4-s2-export-d` | 验收：88 tests OK；存量批次重写为 **11 行 × 6 列**，答案内容全部填上 |
 | `v4-s2-export-e` | 2026-11-24 | 53 文件（列序对调：`答案内容` 换到第 5 列、字母列改名「正确选项」；`core/exporter.py` 表头/列宽/行序 + 测试列号） | `_snapshots/v4-s2-export-e.zip`（141.9 KB，sha256 `c13b67e7…e25156d`） | `v4-s2-export-e` | 验收：88 tests OK；存量批次重写后末两列为「错误 / B」这类组合 |
+| `v4-s3-spike` | 2026-11-24 | 54 文件（新增 `tools/spike_ocr.py`、`docs/S3_OCR_SPIKE.md`；**删** `tools/__init__.py` 修复 paddleocr 遮蔽；`docs/V4_PLAN.md` 补 S3 0 步实测 + 3.0b~3.3 细分） | `_snapshots/v4-s3-spike.zip`（149.5 KB，sha256 `36db82fb…47920d`） | `v4-s3-spike` | 验收：88 tests OK；`import paddleocr` 恢复（2.6.1.2）；44 张真图对比完成：加载 0.4s vs 3.3s、同分辨率慢 2.7 倍、判分页 9/10 一致（差异题 rapid 更好） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。

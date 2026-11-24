@@ -1,0 +1,5 @@
+feat(S3 0 步): RapidOCR 真图对比实测；修复 tools 包遮蔽 paddleocr 的回归
+
+- 新增 tools/spike_ocr.py、docs/S3_OCR_SPIKE.md（44 张真图逐图数据与结论）
+- docs/V4_PLAN.md：S3 补 0 步实测 + 3.0b/3.1/3.2/3.3 细分，台账加 v4-s3-spike
+- 删除 tools/__init__.py：常规包 tools 会遮蔽 paddleocr 自带的 tools，import paddleocr 直接崩

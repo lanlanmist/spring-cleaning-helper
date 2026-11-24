@@ -4,15 +4,36 @@
 不碰 OCR：recover_one / make_recoverer 用打桩替换，只验证解析与落盘。
 """
 
+import importlib.util
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
 from core.exporter import MD_NAME, MISSING_CORRECT, MISSING_QUESTION, \
     SessionExporter
-from tools import backfill_answers as bf
+
+
+def _load_backfill():
+    """按文件路径加载回填工具。
+
+    不能用 `from tools import backfill_answers`：那要求 `tools/` 是常规包，
+    而根目录的常规包 `tools` 会遮蔽 paddleocr 自带的同名包（paddleocr 内部
+    会 `from tools.infer import ...`），导致 OCR 引擎无法导入。所以 tools/
+    保持无 `__init__.py` 的命名空间目录，测试按文件路径加载。
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, "tools", "backfill_answers.py")
+    spec = importlib.util.spec_from_file_location("backfill_answers", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("backfill_answers", module)
+    spec.loader.exec_module(module)
+    return module
+
+
+bf = _load_backfill()
 
 try:
     from openpyxl import load_workbook
