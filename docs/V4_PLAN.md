@@ -12,7 +12,7 @@
 |---|---|---|
 | Qt 绑定 | **PySide6** | Qt 官方绑定、LGPL 可闭源分发；PyInstaller 对 QtWebEngine 的 hook 最全 |
 | OCR 引擎 | **RapidOCR + onnxruntime** | Paddle 模型的 ONNX 推理壳，输出可归一化到与 paddle 完全一致，`quiz_parser` 不用改 |
-| 打包形态 | **onedir 主发布 + onefile 可选** | QtWebEngine 在 onefile 下要把 `WebEngineProcess.exe` 解到 temp 再拉起，偶发白屏；目录版启动 1–2 秒 |
+| 打包形态 | **onedir 主发布 + onefile 可选** | QtWebEngine 在 onefile 下要把 `WebEngineProcess.exe` 解到 temp 再拉起，偶发白屏；目录版启动 1–2 秒。注意：V3 放弃打包是 **paddle 时代**的结论，换 RapidOCR 后 onefile 在 S3 3.4 重新验证 |
 | UI 迁移 | **直接替换 Tk，不做双 UI 并行** | 过渡期靠源码快照兜底，不留 `--ui` 开关 |
 | 运行环境 | 沿用 `Python 3.9.13` 现有 `.venv` | PySide6 6.8 与 onnxruntime 均支持 3.9 |
 
@@ -222,21 +222,23 @@ screenshots/20261120_164612/
 | rapid（cls=True） | 0.5s | 2212ms | 9/10 |
 | rapid（cls=False） | 0.4s | 1763ms | 9/10 |
 
-- 加载快 7 倍；同分辨率（1080×1920）慢 **2.7 倍**，耗时随像素近线性
+- 冷启到首结果 rapid ≈ 4.3s vs paddle ≈ 10s（快 2.3 倍；早期「快 7 倍」只算了构造函数，口径已修正）
+- 稳态同分辨率（1080×1920）rapid 慢 **3.4 倍**（2280ms vs 660ms），耗时随像素近线性
 - 唯一不一致的 `005_141631` 是 paddle 返回 None、rapid 直取 C → **这一题 rapid 更好**
-- 34 张历史图里仅 2 张是标准答题页，其余两引擎都判空 → **选项识别质量尚无有效证据**
+- 34 张历史图里仅 2 张是标准答题页，其余两引擎都判空 → 选项识别质量靠 3.0b 金标补证
 - 关掉 cls 省 20% 且判定无差异 → 默认 `use_cls=False`
 
 完整表格与安装踩坑见 **`docs/S3_OCR_SPIKE.md`**；探针脚本 `tools/spike_ocr.py`。
-结论：RapidOCR 可作默认引擎，但需补「答题页金标」与「区域裁剪提速」两件事。
+- 结论：RapidOCR 可作默认引擎，但需补「答题页金标」与「区域裁剪提速」两件事（金标已于 3.0b 补齐）
 
-#### 3.0b 答题页金标对照
+#### 3.0b 答题页金标对照（已完成）
 
-- 从 `screenshots/20261019_150240` 等完整流程批次（根目录平铺 png，非 `截图/` 子目录）取 20~30 张真答题页
-- 人工标 `{题干关键词, 选项字母集合}` 落 `tests/fixtures/gold_answers.json`
-- `tools/spike_ocr.py` 扩一档 `--gold`：逐图比对字母集合与题干前 20 字，输出召回率 + 错字行 diff（与 S3 3.3 的 bench 共用同一套比对逻辑）
-- 门槛：字母集合命中率 ≥ 98%、题干字符准确率 ≥ 95% 才进 3.1；不达标先试 `ocr_upscale=2`
-- 验收：金标报告追加进 `docs/S3_OCR_SPIKE.md`
+- 素材：`screenshots/` 110 张全是判分页，改从 `screenPNG/`（52 张）人工筛出 13 张答题页，再剔除遮挡/只露一项的，最终 **9 条金标**落 `tests/fixtures/gold/answers.json`（8 计分 + 1 `partial`；子目录不能放顶层，否则被 `load_fixtures()` 当 OCR 夹具校验）
+- 工具：`tools/check_gold.py <rapid|paddle> [--mode full|vision|auto|band]`，指标 `letters`（字母集合）+ `q_head`（题干滑窗相似度）
+- 结果（字母命中 /8）：`full` 5-6、`vision`（App 现状）6-6、`auto`（不足 4 字母补竖带）**rapid 8 / paddle 7**
+- 题干相似度两引擎全部 1.000 → 20 字指标已饱和，**差异不在 OCR 文本**
+- 关键发现：竖带单独 OCR 能稳定读出 ABCD，是 `_parse_page`「字母连续≥2 即提前返回」的**门槛**把竖带跳过了
+- 验收：已追加进 `docs/S3_OCR_SPIKE.md` §5
 
 #### 3.1 `core/ocr/` provider 抽象
 
@@ -248,17 +250,38 @@ screenshots/20261120_164612/
 
 #### 3.2 区域裁剪提速（关键）
 
-- 整页识别是 2.7 倍慢的主因；答题页的底栏/水印区、判分页的选项区都不必识别
+- 整页识别是 3.4 倍慢的主因；答题页的底栏/水印区、判分页的选项区都不必识别
+- **先改竖带调用门槛**（3.0b 实测的现成收益）：把 `VisionMixin._parse_page` 的
+  「字母连续≥2 即提前返回」改成「全屏字母满 4 个才提前返回」，否则跑竖带并取更优解。
+  金标上 rapid 6/8 → **8/8**；不改这里，后面裁 ROI 也补不回被截断的字母
+- 竖带直读本身要降本：现在竖带单独 det 一遁，rapid 补竖带页面 2.3s→7.7s、超长题 44s；
+  竖带只跑 det 或缩图后再识别，对齐 3.3 bench 的预算
 - `core/ocr/roi.py`：按页面状态定 ROI——答题页取题干+选项区（复用 `core/band.py` 的竖带信息），判分页只取结果条
 - 裁剪后按偏移还原 box 坐标，`quiz_parser` 与 `core.state` 零改动
-- 验收：真答题页单图 ≤ 1200ms（对齐 paddle），字母集合命中率不降
+- 验收：金标 `auto` 口径字母命中 ≥ 8/8（rapid）、补竖带页面 ≤ 4s、单图 ≤ 1200ms（对齐 paddle）
 
-#### 3.3 bench 与冒烟
+#### 3.3 bench 与纯净 venv 冒烟
 
 - `tools/bench_ocr.py`：双引擎跑金标语料，输出 `文本行数 / 选项数 / 解析成功率 / 耗时` + 逐行 diff
-- `tools/ocr_smoke.py`：**纯净 venv（不装 paddle）** 里 `python tools/ocr_smoke.py` 跑通夹具并打印文本
-  → 取代原「onefile 单文件 exe」验收（打包在 S9 统一做，S3 只需证明「paddle 可卸载」）
+- `tools/ocr_smoke.py`：**纯净 venv（只装 rapid 三件 + 现有 numpy/Pillow/opencv-headless，卸载 paddle）** 里
+  `python tools/ocr_smoke.py` 跑通夹具并打印文本 → 证明 paddle 真的可卸载
 - 验收：解析成功率 ≥ Paddle、单题耗时不变差、纯净 venv 冒烟通过、卸载 paddle 后 `main.py` 仍能启动
+
+#### 3.4 onefile 单文件打包实验（功能点 2 的硬验收）——已完成，结论：可以走
+
+背景：V3 最终放弃 PyInstaller 是 **paddle 时代**的结论——`paddleocr` 的隐式依赖链要逐一补
+`--collect-all Cython/skimage/imgaug`、`--hidden-import pyclipper/shapely/lmdb/rapidfuzz/imghdr/distutils`、
+`--copy-metadata imageio/opencv-python-headless`，仍卡在 OCR 模型加载，onefile 更不可行。
+换 RapidOCR 后依赖面只剩 `onnxruntime + numpy + Pillow + opencv-headless + 3 个 .onnx 数据文件`，
+上述补丁清单全部不适用，因此**本轮重新验证单文件发布**。
+
+- 已新增 `tools/build_smoke.py`（onefile + excludes + `--add-data` 收模型与样图）与 `tools/ocr_smoke.py`（只依赖 rapid 的冒烟入口）
+- 实测（先于 3.1/3.2 跑，因为在旧引擎下就能结论）：构建 38.1s、**85.9MB**、干净目录 `rc=0`、
+  `engine=rapidocr-onnxruntime 1.4.4`、`load=0.70s ocr=4.10s lines=22`、冷启墙钟 **7.2s**、无残留
+- 验收四条全部达标（< 100MB / < 15s）；**paddle 时代「打包出来跑不起来」在 rapid 下不复现**
+- 关键参数：`--copy-metadata rapidocr-onnxruntime onnxruntime`（否则 frozen 里版本变 `unknown`）；
+  `--add-data` 保留原文件名，资源要按目录扫描取
+- 后续：3.1/3.2 完成后用同一脚本复验一次（引擎变了要重跑），并作为 S9 全应用打包的基线
 
 #### 依赖与打包注意
 
@@ -362,7 +385,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 ### S9 打包发版 V4.0
 
 - `tools/build.py`：PyInstaller spec，`onedir` 默认 / `--onefile` 可选；收集 Qt 插件、WebEngine resources、`models/rapid`、`adb/`
-- `excludes` 砍 paddle / torch / matplotlib / pandas → 预期 ~800MB 降到 ~300MB
+- 以 S3 3.4 验证过的 `tools/build_smoke.py` 为基线扩到全应用，`excludes` 砍 paddle / torch / matplotlib / pandas → 预期 ~800MB 降到 ~300MB
 - 冒烟清单：启动 → 连设备 → 预览 → 跑 1 题 → 浏览器登录态 → 导出 md/xlsx
 - 版本 V4.0、CHANGELOG、README、sync_release → develop 提交 → main 合并 `Release v4.0.0` → tag → `gh release create`
 
@@ -392,6 +415,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 |---|---|
 | QML 重构中途不可用（直接替换 Tk） | S0 zip 独立可跑；S4 留 Tk 适配器；最坏从 `v4-s0-baseline` 重启 V4 路线 |
 | RapidOCR 对 WebView 小字召回不如 Paddle | `ocr_upscale=2` 补偿 + 保留 `paddle` provider 作 A/B 对照，S9 才彻底删 |
+| onefile 在新引擎下仍打不出可运行的 exe | 3.4 的 onedir 兜底；再不行 S9 只发 onedir / 源码，不影响功能（paddle 已卸载） |
 | 各 AI 站点 DOM 改版 | 选择器全在 params.json，用户可自改，不必等发版 |
 | 超能模式的 App UI 一改就废 | 它就是可丢弃的额外功能；`enabled=false` 即回经典模式 |
 | 断线自愈恢复后重复答题 | 恢复前先判页面状态（判分页/答题页）再决定继续还是重点 |
@@ -421,5 +445,6 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s2-export-d` | 2026-11-24 | 53 文件（xlsx 加「答案内容」列：`core/exporter.answer_content`；回填工具加 `--rewrite-only`；`tests/test_exporter.py` +6、`test_backfill.py` +1） | `_snapshots/v4-s2-export-d.zip`（141.6 KB，sha256 `cd1aefcc…a70980`） | `v4-s2-export-d` | 验收：88 tests OK；存量批次重写为 **11 行 × 6 列**，答案内容全部填上 |
 | `v4-s2-export-e` | 2026-11-24 | 53 文件（列序对调：`答案内容` 换到第 5 列、字母列改名「正确选项」；`core/exporter.py` 表头/列宽/行序 + 测试列号） | `_snapshots/v4-s2-export-e.zip`（141.9 KB，sha256 `c13b67e7…e25156d`） | `v4-s2-export-e` | 验收：88 tests OK；存量批次重写后末两列为「错误 / B」这类组合 |
 | `v4-s3-spike` | 2026-11-24 | 54 文件（新增 `tools/spike_ocr.py`、`docs/S3_OCR_SPIKE.md`；**删** `tools/__init__.py` 修复 paddleocr 遮蔽；`docs/V4_PLAN.md` 补 S3 0 步实测 + 3.0b~3.3 细分） | `_snapshots/v4-s3-spike.zip`（149.5 KB，sha256 `36db82fb…47920d`） | `v4-s3-spike` | 验收：88 tests OK；`import paddleocr` 恢复（2.6.1.2）；44 张真图对比完成：加载 0.4s vs 3.3s、同分辨率慢 2.7 倍、判分页 9/10 一致（差异题 rapid 更好） |
+| `v4-s3-gold` | 2026-11-24 | 57 文件（新增 `tools/check_gold.py`、`tests/fixtures/gold/answers.json`、`tools/ocr_smoke.py`、`tools/build_smoke.py`；`tools/snapshot.py` 排除 `models/_build`；`tests/__init__.py` 注明不递归；`docs` 两处补 3.0b/3.0c） | `_snapshots/v4-s3-gold.zip`（165.3 KB，sha256 `0c54a40f…48b63f`） | `v4-s3-gold` | 验收：88 tests OK；金标 9 条四口径：`full` 5/8·6/8 → `vision`（现状）6/8·6/8 → `auto`（3.2 候选）**8/8·7/8**；onefile 85.9MB / `rc=0` / 冷启 7.2s / 无残留 = **通过**；证据在 `_snapshots/v4-s3-gold/`（8 份 gold 日志 + onefile 日志 + report.txt）；`models/rapid/*.onnx` 不进 zip（15MB，可由 wheel 重建） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。

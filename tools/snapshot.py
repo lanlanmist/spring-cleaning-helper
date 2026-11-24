@@ -27,9 +27,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SNAP_DIR = os.path.join(ROOT, "_snapshots")
 
 # 不参与快照的目录（按顶层名匹配，大小写不敏感）
+# models/ 是 15MB 的 onnx 二进制（可从 rapidocr wheel 重新拷出），_build/ 是 PyInstaller
+# 中间产物与 86MB 的 onefile exe；两者都不能进快照，否则每步备份都在背几十 MB 包袱。
 EXCLUDE_DIRS = {".venv", "adb", "release", "screenshots", "screenpng", "logs",
                 "__pycache__", ".idea", ".qoder", "_snapshots", ".git",
-                "node_modules"}
+                "node_modules", "models", "_build", "dist", "build"}
 # 不参与快照的文件后缀
 EXCLUDE_SUFFIX = (".pyc", ".pyo", ".zip", ".log")
 

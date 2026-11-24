@@ -7,6 +7,9 @@
 tests/fixtures/*.json 是从真实截图录下来的 OCR 结果夹具：
 只存文本框与文本、期望值，不存图片，所以整套测试不需要手机、
 不需要跑 OCR，秒级完成。图片路径字段只作注释用途，缺图不影响断言。
+
+只读 fixtures/ 顶层，不递归：像 `fixtures/gold/answers.json`（3.0b 人工
+金标，结构不同）这种放进子目录即可，不会被当 OCR 夹具误校验。
 """
 
 import json

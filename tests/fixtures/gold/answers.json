@@ -1,0 +1,71 @@
+{
+  "note": "3.0b 人工金标：逐张看图填写（2026-11-24）。letters 是图上肉眼可见的选项字母，q_head 是题干前若干字（去掉标点与空格后）。partial=true 表示题目超长、选项被顶出屏幕，只计观察不计入命中率分母。",
+  "items": [
+    {
+      "id": "screen-1",
+      "path": "screenPNG/screen-1.png",
+      "qtype": "多选",
+      "letters": "ABCD",
+      "q_head": "关于Java中对象比较以下说法正确的是"
+    },
+    {
+      "id": "jnsg-sql-4of5",
+      "path": "screenPNG/Screenshot_2026-08-04-23-40-28-218_com.jnbank.jnsg.jpg",
+      "qtype": "单选",
+      "letters": "ABCD",
+      "q_head": "阅读题执行以下SQL语句后结果如何"
+    },
+    {
+      "id": "snipaste-sql-4of5",
+      "path": "screenPNG/Snipaste_2026-08-05_14-37-00.png",
+      "qtype": "单选",
+      "letters": "ABCD",
+      "q_head": "阅读题执行以下SQL语句后结果如何"
+    },
+    {
+      "id": "snipaste-loop-2of5",
+      "path": "screenPNG/Snipaste_2026-08-04_21-46-33.png",
+      "qtype": "单选",
+      "letters": "ABCD",
+      "q_head": "在以下代码片段中哪项修改不属于循环优化范畴"
+    },
+    {
+      "id": "snipaste-class-4of5",
+      "path": "screenPNG/Snipaste_2026-08-04_22-42-16.png",
+      "qtype": "多选",
+      "letters": "ABCD",
+      "q_head": "在代码评审中以下类声明符合编码规范的是"
+    },
+    {
+      "id": "watermark-loop-1of5",
+      "path": "screenPNG/水印抹除测试/20260804_105459.png",
+      "qtype": "多选",
+      "letters": "ABCD",
+      "q_head": "以下关于循环结构的说法中正确的有"
+    },
+    {
+      "id": "risk-1of5",
+      "path": "screenPNG/2026.11.17-raw/PixPin_2026-11-17_15-07-17.png",
+      "qtype": "单选",
+      "letters": "ABCD",
+      "q_head": "操作风险事件的识别中财产损失事件参照的分类标准和评级标准分别是"
+    },
+    {
+      "id": "risk-1of5-overlay",
+      "path": "screenPNG/2026.11.17-raw/PixPin_2026-11-17_15-08-26.png",
+      "qtype": "单选",
+      "letters": "ABCD",
+      "note": "同一题的另一张，图上带着绿色 ROI 叠加框",
+      "q_head": "操作风险事件的识别中财产损失事件参照的分类标准和评级标准分别是"
+    },
+    {
+      "id": "screen-5-sql-long",
+      "path": "screenPNG/screen-5.png",
+      "qtype": "单选",
+      "letters": "A",
+      "partial": true,
+      "note": "超长 SQL 题干，只有 A 露在屏内，其余需滚动；只记录不参与命中率",
+      "q_head": "如下有一张球员信息表info"
+    }
+  ]
+}

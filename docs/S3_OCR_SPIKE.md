@@ -93,10 +93,13 @@
 
 ## 4. 结论
 
-1. **加载**：rapid 快约 7 倍（0.4s vs 3.3s），冷启不再有 paddle 那种 3 秒级初始化。
-2. **速度**：同分辨率（1080×1920，约 200 万像素）paddle ≈ 800ms、rapid(cls=False) ≈ 2200ms，
-   **慢 2.7 倍**；耗时随像素近线性——1440×3200（约 460 万像素）的 5 张 `screen-*` 涨到 3.6~7.6s。
-   根因是整页检测 + 整页识别，`cls` 只占约 20%。
+1. **冷启**：`import` + 构造 ≈ 0.9s（rapid）vs ≈ 3.7s（paddle），但真正决定首次响应的
+   是「到第一张图结果」的墙钟时间：**rapid ≈ 4.3s（0.4+0.5+3.8）、paddle ≈ 10s
+   （3.7+6.3）**，仍是 rapid 快约 2.3 倍。早先写的「快 7 倍」只算了构造函数，口径不对。
+   （paddle 首次 `get_ocr()` 曾录到 24s，那是冷磁盘缓存一次性代价，复测 3.7s。）
+2. **速度**：同分辨率（1080×1920，约 200 万像素）稳态 paddle ≈ 660ms、rapid(cls=False)
+   ≈ 2280ms，**慢约 3.4 倍**（不是 2.7 倍）；耗时随像素近线性——1440×3200（约 460 万像素）
+   的 5 张 `screen-*` 涨到 3.6~7.6s。根因是整页检测 + 整页识别，`cls` 只占约 20%。
 3. **判分页质量**：10 张里 9 张答案一致；唯一差异 `005_141631` 是 paddle 整页返回 None
    （标签行重认失手），rapid 两档都直接取到 **C**——这一题 rapid 更好。
 4. **答题页质量本轮无有效证据**：34 张历史图里只有 2 张被判为标准答题页并识别出 ABCD
@@ -109,20 +112,108 @@
    或被测试按文件路径 `spec_from_file_location` 加载；同一进程里先 `import paddleocr` 之后
    `import tools.spike_ocr` 会解析到 paddleocr 的 `tools` 包而失败。
 
-## 5. 这两条待补
+## 5. 3.0b 答题页金标对照
+
+### 取样
+
+`screenPNG/`（52 张）里人工筛出 13 张标准答题页，再逐张看图剔除「被弹窗遮挡 /
+只露一个选项 / 不是答题页」，最终 9 条金标写进 `tests/fixtures/gold/answers.json`：
+8 条计分 + 1 条 `partial`（超长 SQL 题，需滚动，只露 A）。核对工具 `tools/check_gold.py`。
+
+> 金标放 `tests/fixtures/gold/answers.json`（子目录）：`tests.load_fixtures()` 只读 `fixtures/`
+> 顶层，放进子目录就不会被当成 OCR 夹具校验（结构不同，直接放顶层会让夹具自检报错）。
+
+> 计划里原想从 `screenshots/20261019_150240` / `20261020_145739`（各 55 张）取真答题页，
+> 实测 **110/110 全是判分页**——`screenshots/` 只存判分页，答题页素材只能从 `screenPNG/` 找。
+
+### 指标
+
+- `letters`：端到端拿到的选项字母集合是否等于金标（OCR + 竖带槽位的合成结果）
+- `q_head`：题干前 20 字与金标的字符相似度（去标点空格后 difflib，在题干里**滑窗**取最大）
+
+### 结果（`python tools/check_gold.py <engine> --mode <mode>`）
+
+| 口径 | rapid | paddle | 说明 |
+|---|---|---|---|
+| `full` 只跑全屏解析 | 5/8 | 6/8 | 旧口径，不含竖带补位 |
+| `vision` App 现状 | 6/8 | 6/8 | 字母连续且≥2 个就提前返回，否则竖带补位 |
+| `auto` 不足 4 个字母就补竖带 | **8/8** | 7/8 | 3.2 的候选方案 |
+| `band` 无条件信任竖带 | 7/8 | 7/8 | 过于激进，会丢掉全屏本来对的字母 |
+
+题干相似度四个口径、两个引擎**全部 1.000**——20 字指标在这批图上已饱和，
+能得到的唯一结论是「题干文本两边都识别正确，差异不在 OCR 文本上」。
+
+### 逐条 MISS
+
+| 图 | 金标 | rapid | paddle | 根因 |
+|---|---|---|---|---|
+| `snipaste-class-4of5`（421×938） | ABCD | AB | ABCD | 全屏 OCR 得到 `A.`/`B.`，`C` 整体漏识、`D` 是裸字母（无标点，不匹配 `OPTION_PREFIX_RE`）；竖带能读到 ABCD |
+| `risk-1of5`（437×934） | ABCD | AB | ABC | 同上，选项正文本身以 `A:`/`B:`/`C:` 开头，与左侧标记同框 |
+| `risk-1of5-overlay` | ABCD | A | AB | 截图带绿色 ROI 叠加 |
+| `screen-5-sql-long` | A | 空→A | 空→A | 超长题需滚动，`partial` 不计分 |
+
+**结论：缺口不在 OCR，在槽位门槛。** 证据：竖带单独 OCR 在 `risk-1of5`、
+`snipaste-class-4of5` 上两个引擎都能稳定读出 `A,B,C,D`（0.2/0.26/0.14 三档全中），
+但 `VisionMixin._parse_page` 的全屏解析先返回了 `AB`——`AB` 满足「从 A 起连续」
+就提前 return，竖带根本没被调用。所以要改的是**何时调用竖带**，不是换引擎。
+
+3.2 采纳 `auto` 规则（全屏不足 4 个字母才跑竖带，取更优解）。性能代价要一起处理：
+需要补竖带的那几张，rapid 从 2.3~3.4s 涨到 7.7s（竖带单独 det 一遍并不便宜），
+`screen-5` 这种超长题 44s；paddle 同样场景只到 1.9s。**3.3 的耗时预算得按 rapid
+补竖带后的数字算，或给竖带单独降分辨率**。
+
+## 6. 3.0c onefile 单文件打包（功能点 2 的硬验收）
+
+用 `tools/build_smoke.py`（PyInstaller 打包 `tools/ocr_smoke.py`）验证「换引擎后单文件能不能跑」：
+
+| 项 | 实测 | 预期 |
+|---|---|---|
+| 构建耗时 | 38.1s | — |
+| 产物体积 | 85.9MB | < 100MB ✓ |
+| 退出码 | 0 | 0 ✓ |
+| 引擎版本（frozen 内） | `rapidocr-onnxruntime 1.4.4` | 可读 ✓ |
+| 推理 | `load=0.70s ocr=4.10s lines=22` | 出文本 ✓ |
+| 冷启墙钟（含 onefile 解包） | 7.2s | < 15s ✓ |
+| 干净目录残留 | 无 | 无 ✓ |
+
+要点：
+
+- **paddle 时代「打包出来跑不起来」的问题在 rapid 下不复现**，onefile 可以走。
+- 模型和样图用 `--add-data` 收进包，运行时走 `sys._MEIPASS/models/rapid`；
+  `--add-data` **保留原文件名**，所以样图按「目录里第一张 png」取，不能写死名字。
+- 必须加 `--copy-metadata rapidocr-onnxruntime onnxruntime`，否则
+  `importlib.metadata.version()` 在 frozen 里拿不到版本（显示 `unknown`）。
+- 排除项：`paddle/paddleocr/paddlepaddle/torch/matplotlib/pandas/scipy/PySide6/PyQt5/tkinter/IPython`。
+- 踩坑：管道下 Python 与 exe 都用 GBK 写 stdout，中文变 `\ufffd` 并抛 `UnicodeEncodeError`
+  → `tools/*.py` 统一 `sys.stdout.reconfigure(encoding="utf-8", errors="replace")`。
+- 双击运行会立刻关窗看不到结果，所以 frozen 且 `isatty()` 时暂停；自动化运行时设
+  `OCR_SMOKE_NO_PAUSE=1` 跳过。
+
+正式的全应用打包仍归 S9，以本脚本为基线扩到整个应用。
+
+## 7. 仍待补
 
 | 待补 | 怎么补 | 判据 |
 |---|---|---|
-| 选项区识别质量 | 从 `screenshots/20261019_150240` 等完整流程批次取真答题页，人工金标 `{题干关键词, 选项字母集合}`，逐图比对 | 字母集合命中率 ≥ 98%、题干字符准确率 ≥ 95%；不达标先试 `ocr_upscale=2` |
-| 2.7 倍耗时 | 按页面状态裁 ROI（答题页只认题干+选项区，判分页只认结果条），box 坐标按偏移还原，`quiz_parser` 不改 | 单图 ≤ 1200ms，字母命中率不降 |
+| 竖带直读的耗时 | 竖带只跑 det 或降分辨率后再识别，按 3.3 bench 比 | 补竖带页面 ≤ 4s（rapid） |
+| 题干指标区分力 | 20 字已饱和，金标改存整段题干并按编辑距离算字符准确率 | 能区分 1 处错字 |
+| ROI 提速 | 答题页只认题干+选项区，判分页只认结果条，box 坐标按偏移还原，`quiz_parser` 不改 | 单图 ≤ 1200ms，字母命中率不降 |
 
-## 6. 复现
+## 8. 复现
 
 ```powershell
 $py = "d:\Code\Python\spring-cleaning-helper\.venv\Scripts\python.exe"
 & $py tools\spike_ocr.py paddle
 & $py tools\spike_ocr.py rapid 1 ncls
 # 两次输出的 _spike_paddle_x1.json / _spike_rapidnocl_x1.json 按 shot 名对齐比对
+
+# 3.0b 金标（带比对口径）
+& $py tools\check_gold.py rapid                 # App 现状
+& $py tools\check_gold.py rapid --mode auto     # 3.2 候选方案
+& $py tools\check_gold.py paddle --mode full    # 旧口径
+
+# 3.0c onefile 冒烟（构建 + 在干净目录跑一遍）
+& $py tools\build_smoke.py
 ```
 
-`_spike_*.json` 是临时产物，比对完即可删除；本文件的数字是它们的归档。
+`_spike_*.json` / `_gold_*.json` 是临时产物，比对完即可删除；本文件的数字是它们的归档。
