@@ -20,7 +20,12 @@ class LayoutProfile:
     """答题页布局与视觉阈值（比例均为相对屏幕宽/高的小数）。"""
 
     # --- 左侧选项字母竖带 ---
-    option_band_ratio: float = 0.20      # 竖带宽度 / 屏宽
+    option_band_ratio: float = 0.20      # 竖带基准宽度 / 屏宽（全屏 OCR 前缀判定同此）
+    # 竖带单独 OCR 时依序尝试的宽度档（× 屏宽），首个"从 A 起连续且≥2"
+    # 的档位即采用：0.20 常规排版；0.26 兜"字母右边界被基准档切到"
+    # （小窗截图 / 大字号）；0.14 兜"正文并入竖带、字母框被合并"（典型丢 C）。
+    # 实现见 core.band；三档都不完整时取槽位最多的一档。
+    option_band_tries: tuple = (0.20, 0.26, 0.14)
     band_narrow_ratio: float = 0.20      # 竖带内"窄框"上限（多为水印残留）
     band_wide_ratio: float = 0.30        # 选项正文行的最小宽度
 

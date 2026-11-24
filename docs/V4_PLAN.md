@@ -111,6 +111,12 @@ docs/V4_PLAN.md             # 本文档
 - **本阶段记录到的既有缺陷（S1 不修，交后续阶段）**：
   - 判分页的正确答案字母若是**独立彩色徽标**，OCR 不识别 → `extract_correct_answer` 返回 None（例：`screenshots/20261112_100511/003_100643.png`），S6 调试叠加层配套加兜底
   - **超长题干**把选项顶出屏幕时只能读到露出的选项（`q_longpage` 仅 A），需滚动找选项，归 S6/S7
+- **竖带宽度自适应（S1 补丁，已入档）**：`option_band_tries=(0.20, 0.26, 0.14)`，首个“从 A 起连续且≥2”的档位即采用
+  - 基准档 0.20 完整就返回 → **正常页面零额外 OCR**
+  - 失败时先**加宽** 0.26：实测 `q_single` 字母右边界 `x1/W=0.213` 已越过 0.20，基准档会切掉字母
+  - 再加宽无效则**收窄** 0.14：实测 `q_watermark` 基准档认成 A,B,D（正文并入竖带弄丢 C），0.14 档拿到完整 A,B,C,D
+  - 三档都不完整时取槽位最多的一档作保底；代价：仅“全屏字母不全”的页面最多 3 次竖带 OCR（`q_longpage` 实测 542→1912 ms）
+  - 实现 `core/band.py`（纯逻辑，OCR 回调注入）+ `tests/test_band.py`（11 条断言，覆盖四个取舍分支）；`vision._detect_slots` 与 `tools/replay.py` 共用同一份，不再各写一遍
 
 ### S2 判分导出（功能 4）
 
@@ -295,5 +301,6 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 |---|---|---|---|---|---|
 | `v4-s0-baseline` | 2026-11-20 | V3.4 全部源码 25 文件 | `_snapshots/v4-s0-baseline.zip`（78.3 KB，sha256 `3b408881…e04064`） | `v4-s0-baseline` | 验收：解压后 10 个模块全部可导入，版本 `大扫除小助手 V3.4` |
 | `v4-s1-testing` | 2026-11-24 | 44 文件（新增 `core/`、`tests/`、`tools/`、`docs/`；含 9 个夹具） | `_snapshots/v4-s1-testing.zip`（113.1 KB，sha256 `d93db6ab…efb8cb9`） | `v4-s1-testing` | 验收：解压后 28 tests OK、`import ocr_app/core.state/core.overlay` 通过；replay 9/9 端到端一致；叠加层证据在 `_snapshots/v4-s1-overlays/` |
+| `v4-s1-band` | 2026-11-24 | 46 文件（S1 + `core/band.py`、`tests/test_band.py`） | `_snapshots/v4-s1-band.zip`（117.7 KB，sha256 `dbd386d6…11a0c79`） | `v4-s1-band` | 验收：39 tests OK（+11 竖带自适应）、replay 9/9 不变；竖带只在 `q_longpage` 触发，结果一致 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。

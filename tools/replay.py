@@ -34,13 +34,13 @@ from PIL import Image                                    # noqa: E402
 
 from app_state import (STATE_GROUP_END, STATE_QUESTION,  # noqa: E402
                        STATE_RESULT, STATE_SUBMITTED)
+from core import band as page_band                       # noqa: E402
 from core import state as page_state                     # noqa: E402
 from core.overlay import save_overlay                    # noqa: E402
 from image_clean import remove_watermark                 # noqa: E402
 from layout_profile import DEFAULT_LAYOUT                # noqa: E402
 from ocr_engine import get_ocr                           # noqa: E402
-from quiz_parser import (extract_slots_from_band,        # noqa: E402
-                         parse_question_page)
+from quiz_parser import parse_question_page              # noqa: E402
 
 RESULT_STATES = (STATE_RESULT, STATE_GROUP_END, STATE_SUBMITTED)
 
@@ -100,17 +100,20 @@ def analyze(path):
              "state": state}
     info = {"shot": _rel(path), "frame_w": frame_w, "frame_h": frame_h,
             "state": state, "ocr_ms": round(ocr_ms, 1),
-            "ocr_line_count": len(lines), "question": None, "options": {},
-            "slots": [], "correct": None}
+            "ocr_line_count": len(lines), "band_w": band_w,
+            "question": None, "options": {}, "slots": [], "correct": None}
 
     if state == STATE_QUESTION:
         question, options = parse_question_page(lines, frame_w, frame_h)
         slots = []
-        # 字母缺失/不连续：按左侧竖带补齐槽位重解一次。
-        # 规则与 vision._parse_page 逐条一致（S4 会把这段提成公共函数）。
+        # 字母缺失/不连续：按左侧竖带补齐槽位重解一次。宽度自适应与
+        # 取舍规则完全复用产品的 core.band，不在这里另写一份。
         if not (len(options) >= 2 and letters_continuous(options)):
-            band_lines = ocr_lines_of(np.ascontiguousarray(frame[:, :band_w]))
-            slots = extract_slots_from_band(band_lines) if band_lines else []
+            slots, band_w = page_band.pick_band_slots(
+                lambda w: ocr_lines_of(np.ascontiguousarray(frame[:, :w])),
+                frame_w)
+            debug["band"] = (0, 0, band_w, frame_h)
+            info["band_w"] = band_w
             if slots:
                 q_new, opts_new = parse_question_page(lines, frame_w, frame_h,
                                                       slot_hint=slots)
@@ -150,6 +153,7 @@ def report(info):
         if info["slots"]:
             print("槽位   " + ", ".join(f"{c}@{y:.0f}"
                                         for c, y in info["slots"]))
+            print(f"竖带   {info['band_w']}px（屏宽 {info['frame_w']}px）")
     elif info["state"] in RESULT_STATES:
         print(f"判分   正确答案 = {info['correct'] or '（未识别）'}")
     else:

@@ -13,11 +13,12 @@ from PIL import Image
 
 from adb_service import AdbError
 from config import ADB_TIMEOUT, WORD_LOADING
+from core import band as page_band
 from core import state as page_state
 from image_clean import remove_watermark
 from layout_profile import DEFAULT_LAYOUT
 from ocr_engine import get_ocr
-from quiz_parser import extract_slots_from_band, parse_question_page
+from quiz_parser import parse_question_page
 
 
 class VisionMixin:
@@ -104,14 +105,23 @@ class VisionMixin:
     def _detect_slots(self, frame, frame_w):
         """裁出左侧选项字母竖带单独 OCR，读出 A./B./C. 的字母列。
 
-        字母列横向固定（约占屏宽 20%）、纵向随题长延伸；单独识别比全屏
+        字母列横向固定在屏宽 20% 上下、纵向随题长延伸；单独识别比全屏
         OCR 更稳，也能覆盖长题中被挤出屏幕的选项。只取字母与行位置，
         选项文本仍来自全屏 OCR。
+
+        宽度不写死：先按基准宽度试，取不到连续槽位再自动加宽/收窄
+        （“字母被切掉”与“正文并入竖带”两类失败各需相反方向），
+        档位与取舍规则见 core.band。
         """
-        band_w = max(1, int(frame_w * DEFAULT_LAYOUT.option_band_ratio))
-        # 切片是视图（非连续内存），OCR 前复制一份
-        lines = self._ocr_frame(np.ascontiguousarray(frame[:, :band_w]))
-        return extract_slots_from_band(lines) if lines else []
+        def ocr_band(band_w):
+            # 切片是视图（非连续内存），OCR 前复制一份
+            return self._ocr_frame(np.ascontiguousarray(frame[:, :band_w]))
+
+        slots, band_w = page_band.pick_band_slots(ocr_band, frame_w)
+        base_w = max(1, int(frame_w * DEFAULT_LAYOUT.option_band_ratio))
+        if slots and band_w != base_w:
+            self.log(f"左侧竖带宽度自适应：{base_w}px → {band_w}px")
+        return slots
 
     @staticmethod
     def _question_key(question_text, option_pos):
