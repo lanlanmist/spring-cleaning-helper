@@ -131,6 +131,29 @@ class SessionExporterTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.dir, MD_NAME)))
         self.assertFalse(os.path.exists(os.path.join(self.dir, XLSX_NAME)))
 
+    def test_rewrite_regenerates_both_files(self):
+        exporter = self.export()
+        exporter.add(record(question="旧题"))
+        self.assertEqual(
+            exporter.rewrite([record(question="第一题"),
+                              record(question="第二题")],
+                             created="2026-11-24 14:14:27"), 2)
+        text = self.read_md()
+        self.assertNotIn("旧题", text)                 # 整体重写而非追加
+        self.assertEqual(text.count("# 题目与答案"), 1)
+        self.assertEqual(text.count("## "), 2)
+        self.assertIn("- 创建：2026-11-24 14:14:27", text)
+        if HAS_OPENPYXL:
+            sheet = self.load_xlsx().active
+            self.assertEqual(sheet.max_row, 3)
+            self.assertEqual(sheet.cell(row=3, column=4).value, "第二题")
+
+    def test_rewrite_empty_writes_nothing(self):
+        exporter = self.export()
+        self.assertEqual(exporter.rewrite([]), 0)
+        self.assertFalse(os.path.exists(exporter.md_path))
+        self.assertFalse(os.path.exists(exporter.xlsx_path))
+
     @unittest.skipUnless(HAS_OPENPYXL, "未安装 openpyxl")
     def test_long_question_truncated(self):
         exporter = self.export()

@@ -77,20 +77,40 @@ class SessionExporter:
             self._write_xlsx()
         return len(self.records)
 
+    def rewrite(self, records, created=None):
+        """用给定记录整体重写 md 与 xlsx（回填 / 修复历史批次用）。
+
+        created 传原任务目录的创建时间，避免回填时表头被改成当前时间。
+        空列表不落盘，与 add 的行为一致。
+        """
+        cleaned = []
+        for position, record in enumerate(records, start=1):
+            item = dict(record)
+            item.setdefault("index", position)
+            item.setdefault("time", "")
+            item.setdefault("correct", "")
+            cleaned.append(item)
+        self.records = cleaned
+        if cleaned:
+            self._rewrite_md(created)
+            self._write_xlsx()
+        return len(cleaned)
+
     # ------------------------------------------------------------------
     # markdown
     # ------------------------------------------------------------------
-    def _append_md(self, record):
-        lines = []
-        if not os.path.isfile(self.md_path):
-            name = os.path.basename(os.path.normpath(self.run_dir))
-            lines += ["# 题目与答案", "",
-                      f"- 目录：{name}",
-                      f"- 创建：{time.strftime('%Y-%m-%d %H:%M:%S')}", ""]
-        lines.append(f"## {record['index']}. {record.get('qtype') or '题目'}"
-                     f"  {record.get('time', '')}")
-        lines.append("")
-        lines.append(record.get("question") or MISSING_QUESTION)
+    def _md_header(self, created=None):
+        name = os.path.basename(os.path.normpath(self.run_dir))
+        return ["# 题目与答案", "",
+                f"- 目录：{name}",
+                f"- 创建：{created or time.strftime('%Y-%m-%d %H:%M:%S')}", ""]
+
+    @staticmethod
+    def _record_lines(record):
+        """一题在 markdown 里的整块内容（含末尾空行）。"""
+        lines = [f"## {record['index']}. {record.get('qtype') or '题目'}"
+                 f"  {record.get('time', '')}", "",
+                 record.get("question") or MISSING_QUESTION]
         options = record.get("options") or {}
         if options:
             lines.append("")
@@ -99,12 +119,34 @@ class SessionExporter:
         lines.append("")
         lines.append(f"**正确答案：{record.get('correct') or MISSING_CORRECT}**")
         lines.append("")
+        return lines
+
+    def _append_md(self, record):
+        lines = [] if os.path.isfile(self.md_path) else self._md_header()
+        lines += self._record_lines(record)
         try:
             os.makedirs(self.run_dir, exist_ok=True)
             with open(self.md_path, "a", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
         except OSError as e:
             self._warn(f"{MD_NAME} 写入失败：{e}")
+
+    def _rewrite_md(self, created=None):
+        lines = self._md_header(created)
+        for record in self.records:
+            lines += self._record_lines(record)
+        try:
+            os.makedirs(self.run_dir, exist_ok=True)
+            self._save_text(self.md_path, "\n".join(lines) + "\n")
+        except OSError as e:
+            self._warn(f"{MD_NAME} 写入失败：{e}")
+
+    @staticmethod
+    def _save_text(path, text):
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
 
     # ------------------------------------------------------------------
     # xlsx

@@ -173,7 +173,20 @@ screenshots/20261120_164612/
    - **倍数试错非常关键**：同一张图实测原尺寸 1x 得到 `['正确答案：C']`，2x 得到两个框（也能取），**3x/4x 只剩标签（失败），6x 又恢复**。倍数对检测的影响非单调，所以按 `(1, 2, 3, 6)` 依次试、首个取到即停；正常页面整页 OCR 就成，这一段不执行
 - `automation._one_round` 改用 `_correct_answer(frame, ocr_lines)`；`_extract_correct_answer(lines)` 保留（无 frame 的场合与旧测试不变）
 - 验收：同一批 10 张真实判分页离线重算 **10/10 提取成功**（改之前 0/10）；总断言 61 → **70 条**（新增相邻框 6 条 + 重认区域 4 条）
-- 存量影响：`screenshots/20261124_141353/` 那批的 md/xlsx 仍为空，需重跑或做回填（回填可行：截图名 `NNN_` 就是 `answered` 编号，与记录 `index` 一一对应）
+- 存量影响：`screenshots/20261124_141353/` 那批的 md/xlsx 仍为空，需重跑或做回填（回填可行：截图名 `NNN_` 就是 `answered` 编号，与记录 `index` 一一对应）→ 已由补丁 2 回填
+
+**补丁 2：回填工具与存量批次答案补全（2026-11-24）**
+
+补丁 1 只管往后新写的批次，已经落盘的 `screenshots/20261124_141353/` 仍是空答案。用工具按截图重算回填，不必让用户重跑：
+
+- `core.exporter.SessionExporter.rewrite(records, created=None)`：整体重写 md + xlsx（`add` 是追加，回填必须能覆盖）。`created` 传原任务目录的创建时间，表头不会被改成当前时间；空列表仍不落盘
+- `tools/backfill_answers.py`：
+  - `parse_md()` 把已有 md 解析回记录 —— 题干与选项正文只有 md 里完整（xlsx 五列不含选项）
+  - 截图文件名 `NNN_` 的序号即记录 `index`，逐题读图重算，走与产品完全一致的 `VisionMixin._correct_answer`
+  - **默认只填空白、不覆盖已有答案**（`--force` 才覆盖），避免把好数据刷坏；`--dry-run` 只报告不写盘；`--list` 列出各批次的空答案数
+  - numpy / PIL / vision 惰性导入：只解析 md 的调用与单测都不加载 OCR
+- 实测：该批 10 题 **10/10 回填**（B / B / C / A / C / B / B / C / B / B，005 仍靠标签行 1x 重认救回）；表头创建时间保持 `2026-11-24 14:14:27`；md 与 xlsx 行数一致（11 行 = 表头 + 10 题）
+- 验收：总断言 70 → **81 条**（`tests/test_backfill.py` 9 条 + `rewrite` 2 条）
 
 ### S3 OCR 换 RapidOCR（功能 2）
 
@@ -334,5 +347,6 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s1-band` | 2026-11-24 | 46 文件（S1 + `core/band.py`、`tests/test_band.py`） | `_snapshots/v4-s1-band.zip`（117.7 KB，sha256 `dbd386d6…11a0c79`） | `v4-s1-band` | 验收：39 tests OK（+11 竖带自适应）、replay 9/9 不变；竖带只在 `q_longpage` 触发，结果一致 |
 | `v4-s2-export` | 2026-11-24 | 49 文件（新增 `core/exporter.py`、`tests/test_exporter.py`、`tests/test_records.py`；改动 `automation/ocr_app/app_state/ui_panels/requirements`） | `_snapshots/v4-s2-export.zip`（127.3 KB，sha256 `f9ee90a9…9a10ad`） | `v4-s2-export` | 验收：61 tests OK；解压后同样 61 tests OK；离线样例在 `_snapshots/v4-s2-export/sample/`；真机 3 题待跑 |
 | `v4-s2-export-b` | 2026-11-24 | 49 文件（补丁：`core/state.py` 相邻框取答案、`vision._correct_answer` 标签行重认；`tests/test_state.py` +10） | `_snapshots/v4-s2-export-b.zip`（131.1 KB，sha256 `006cd0ee…89c1b`） | `v4-s2-export-b` | 验收：70 tests OK；同一批 10 张真实判分页 **10/10** 取到正确答案（补丁前 0/10） |
+| `v4-s2-export-c` | 2026-11-24 | 53 文件（新增 `tools/backfill_answers.py`、`tools/__init__.py`、`tests/test_backfill.py`；`core/exporter.py` 加 `rewrite`） | `_snapshots/v4-s2-export-c.zip`（138.7 KB，sha256 `2b8358c8…24fe924`） | `v4-s2-export-c` | 验收：81 tests OK；`screenshots/20261124_141353` 10 题空答案 **10/10 回填**，md 表头创建时间未变 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
