@@ -120,7 +120,8 @@ class BackfillTest(unittest.TestCase):
         if HAS_OPENPYXL:
             sheet = load_workbook(os.path.join(
                 self.dir, "题目与答案.xlsx")).active
-            self.assertEqual(sheet.cell(row=2, column=6).value, "甲")
+            self.assertEqual(sheet.cell(row=2, column=5).value, "甲")
+            self.assertEqual(sheet.cell(row=2, column=6).value, "A")
 
     def test_force_overwrites_existing(self):
         stats = self.run_backfill(force=True)
@@ -131,7 +132,7 @@ class BackfillTest(unittest.TestCase):
         if HAS_OPENPYXL:
             sheet = load_workbook(os.path.join(
                 self.dir, "题目与答案.xlsx")).active
-            self.assertEqual(sheet.cell(row=4, column=5).value, "B")
+            self.assertEqual(sheet.cell(row=4, column=6).value, "B")
 
     def test_dry_run_keeps_files(self):
         before = self.read_md()

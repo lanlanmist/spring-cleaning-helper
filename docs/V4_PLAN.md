@@ -200,6 +200,15 @@ screenshots/20261120_164612/
 - 实测：`screenshots/20261124_141353` 重写后 **11 行 × 6 列**，答案内容依次为「错误 / 30天 / 信贷业务的审批 / 优于 / 《现金管理业务授权书》 / 信息技术部 / 必须登载……业绩 / 行党委 / 持有效身份证件…… / 指定用途贷款……」
 - 验收：总断言 81 → **88 条**（`answer_content` 6 条 + `--rewrite-only` 1 条）
 
+**补丁 4：列序对调 + 表头改名（2026-11-24）**
+
+- 「答案内容」与「正确答案」对调，字母列改名为「正确选项」：`序号 | 时间 | 题型 | 题干 | 答案内容 | 正确选项`（列宽 36 / 14 随之对调）
+- 目的：复习视线先落在中文答案上，字母退到最后一列做回查锚点
+- 改动面极小：`HEADERS` / `COL_WIDTHS` / `_write_xlsx` 的行序 + 两处测试列号；派生逻辑不变，`--rewrite-only` 一句命令把旧批次换成新表头
+- md 未动（`**正确答案：B**` 仍是自然表述；改它会牵动 `parse_md` 的前缀匹配与回填判定）
+- 实测：该批重写后 11 行 × 6 列，末两列如「错误 | B」「30天 | B」
+- 验收：88 tests OK（列号断言更新，条数不变）
+
 ### S3 OCR 换 RapidOCR（功能 2）
 
 - `core/ocr/` provider 协议统一输出 `[[box4pts, (text, score)], ...]`（与 paddle 一致）
@@ -361,5 +370,6 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s2-export-b` | 2026-11-24 | 49 文件（补丁：`core/state.py` 相邻框取答案、`vision._correct_answer` 标签行重认；`tests/test_state.py` +10） | `_snapshots/v4-s2-export-b.zip`（131.1 KB，sha256 `006cd0ee…89c1b`） | `v4-s2-export-b` | 验收：70 tests OK；同一批 10 张真实判分页 **10/10** 取到正确答案（补丁前 0/10） |
 | `v4-s2-export-c` | 2026-11-24 | 53 文件（新增 `tools/backfill_answers.py`、`tools/__init__.py`、`tests/test_backfill.py`；`core/exporter.py` 加 `rewrite`） | `_snapshots/v4-s2-export-c.zip`（138.7 KB，sha256 `2b8358c8…24fe924`） | `v4-s2-export-c` | 验收：81 tests OK；`screenshots/20261124_141353` 10 题空答案 **10/10 回填**，md 表头创建时间未变 |
 | `v4-s2-export-d` | 2026-11-24 | 53 文件（xlsx 加「答案内容」列：`core/exporter.answer_content`；回填工具加 `--rewrite-only`；`tests/test_exporter.py` +6、`test_backfill.py` +1） | `_snapshots/v4-s2-export-d.zip`（141.6 KB，sha256 `cd1aefcc…a70980`） | `v4-s2-export-d` | 验收：88 tests OK；存量批次重写为 **11 行 × 6 列**，答案内容全部填上 |
+| `v4-s2-export-e` | 2026-11-24 | 53 文件（列序对调：`答案内容` 换到第 5 列、字母列改名「正确选项」；`core/exporter.py` 表头/列宽/行序 + 测试列号） | `_snapshots/v4-s2-export-e.zip`（141.9 KB，sha256 `c13b67e7…e25156d`） | `v4-s2-export-e` | 验收：88 tests OK；存量批次重写后末两列为「错误 / B」这类组合 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。

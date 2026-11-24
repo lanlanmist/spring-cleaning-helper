@@ -9,10 +9,10 @@
   主文件被 Excel 占用时降级写到固定的备用文件名，释放后恢复。
 - 两个文件都在第一题落笔时才出现；整批 0 题时由调用方删除空目录。
 
-表头只留复习要用的列：序号 / 时间 / 题型 / 题干 / 正确答案 / 答案内容。
-最后一列把答案字母对应的选项正文展开（如「B」→「错误」），扫一眼就懂；
-字母与正文都有，做题时能对应回选项。选项全表只写进 markdown —— 光看
-「正确答案 A,C」而没有选项内容，复习时无法理解答案。
+表头只留复习要用的列：序号 / 时间 / 题型 / 题干 / 答案内容 / 正确选项。
+「答案内容」把答案字母对应的选项正文展开（如「B」→「错误」），扫一眼就懂；
+后一列「正确选项」是字母本身（如「B」），需要回查选项时用。选项全表只写进
+markdown —— 光看「正确答案 A,C」而没有选项内容，复习时无法理解答案。
 """
 
 import os
@@ -22,8 +22,8 @@ import time
 MD_NAME = "题目与答案.md"
 XLSX_NAME = "题目与答案.xlsx"
 XLSX_BUSY_NAME = "题目与答案_占用中.xlsx"
-HEADERS = ("序号", "时间", "题型", "题干", "正确答案", "答案内容")
-COL_WIDTHS = (6, 10, 10, 80, 14, 36)
+HEADERS = ("序号", "时间", "题型", "题干", "答案内容", "正确选项")
+COL_WIDTHS = (6, 10, 10, 80, 36, 14)
 MAX_CELL_CHARS = 32000      # Excel 单元格上限 32767 字符，留余量
 MISSING_QUESTION = "（未采集到答题页内容）"
 MISSING_CORRECT = "（未识别到正确答案）"
@@ -46,10 +46,10 @@ def split_question(text):
 
 
 def answer_content(record):
-    """正确答案对应的选项正文：答 B → 「错误」；多选按字母顺序用「；」拼接。
+    """正确答案对应的选项正文：答 B → 「错误」；多选按字母用「；」拼接。
 
     选项文本来自答题页采集，答完判分页才有答案，所以只能在落盘时拼。
-    答案为空时返回空串（与「正确答案」列保持一致）。
+    答案为空时返回空串（与「正确选项」列保持一致）。
     """
     letters = re.sub(r"[^A-H]", "", (record.get("correct") or "").upper())
     if not letters:
@@ -196,7 +196,7 @@ class SessionExporter:
                 content = content[:MAX_CELL_CHARS] + "…（已截断）"
             sheet.append([record["index"], record.get("time", ""),
                           record.get("qtype", ""), question,
-                          record.get("correct") or "", content])
+                          content, record.get("correct") or ""])
         for index, width in enumerate(COL_WIDTHS, start=1):
             sheet.column_dimensions[get_column_letter(index)].width = width
         for row in sheet.iter_rows(min_row=2):

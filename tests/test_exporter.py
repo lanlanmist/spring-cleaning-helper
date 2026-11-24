@@ -129,9 +129,9 @@ class SessionExporterTest(unittest.TestCase):
         self.assertEqual(sheet.max_row, 4)
         self.assertEqual([sheet.cell(row=r, column=1).value for r in (2, 3, 4)],
                          [1, 2, 3])
-        self.assertEqual(sheet.cell(row=2, column=5).value, "A,C")
-        self.assertEqual(sheet.cell(row=2, column=6).value,
+        self.assertEqual(sheet.cell(row=2, column=5).value,
                          f"编译型语言{CONTENT_SEPARATOR}用 JVM 运行")
+        self.assertEqual(sheet.cell(row=2, column=6).value, "A,C")
 
     def test_md_appends_in_order(self):
         exporter = self.export()
@@ -148,8 +148,9 @@ class SessionExporterTest(unittest.TestCase):
         exporter.add(record(correct=""))
         self.assertIn(MISSING_CORRECT, self.read_md())
         if HAS_OPENPYXL:
-            self.assertIn(self.load_xlsx().active.cell(row=2, column=5).value,
-                          (None, ""))
+            sheet = self.load_xlsx().active
+            self.assertIn(sheet.cell(row=2, column=6).value, (None, ""))
+            self.assertIn(sheet.cell(row=2, column=5).value, (None, ""))
 
     def test_options_go_to_md_only(self):
         exporter = self.export()
