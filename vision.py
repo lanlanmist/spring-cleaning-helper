@@ -15,6 +15,7 @@ from adb_service import AdbError
 from config import ADB_TIMEOUT, WORD_LOADING
 from core import band as page_band
 from core import state as page_state
+from core.ocr import roi
 from core.ocr.base import text_lines
 from image_clean import remove_watermark
 from layout_profile import DEFAULT_LAYOUT
@@ -22,6 +23,7 @@ from ocr_engine import get_ocr
 from quiz_parser import parse_question_page
 
 ANSWER_BAND_SCALE_TRIES = (1, 2, 3, 6)   # 标签行重认的放大档位
+FRAME_CACHE_SIZE = 4                      # 记住最近几次识别，竖带不会挤掉全屏
 
 
 class VisionMixin:
@@ -31,9 +33,34 @@ class VisionMixin:
     # OCR 与状态判定
     # ------------------------------------------------------------------
     def _ocr_frame(self, frame):
-        """全屏 OCR（先抹除粉色水印），返回 [(box, text), ...]；失败返回 None。"""
-        lines = text_lines(get_ocr().ocr(remove_watermark(frame), cls=False))
-        return lines or None
+        """全屏 OCR（先抹除粉色水印），返回 [(box, text), ...]；失败返回 None。
+
+        同一帧重复识别直接复用上次结果：主循环与 _wait_and_submit 都是 0.5s
+        一轮的轮询，画面没变时再跑一遍只会得到同一批行（推理是确定性的），
+        却要付 2s 以上。缓存按最近使用排序、只留几份，竖带与标签行这类局部
+        识别不会把全屏那份挤掉。
+        """
+        cache = getattr(self, "_ocr_cache", None)
+        if cache is None:
+            cache = self._ocr_cache = []
+        frame = np.ascontiguousarray(frame)
+        for index, (seen, lines) in enumerate(cache):
+            if seen.shape == frame.shape and np.array_equal(seen, frame):
+                if index:
+                    cache.insert(0, cache.pop(index))
+                return lines
+        lines = text_lines(get_ocr().ocr(remove_watermark(frame), cls=False)) or None
+        cache.insert(0, (frame, lines))
+        del cache[FRAME_CACHE_SIZE:]
+        return lines
+
+    def _ocr_region(self, frame, box):
+        """识别指定区域，结果按偏移还原到整帧坐标（见 core.ocr.roi）。"""
+        region, offset = roi.crop(frame, box)
+        if region is None:
+            return []
+        dx, dy = offset
+        return roi.shift_lines(self._ocr_frame(region) or [], dx, dy)
 
     def _detect_state(self, ocr_lines, frame_h):
         """按优先级判定页面状态，返回 (state, 目标按钮中心坐标或 None)。
@@ -126,7 +153,7 @@ class VisionMixin:
                                                   frame_w, frame_h, options)):
                 return question_text, options
             self.log("末行下方仍有未归属的字母，重扫左侧竖带")
-        slots = self._detect_slots(frame, frame_w)
+        slots = self._detect_slots(frame, frame_w, len(options))
         if not slots:
             return question_text, options
         self.log("左侧字母竖带检出槽位：" + ",".join(ch for ch, _ in slots))
@@ -141,7 +168,7 @@ class VisionMixin:
         """选项字母是否从 A 起连续（缺字母说明有选项没识别出来）。"""
         return page_band.letters_continuous(options)
 
-    def _detect_slots(self, frame, frame_w):
+    def _detect_slots(self, frame, frame_w, known=0):
         """裁出左侧选项字母竖带单独 OCR，读出 A./B./C. 的字母列。
 
         字母列横向固定在屏宽 20% 上下、纵向随题长延伸；单独识别比全屏
@@ -150,13 +177,16 @@ class VisionMixin:
 
         宽度不写死：先按基准宽度试，取不到连续槽位再自动加宽/收窄
         （“字母被切掉”与“正文并入竖带”两类失败各需相反方向），
-        档位与取舍规则见 core.band。
+        档位与取舍规则见 core.band。known 是全屏已识别的选项数，传给
+        竖带判断要不要继续换档。
         """
-        def ocr_band(band_w):
-            # 切片是视图（非连续内存），OCR 前复制一份
-            return self._ocr_frame(np.ascontiguousarray(frame[:, :band_w]))
+        frame_h = frame.shape[0]
 
-        slots, band_w = page_band.pick_band_slots(ocr_band, frame_w)
+        def ocr_band(band_w):
+            return self._ocr_region(frame, (0, 0, band_w, frame_h))
+
+        slots, band_w = page_band.pick_band_slots(ocr_band, frame_w,
+                                                 known=known)
         base_w = max(1, int(frame_w * DEFAULT_LAYOUT.option_band_ratio))
         if slots and band_w != base_w:
             self.log(f"左侧竖带宽度自适应：{base_w}px → {band_w}px")

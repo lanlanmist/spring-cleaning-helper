@@ -133,11 +133,18 @@ def band_widths(frame_w, layout=DEFAULT_LAYOUT):
     return widths
 
 
-def pick_band_slots(ocr_band, frame_w, layout=DEFAULT_LAYOUT):
+def pick_band_slots(ocr_band, frame_w, layout=DEFAULT_LAYOUT, known=None):
     """依次尝试各档带宽，返回 (槽位列表, 采用的宽度像素)。
 
     ocr_band(band_w) 返回该宽度下的 OCR 结果 [(box, text), ...]，失败返回
     None 或空列表。全部取不完整时返回槽位最多的那一档（可能为空）。
+
+    known 是全屏已解析出的选项数，用来判断“换档还有没有意义”；None 表示
+    调用方没给这个信息，按旧行为每次试满各档。
+
+    长题只露出一个字母时（3.2 实测 1440x3200 的题：全屏 0 个、竖带三档都
+    只有 A），换档只是把同一件事重做三遍，三档共 10.8s；而滚动后的下一帧
+    会重新来过。known 为 0 且竖带也只读到 1 个槽位时收手，把这 8s 省下来。
     """
     widths = band_widths(frame_w, layout)
     best, best_w = [], widths[0]
@@ -150,4 +157,6 @@ def pick_band_slots(ocr_band, frame_w, layout=DEFAULT_LAYOUT):
             return slots, width
         if len(slots) > len(best):
             best, best_w = slots, width
+        if known == 0 and len(best) <= 1:
+            break
     return best, best_w

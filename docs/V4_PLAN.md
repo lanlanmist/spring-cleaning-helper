@@ -274,11 +274,21 @@ screenshots/20261120_164612/
   裁一条一行高的条带（末行 + 0.5 行距）重认，读到已有字母之外的字母才重扫整条竖带；
   判断题不探。金标上无新增误报（命中/分支不变），成本 rapid ~720ms/页、paddle 18~60ms
   （`_build/probe_cost.py` 实测），这 720ms 并入下面一条的降本
-- 竖带直读降本（未做）：现在竖带单独 det 一遁，rapid 补竖带页面 7.4~8.5s、超长题 20s；
-  竖带只跑 det 或缩图后再识别，对齐 3.3 bench 的预算
-- `core/ocr/roi.py`：按页面状态定 ROI——答题页取题干+选项区（复用 `core/band.py` 的竖带信息），判分页只取结果条
-- 裁剪后按偏移还原 box 坐标，`quiz_parser` 与 `core.state` 零改动
-- 验收：金标 `vision` 口径字母命中 ≥ 8/8（rapid）、补竖带页面 ≤ 4s、单图 ≤ 1200ms（对齐 paddle）
+- **竖带直读降本——已完成**（改了结论）：原设想「竖带只跑 det / 缩图后再识别」被实测否证——
+  rapid 的 det 用 `limit_side_len=736`(min)，输入面积只由**宽高比**决定（736×736·h/w），
+  缩图/补白都不改面积，补白还会丢字母（ABCD→ABD/AB/BD）。真正贵的是长题的「三档都只读到
+  一个字母却跑满三档」：1440×3200 的题实测 17.9s → **8.7s**（-52%），靠 `pick_band_slots`
+  的新参 `known`：全屏一个选项都没有时，竖带也只读到一个槽位就收手，等滚动后的下一帧
+- **帧级 OCR 缓存——已完成（计划外）**：主循环与 `_wait_and_submit` 都是 0.5s 一轮的轮询，
+  同一帧重识别只会得到同一批行却要付 2s 以上。`vision._ocr_frame` 按「最近使用」缓存四份
+  （竖带/标签行这类局部识别不会挤掉全屏），实机一次 1419ms → **17ms**
+- `core/ocr/roi.py`：落成**区域识别的公共入口**（`crop` / `shift_lines` / `ocr_region`），
+  竖带与标签行共用，「裁完忘加偏移」不再靠各自的记性；**不做「按状态猜整页 ROI」**：
+  实测上段 80% 判分页答案 10/10→6/10、上段 70% 只剩 1/10，裁 45% 高度也只省 18%（det 面积
+  由宽高比定、rec 只认检出框），详见 `_snapshots/v4-s3-motion-cache/report.txt`
+- 验收（实测口径）：金标 `vision` rapid 8/8（不变）、paddle 7/8（不变）、`full` 5/8（不变）；
+  产品路径补竖带页面 5.0~6.1s、超长题 8.6s；单图 ≤1200ms **未达成**（纯 rapid 的全屏
+  det+rec 固定 2.4~2.8s，这是引擎成本，不是裁剪能省的）
 
 #### 3.3 bench 与纯净 venv 冒烟
 
@@ -469,5 +479,6 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s3-band-gate` | 2026-11-25 | 58 文件（`core/band.py` 新增 `expected_slots`/`options_complete`/`prefer_new`/`letters_continuous`；`vision._parse_page` 改门槛；`tools/replay.py`、`tools/check_gold.py` 共用同一份并删本地副本；新增 `tests/test_parse_page.py`、`tests/test_band.py` +12；`docs` 两处补 3.2 第一刀） | `_snapshots/v4-s3-band-gate.zip`（168.9 KB，sha256 `106e7171…53a655`） | `v4-s3-band-gate` | 验收：**107 tests OK**（+19）；金标产品路径（`--mode vision`）rapid 6/8 → **8/8**、paddle 6/8 → 7/8；判断题不多跑竖带、齐 4 个直接返回；残留：补竖带页面 rapid 7.4~8.5s、超长题 20s（留给 3.2 降本） |
 | `v4-s3-tail-probe` | 2026-11-25 | 58 文件（`core/band.py` 加 `probe_tail_slot`/`row_gap`/`next_slot_span`/`needs_tail_probe`；`vision._parse_page` 接末行探针；`tools/replay.py`、`tools/check_gold.py` 复用同一份；`tests/test_band.py` +9、`tests/test_parse_page.py` +4；`docs` 两处补） | `_snapshots/v4-s3-tail-probe.zip`（173.3 KB，sha256 `0d3ddaad…cfb2160`） | `v4-s3-tail-probe` | 验收：**120 tests OK**（+13）；探针成本 rapid 654~807ms/页（9 条合计 5.1s）、paddle 18~60ms（0.25s）；金标命中与分支均不变（rapid 8/8、paddle 7/8）→ **无新增误报**；像素密度与 rec-only 两条便宜路已实测否定；五选一真图待补 |
 | `v4-s3-ocr-provider` | 2026-11-25 | 63 文件（新增 `core/ocr/{base,paddle_engine,rapid_engine,__init__}.py`、`tests/test_ocr_provider.py`；`ocr_engine.py` 降为 25 行薄壳；`vision`/`ai_bridge`/`tools/{replay,check_gold,spike_ocr}` 改吃扁平协议；`params.json` 加 `ocr_engine`+`ocr_engine_options`；`ocr_app._write_params` 改 merge 原文件；`docs` 两处补 3.1） | `_snapshots/v4-s3-ocr-provider.zip`（182.6 KB，sha256 `7514772e…24dc5772`） | `v4-s3-ocr-provider` | 验收：**139 tests OK**（+19）；金标 `vision` rapid 8/8、paddle 7/8，`full` rapid 5/8（与补丁后逐条一致，连 band 分支一致）→ 抽 provider 不改识别质量；`params.ocr_engine` 切 rapid/paddle 双向实跑通（加载 0.5s / 20.2s）；证据 `_snapshots/v4-s3-ocr-provider/`（6 份日志 + report） |
+| `v4-s3-motion-cache` | 2026-11-25 | 65 文件（新增 `core/ocr/roi.py`、`tests/test_ocr_roi.py`；`core/band.pick_band_slots` 加 `known` 短路；`vision._ocr_frame` 加帧级缓存、新增 `_ocr_region` 并让 `_detect_slots` 走它；`tools/{check_gold,replay}` 补 `known`；`tests/{test_band,test_parse_page}` +6；`docs` 两处补 3.2 实测） | `_snapshots/v4-s3-motion-cache.zip`（190.6 KB，sha256 `466bfce2…9e0a99d`） | `v4-s3-motion-cache` | 验收：**160 tests OK**（+21）；金标 rapid 8/8、paddle 7/8、`full` 5/8 三条全不变；超长题 **17934 → 8716ms**（-51%）；帧缓存 1419 → **17ms**（82x）；补竖带页面 5.0~6.1s、单图 ≤1200ms **未达成**（det 面积由宽高比定，整页裁剪/竖带补白/纵裁/折叠四条路全部实测否证）；证据 `_snapshots/v4-s3-motion-cache/`（5 份探针日志 + report） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。

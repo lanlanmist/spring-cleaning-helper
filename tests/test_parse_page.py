@@ -52,10 +52,12 @@ class _Stub(VisionMixin):
         self._tail = list(tail_texts)
         self.slot_calls = 0
         self.tail_calls = 0
+        self.known = []
         self.logs = []
 
-    def _detect_slots(self, frame, frame_w):
+    def _detect_slots(self, frame, frame_w, known=None):
         self.slot_calls += 1
+        self.known.append(known)
         return list(self._slots)
 
     def _ocr_frame(self, frame):
@@ -115,6 +117,16 @@ class ParsePageGateTest(unittest.TestCase):
         got, stub = parse(page("ABCDE"))
         self.assertEqual("ABCDE", got)
         self.assertEqual(0, stub.slot_calls)
+
+    def test_full_screen_option_count_reaches_band(self):
+        """全屏已认出的选项数要传给竖带：长题只露一个字母时靠它提前收手。"""
+        _got, stub = parse(page("AB"), slots("A", "B", "C", "D"))
+        self.assertEqual([2], stub.known)
+
+    def test_zero_options_still_reaches_band(self):
+        """全屏一个选项都没认出（0 个）也要如实告知——这是短路的唯一依据。"""
+        _got, stub = parse(page(""))
+        self.assertEqual([0], stub.known)
 
 
 class ParsePageTailProbeTest(unittest.TestCase):

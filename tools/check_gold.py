@@ -115,7 +115,8 @@ def parse_like_vision(ocr, frame, frame_w, frame_h, band_rule="gate"):
                 and probe_tail_slot(ocr, frame, frame_w, frame_h, options)):
             return question, options, "full", lines
     slots, band_w = pick_band_slots(
-        lambda bw: ocr(np.ascontiguousarray(frame[:, :bw])), frame_w)
+        lambda bw: ocr(np.ascontiguousarray(frame[:, :bw])), frame_w,
+        known=len(options))
     if not slots:
         return question, options, "full", lines
     q_new, opts_new = parse_question_page(lines, frame_w, frame_h,

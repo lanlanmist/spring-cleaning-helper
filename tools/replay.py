@@ -109,7 +109,7 @@ def analyze(path):
         if not enough:
             slots, band_w = page_band.pick_band_slots(
                 lambda w: ocr_lines_of(np.ascontiguousarray(frame[:, :w])),
-                frame_w)
+                frame_w, known=len(options))
             debug["band"] = (0, 0, band_w, frame_h)
             info["band_w"] = band_w
             if slots:

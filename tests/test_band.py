@@ -237,5 +237,43 @@ class PickBandSlotsTest(unittest.TestCase):
                       "基准宽度必须在尝试序列里，否则正常页面会多跑一次")
 
 
+class BandShortCircuitTest(unittest.TestCase):
+    """全屏一个选项都没有时，竖带读到一个字母就该收手。
+
+    3.2 实测 1440x3200 的长题：三档都只读到 A，却跑满三档共 10.8s；下一帧
+    滚动后本来就会重来。
+    """
+
+    def test_no_options_and_single_slot_stops(self):
+        ocr, calls = fake_ocr({BASE: slots("A"), WIDE: slots("A"),
+                               NARROW: slots("A")})
+        got, width = pick_band_slots(ocr, W, known=0)
+        self.assertEqual(BASE, width)
+        self.assertEqual(["A"], [ch for ch, _ in got])
+        self.assertEqual([BASE], calls, "换档重做同一件事，必须省掉")
+
+    def test_known_options_keep_trying_widths(self):
+        """全屏已认出选项时，竖带多一个字母也是收益，不能提前收。"""
+        ocr, calls = fake_ocr({BASE: slots("A"), WIDE: slots("A", "B", "C")})
+        got, _width = pick_band_slots(ocr, W, known=2)
+        self.assertEqual(3, len(got))
+        self.assertEqual([BASE, WIDE], calls)
+
+    def test_unknown_keeps_old_behaviour(self):
+        """不传 known（None）时保持旧行为：单槽位也继续试档。"""
+        ocr, calls = fake_ocr({BASE: slots("A"), NARROW: slots("A", "B", "C")})
+        got, _width = pick_band_slots(ocr, W)
+        self.assertEqual(3, len(got))
+        self.assertEqual([BASE, WIDE, NARROW], calls)
+
+    def test_empty_first_band_still_tries_wider(self):
+        """基准档什么都没读出：不能当成“信息不足”，必然要加宽再试。"""
+        ocr, calls = fake_ocr({WIDE: slots("A", "B", "C", "D")})
+        got, width = pick_band_slots(ocr, W, known=0)
+        self.assertEqual(WIDE, width)
+        self.assertEqual(4, len(got))
+        self.assertEqual([BASE, WIDE], calls)
+
+
 if __name__ == "__main__":
     unittest.main()
