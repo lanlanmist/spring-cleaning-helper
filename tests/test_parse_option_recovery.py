@@ -1,0 +1,90 @@
+# -*- coding: utf-8 -*-
+"""选项文本抢救：真机 20261125 第二轮暴露的三类丢字。
+
+1. 选项 A 的字母框没被识别，整行 "A:df -h" 落进题干区（q003）；
+2. 字母框与正文读成一框，留下 ". D:free -m" / "．D：…" 的残渣（q001/q004/q006）；
+3. 短选项 "C:无输出" 宽度不够，被当成水印窄框丢掉（q006）。
+
+三类都用几何造页直接喂 quiz_parser，不依赖截图与 OCR。
+"""
+
+import unittest
+
+from quiz_parser import _clean_option_text, parse_question_page
+
+W, H = 1080, 2310
+MARKER_X = 114        # 字母框左沿（0.20×W=216 的竖带内）
+TEXT_X = 222          # 选项正文左沿（竖带外，真机值）
+
+
+def line(x0, y0, x1, y1, text):
+    return ([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], text)
+
+
+def head(*question_lines):
+    rows = [line(75, 336, 258, 366, "单选题"),
+            line(83, 501, 997, 531, question_lines[0])]
+    for i, text in enumerate(question_lines[1:], start=1):
+        rows.append(line(82, 501 + i * 70, 82 + 9 * len(text), 531 + i * 70, text))
+    return rows
+
+
+def tail(y):
+    return [line(821, y, 1001, y + 30, "查看提示")]
+
+
+class OrphanOptionTest(unittest.TestCase):
+    """q003：A 的字母框丢失，只剩 "A:df -h" 被划进题干。"""
+
+    def test_a_text_recovered_from_question_area(self):
+        rows = head("[题目：]某服务器磁盘告警，以下哪个命令",
+                    "能查看具体哪个目录占用最大？")
+        rows += [line(TEXT_X, 726, TEXT_X + 171, 756, "A:df -h"),
+                 line(TEXT_X, 893, TEXT_X + 251, 923, "B:du -sh /*"),
+                 line(MARKER_X, 894, MARKER_X + 65, 924, "B."),
+                 line(TEXT_X + 4, 1051, TEXT_X + 176, 1081, "C:ls -1 /"),
+                 line(MARKER_X + 2, 1057, MARKER_X + 52, 1087, "C."),
+                 line(112, 1215, 447, 1245, "D.. D:free -m")]
+        rows += tail(1372)
+        _q, options = parse_question_page(rows, W, H)
+        self.assertEqual("df -h", options["A"]["text"])
+        self.assertEqual("du -sh /*", options["B"]["text"])
+        self.assertEqual("ls -1 /", options["C"]["text"])
+        self.assertEqual("free -m", options["D"]["text"])
+
+
+class ShortOptionTest(unittest.TestCase):
+    """q006：A 字母框与正文同框、C 是 196px 的短文本。"""
+
+    def test_narrow_option_with_prefix_kept(self):
+        rows = head("[题目：]阅读下面的shell脚本代码：")
+        rows += [line(110, 1396, 620, 1426, "A. . A:Directory exists"),
+                 line(TEXT_X + 4, 1561, 809, 1591, "B:Directory does not exist"),
+                 line(MARKER_X + 2, 1564, MARKER_X + 48, 1594, "B."),
+                 line(TEXT_X + 4, 1719, 422, 1749, "C:无输出"),
+                 line(111, 1881, 379, 1911, "D..D:错误")]
+        rows += tail(2041)
+        _q, options = parse_question_page(rows, W, H)
+        self.assertEqual("Directory exists", options["A"]["text"])
+        self.assertEqual("Directory does not exist", options["B"]["text"])
+        self.assertEqual("无输出", options["C"]["text"])
+        self.assertEqual("错误", options["D"]["text"])
+
+
+class CleanOptionTextTest(unittest.TestCase):
+    def test_double_prefix(self):
+        self.assertEqual("free -m", _clean_option_text("D.. D:free -m"))
+
+    def test_fullwidth_dot_prefix(self):
+        self.assertEqual("所有人都可访问",
+                         _clean_option_text("．D：所有人都可访问"))
+
+    def test_colon_space_prefix(self):
+        self.assertEqual("txt", _clean_option_text("： txt"))
+
+    def test_dotfile_untouched(self):
+        self.assertEqual(".NET 框架", _clean_option_text(".NET 框架"))
+
+
+if __name__ == "__main__":
+    unittest.main()

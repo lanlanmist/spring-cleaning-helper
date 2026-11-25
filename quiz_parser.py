@@ -39,6 +39,10 @@ TYPE_WORDS = ("单选题", "多选题", "选择题", "判断题")
 # 选项文本开头混入的水印数字片段（如 "D.22将循环..." 中的 22、"A:8- ..."）
 OPTION_LEAD_DIGITS_RE = re.compile(
     r'^(?:\d{1,4}|[A-H])[:：]?\s*\d{0,2}\s*[-./]\s*')
+# 与前缀粘连的孤立点号（". D:free -m" 里的点 + 空格）
+LEAD_JUNK_SPACE_RE = re.compile(r'^\s*[.。．:：]+\s+')
+# 点号紧贴下一个字母前缀（"．D：所有人都可访问"）
+LEAD_JUNK_PREFIX_RE = re.compile(r'^\s*[.。．:：]+(?=[A-H]\s*[.。．:：])')
 # 代码块语言标签（"sql"/"python" 等独立成框）与"复制"按钮
 CODE_LANG_TAGS = ("sql", "python", "java", "javascript", "c++", "shell", "go")
 CODE_COPY_WORD = "复制"
@@ -102,9 +106,46 @@ def group_rows(ocr_lines, gap_threshold, band_right=0.0):
 
 
 def _clean_option_text(text):
-    """去掉选项前缀残留与开头混入的水印数字。"""
+    """去掉选项前缀残留与开头混入的水印数字。
+
+    题库自带的选项正文常常也带字母前缀（"A:df -h"），OCR 又把左侧字母
+    框与正文读成一框（"D.. D:free -m"），所以前缀要反复剥：先按完整
+    前缀剥，再削掉夹在中间的孤立点号，直到不再变化。
+    """
+    text = text.strip()
+    for _ in range(3):
+        stripped = OPTION_PREFIX_RE.sub("", text, count=1).strip()
+        if stripped == text:
+            break
+        text = stripped
+    text = LEAD_JUNK_SPACE_RE.sub("", text)
+    text = LEAD_JUNK_PREFIX_RE.sub("", text)
     text = OPTION_PREFIX_RE.sub("", text, count=1).strip()
     return OPTION_LEAD_DIGITS_RE.sub("", text)
+
+
+def _fill_orphans(options, q_rows, max_dy):
+    """把题干区里“丢了字母框”的选项行补回空选项。
+
+    真机 q003：A 行的字母框没被识别，剩下的 "A:df -h" 落进了题干区
+    （选项区起点从 B 算起），选项 A 于是为空，AI 只能瞎猜。题干区里以
+    "X:" 开头、且纵向正对着该槽位的行，本质就是那一行选项，直接认领。
+    """
+    for letter, info in options.items():
+        if info["text"]:
+            continue
+        best, best_dy = None, None
+        for r in q_rows:
+            m = OPTION_PREFIX_RE.match(r["text"].strip())
+            if not m or m.group(1) != letter:
+                continue
+            dy = abs(r["y"] - info["pos"][1])
+            if dy > max_dy or (best_dy is not None and dy >= best_dy):
+                continue
+            best, best_dy = r, dy
+        if best is not None:
+            info["text"] = _clean_option_text(best["text"])
+    return options
 
 
 def _merge_visual_lines(rows, threshold):
@@ -337,9 +378,11 @@ def parse_question_page(ocr_lines, frame_w, frame_h, slot_hint=None,
         for p in prefix_rows:
             if p["rest"]:
                 extra.append(dict(p["row"], text=p["rest"], _force=True))
-        return question_text, _options_from_slots(slot_hint, content_rows,
-                                                  extra, frame_w, frame_h,
-                                                  layout)
+        options = _options_from_slots(slot_hint, content_rows, extra,
+                                      frame_w, frame_h, layout)
+        return question_text, _fill_orphans(
+            options, rows[q_idx:q_area_end],
+            frame_h * layout.default_row_gap_ratio * layout.slot_search_ratio)
 
     if not prefix_rows:
         # 完全无前缀（如纯判断题）：按顺序兜底分配
@@ -397,9 +440,11 @@ def parse_question_page(ocr_lines, frame_w, frame_h, slot_hint=None,
                                       > frame_w * layout.band_wide_ratio
                                       else 1, abs(r["y"] - ey)))
             r = cands[0]
-            # 窄框（水印）仅借用其 y 定位，文本不带入
+            # 窄框（水印）仅借用其 y 定位，文本不带入；但自带字母前缀的
+            # 窄框（如 "C:无输出"）是真选项——短选项本来就不够宽
             wide = (r["x1"] - r["x0"]) > frame_w * layout.band_wide_ratio
-            letter_rows.append([letter, r["y"], r["text"] if wide else ""])
+            keep_text = wide or OPTION_PREFIX_RE.match(r["text"].strip())
+            letter_rows.append([letter, r["y"], r["text"] if keep_text else ""])
             used.add(id(r))
         else:
             letter_rows.append([letter, ey, ""])
@@ -416,6 +461,10 @@ def parse_question_page(ocr_lines, frame_w, frame_h, slot_hint=None,
         if abs(nearest[1] - r["y"]) <= row_gap * layout.row_gap_match_ratio:
             info = options[nearest[0]]
             info["text"] = (info["text"] + " " + r["text"]).strip()
+
+    # 字母框丢失、整行被划进题干（真机 q003 的 A）：按槽位认领回来
+    _fill_orphans(options, rows[q_idx:q_area_end],
+                  row_gap * layout.slot_search_ratio)
 
     for info in options.values():
         info["text"] = _clean_option_text(info["text"])

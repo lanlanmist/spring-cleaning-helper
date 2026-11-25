@@ -95,6 +95,10 @@ class AutomationMixin:
                 self.log("判分页与上一轮相同，判定为未翻页，重新点击按钮。")
             else:
                 self.stats["answered"] += 1
+                if not correct:
+                    # 答案被切在屏幕下沿外（真机 006/008）：补一次下滚
+                    frame, ocr_lines, correct = self._reveal_correct_answer(
+                        frame, ocr_lines, correct)
                 if correct:
                     self.log(f"本题正确答案：{correct}")
                     if self._last_answer:
@@ -184,6 +188,34 @@ class AutomationMixin:
             return False
         self.log(f"已点击“{name}” ({int(pos[0])}, {int(pos[1])})")
         return not self._interruptible_sleep(self.cfg.click_response_ms / 1000.0)
+
+    def _reveal_correct_answer(self, frame, ocr_lines, correct):
+        """判分页答案在屏外时下滚一屏再读，返回 (frame, ocr_lines, correct)。
+
+        真机 006/008 两张判分页的「正确答案：X」正好被切在屏幕下沿之外，
+        整页 OCR 与标签行重认都取不到，导出的那一行只能写“未识别到正确答案”。
+        此时补一次下滚再读：代价是滚动 + 一个“滚动后延时”，只在读不到
+        答案时才发生；读到后返回新帧，截图也存能看到答案的那一屏。
+
+        注意：判重指纹用的是滚动前的行（在调用本方法前已算），所以下滚
+        不会把同一张判分页变成两个指纹。
+        """
+        if frame is None or correct:
+            return frame, ocr_lines, correct
+        frame_h, frame_w = frame.shape[:2]
+        self.log("本屏未读到正确答案，下滚一屏再读。")
+        self._scroll_page(frame_w, frame_h)
+        if self._interruptible_sleep(self.cfg.scroll_settle_ms / 1000.0):
+            return frame, ocr_lines, correct
+        new_frame, new_lines = self._screenshot_ocr()
+        if new_frame is None or not new_lines:
+            return frame, ocr_lines, correct
+        found = self._correct_answer(new_frame, new_lines)
+        if not found:
+            self.log("滚动后仍未读到正确答案。")
+            return frame, ocr_lines, correct
+        self.log(f"滚动后读到正确答案：{found}")
+        return new_frame, new_lines, found
 
     # ------------------------------------------------------------------
     # 答题页处理

@@ -8,13 +8,17 @@ App 跑这段逻辑，不启动线程、不碰 adb。
 import os
 import shutil
 import tempfile
+import types
 import unittest
+
+import numpy as np
 
 from automation import AutomationMixin
 from core.exporter import MD_NAME, SessionExporter
+from vision import VisionMixin
 
 
-class FakeApp(AutomationMixin):
+class FakeApp(AutomationMixin, VisionMixin):
     def __init__(self, run_dir, save_shots=False):
         self.logs = []
         self.stats = {"answered": 0}
@@ -118,6 +122,46 @@ class FinishExportTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.dir, MD_NAME)))
         self.assertTrue(any("已保存" in m for m in app.logs))
         self.assertIsNone(app._exporter)     # 收尾后不再持有，防止重复 finalize
+
+
+class RevealAnswerTest(unittest.TestCase):
+    """判分页答案被切在屏幕下沿外时（真机 006/008），补一次下滚再读。"""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="reveal_")
+        self.frame = np.zeros((200, 100, 3), dtype=np.uint8)
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def make(self, lines):
+        app = FakeApp(self.dir)
+        app.cfg = types.SimpleNamespace(scroll_settle_ms=0)
+        app.scrolls = []
+        app._scroll_page = lambda w, h, reverse=False: app.scrolls.append((w, h))
+        app._screenshot_ocr = lambda: (self.frame, lines)
+        app._interruptible_sleep = lambda s: False
+        return app
+
+    def test_scrolls_once_when_answer_missing(self):
+        app = self.make([([[0, 0], [90, 0], [90, 20], [0, 20]], "正确答案：B")])
+        frame, _lines, correct = app._reveal_correct_answer(self.frame, [], None)
+        self.assertEqual("B", correct)
+        self.assertEqual(1, len(app.scrolls))
+        self.assertTrue(any("滚动后读到正确答案" in m for m in app.logs))
+        self.assertIs(frame, self.frame)        # 截图用滚动后的那一屏
+
+    def test_no_scroll_when_answer_known(self):
+        app = self.make([])
+        _frame, _lines, correct = app._reveal_correct_answer(self.frame, [], "A")
+        self.assertEqual("A", correct)
+        self.assertEqual([], app.scrolls)
+
+    def test_missing_frame_is_noop(self):
+        app = self.make([])
+        _frame, _lines, correct = app._reveal_correct_answer(None, [], None)
+        self.assertIsNone(correct)
+        self.assertEqual([], app.scrolls)
 
 
 if __name__ == "__main__":

@@ -304,10 +304,33 @@ screenshots/20261120_164612/
 - **真机 A/B 已做（10 张判分页，1080×2310）**：736 中位 1578ms、640 1484ms、448 1491ms，
   三档文本**逐行完全相同**；448 并不比 640 快，说明判分页的钱全在 rec，det 档位近乎空操作，
   **默认仍 736**——竖带才是 det 放大，要降也只该降竖带（单引擎实例暂不分档，留观察）
+  - **第二轮补正**：首版离线复算把 PNG 当 BGR 读（`cv2.imdecode`），“通道 0 是 R”的
+    水印判定因此失效、蓝色控件被抹白，行数少了一半。翻回 RGB 重跑 20 张（10 判分页 +
+    10 题目页）：题目页 736/640/448 中位 **1323/1497/1324ms**、判分页 **1724/1833/1914ms**，
+    文本仍 0/20 页有差异。**根本原因是 1080 的短边已大于任何档位**（`limit_type=min`
+    只放大不缩小），整页三档是同一张图——所以任何档位都不可能改变整页耗时或文本，
+    真正吃档位的只有 87px 宽的竖带。
 - **取证开关（为下一轮真机）**：参数 `save_question_screens` + UI「保存每题题目截图（排错用）」，
   存成 `q003_HHMMSS.png` 与判分截图同目录（`q` 前缀区分）；「页面状态」日志尾部加
   `，耗时 1578ms`（命中帧缓存时 `0ms（帧缓存）`）；启动多打一行 `>>> OCR 引擎：rapid {…}`，
   真机 A/B 靠它对齐口径。上一轮 10 题暴露出「选项正文漏识别」，判分页对不上，只能靠题目页截图定死
+- **真机第二轮（10 题，取证开关全开）——三类丢字已修**：题目页截图 + 耗时日志直接定死了
+  三个真 bug，均落在像素/几何层，与 OCR 引擎无关：
+  1. **孤儿 A**（q003）：A 的字母框没被识别，剩下的 `A:df -h` 因 x0=221 落在竖带外
+     被划进题干区，选项 A 空着发给 AI（答错）。修：`quiz_parser._fill_orphans`——
+     题干区里以 `X:` 开头、纵向正对该槽位的行认领回空选项（槽位路径同样适用）
+  2. **前缀残渣**（q001/q004/q006）：题库正文自带 `D:NTFS` 这种前缀，OCR 又把字母框
+     与正文读成一框（`D.. D:free -m`、`．D：所有人都可访问`），只剥一次不够。
+     修：`_clean_option_text` 反复剥前缀 + 削掉夹在中间的孤立点号；`.NET` 这类点开头
+     的真实文本不受影响（单测封住）
+  3. **短选项被当水印**（q006 C）：`C:无输出` 只有 196px 宽，窄于 `band_wide_ratio`，
+     回填时按“水印窄框”丢掉文本。修：自带字母前缀的窄框保留文本
+  4. **判分页答案在屏外**（q006）：`正确答案：A` 被切在屏幕下沿之外，整页 OCR 与标签行
+     重认都取不到。修：`automation._reveal_correct_answer`——读不到时下滚一屏重读（
+     只在缺失时发生，约 +2s），判重指纹仍用滚动前的行，不会把一页算成两题
+  - 验收：真机 10 页回放（`_build/replay_q.txt`）**10/10 页选项文本全部齐全**
+    （修复前 q003 A 空、q006 A/C 缺、D 行全带残渣）；金标 rapid 仍 **8/8**、题干相似度 1.000；
+    单测 **196 tests OK**（+9）
 - 原理更正（3.2 文档写错）：`Det.limit_side_len=736` 是 `limit_type=min`——**只放大不缩小**，
   1440×3200 预处理成 1984×896 后 det 原样吃下；整页的钱花在 rec（1.8~1.9s，随行数涨），
   竖带才是 det 放大（87px → 22816×736 = 16.8M px）
@@ -510,6 +533,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s3-bench` | 2026-11-25 | 67 文件（新增 `tools/bench_ocr.py`、`tests/test_bench_ocr.py`；`core/ocr/rapid_engine` 拆出 `impl_kwargs` 并把 `limit_side_len` 映射到 `det_limit_side_len`；`tools/check_gold.make_ocr` 可覆盖旋钮；`tests/test_ocr_provider.py` +4；`docs` 两处补 3.3 并**纠正 3.2 的 det 预处理公式**） | `_snapshots/v4-s3-bench.zip`（202.7 KB，sha256 `7e86dad4…bf20c9ba`） | `v4-s3-bench` | 验收：**180 tests OK**（+20）；金标 rapid **8/8** vs paddle 7/8（行数 18.4 vs 19.9）；单题 1147 → 3492ms（**3.05x，未达成**，根因 rec 固定 1.8~1.9s）；档位曲线 320~736 全 8/8、中位 2350→1732/1906/1882/1824ms，补竖带页面 5343~6403 → 3967~4538ms；纯净 venv（无 paddle）`ocr_smoke` 22 行 OK、`main.py` 窗口起得来（默认 params 预热失败但 app 不崩，`--rapid` 则 0.7s 就绪）；证据 `_snapshots/v4-s3-bench/`（16 份日志/脚本 + report） |
 | `v4-s3-default-rapid` | 2026-11-25 | 67 文件（**默认引擎翻到 rapid**：`core/ocr/__init__.py` 的 `DEFAULT_ENGINE`、`params.json` 的 `ocr_engine`；`tests/test_ocr_provider.py` 的 EngineNameTest 改新口径；`ocr_app.py` 头注释纠正；`docs` 两处补去默认值 + onefile 复验） | `_snapshots/v4-s3-default-rapid.zip`（203.4 KB，sha256 `990ebf64…05366f3c`） | `v4-s3-default-rapid` | 验收：**180 tests OK**；默认参数下窗口 0.46s、预热 0.5s、实例 `RapidEngine`、`screen-1` 15 行；未知引擎名回落 rapid，写 `paddle` 仍能回退；onefile 复验 **85.9MB / rc=0 / 墙钟 7.9s / 22 行 / 无残留**（与翻默认值前一致）；证据 `_snapshots/v4-s3-default-rapid/` |
 | `v4-s3-evidence-switch` | 2026-11-25 | 68 文件（**真机 det 档位 A/B + 取证开关**：`vision.py` 记 `_last_ocr` 并加 `_ocr_note`/`_save_question_shot`；`automation.py` 状态日志带耗时、新题存 `q###` 截图；`ocr_app.py` 启动打引擎与旋钮、`save_questions` 进 RunConfig；`ui_panels.py` 加「保存每题题目截图（排错用）」；`app_state.py` 补字段；`docs` 两处「接受现状」定稿 + 3.3 补真机 A/B 与取证开关） | `_snapshots/v4-s3-evidence-switch.zip`（206.0 KB，sha256 `5664527c…c9f1b16c1`） | `v4-s3-evidence-switch` | 验收：**187 tests OK**；真机 10 张判分页 736/640/448 中位 **1578/1484/1491ms**、文本 0/10 页有差异 → **默认仍 736**；UI 自检窗口 0.42s、三开关与回写正常；证据 `_snapshots/v4-s3-evidence-switch/` |
+| `v4-s3-real-run2-fix` | 2026-11-25 | 69 文件（**真机第二轮三类丢字 + 判分页补读**：`quiz_parser` 新增 `_fill_orphans`、`_clean_option_text` 反复剥前缀 + 削孤立点号、窄框带前缀保留文本；`automation` 新增 `_reveal_correct_answer`；`tests` +9（新 `test_parse_option_recovery.py` + `test_records.RevealAnswerTest`）；`docs` 3.3 补真机 A/B 补正与本轮修复） | `_snapshots/v4-s3-real-run2-fix.zip`（210.9 KB，sha256 `622582d9…26b6140e`） | `v4-s3-real-run2-fix` | 验收：真机 10 页回放 **10/10 页选项文本齐全**（修复前 q003 A 空、q006 A/C 缺、D 行全带残渣）；金标 rapid **8/8**、题干相似度 1.000；**196 tests OK**；det 档位 RGB 重跑 20 页：题目页 1323/1497/1324ms、判分页 1724/1833/1914ms、文本 0/20 页差异 → 默认仍 736；证据 `_snapshots/v4-s3-real-run2-fix/` |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 
