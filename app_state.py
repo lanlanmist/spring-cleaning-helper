@@ -41,4 +41,5 @@ class RunConfig:
     question_limit: int
     save_records: bool
     save_shots: bool
+    save_questions: bool
     auto_scroll: bool

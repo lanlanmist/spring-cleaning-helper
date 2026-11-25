@@ -618,10 +618,17 @@ class UIPanelsMixin:
                    command=self._save_params).pack(anchor="w", padx=10,
                                                    pady=(4, 0))
 
+        # 题目页截图：识别漏字时只能靠它定位（判分页布局不同，对不上）
+        self.save_questions_var = tk.BooleanVar(value=False)
+        RoundCheck(parent, "保存每题题目截图（排错用）", self.save_questions_var,
+                   command=self._save_params).pack(anchor="w", padx=10,
+                                                   pady=(4, 0))
+
         self._caption(parent, "· 操作间微延迟：每步点击之间的缓冲\n"
                               "· 滚动后延时：自动滚动全部结束后，等此时长再 OCR 识别答案\n"
                               "· 每点一次「开始答题」建一个 screenshots/时间戳/ 目录，\n"
-                              "  内含 题目与答案.md/.xlsx；勾截图则另有 截图/ 子目录",
+                              "  内含 题目与答案.md/.xlsx；勾截图则另有 截图/ 子目录\n"
+                              "· 题目截图文件名以 q 开头，与判分截图序号区分",
                       padx=12, pady=(10, 0))
 
     # ==================================================================

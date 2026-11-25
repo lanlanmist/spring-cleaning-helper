@@ -255,6 +255,8 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
                                                      DEFAULT_QUESTION_LIMIT)))
         self.save_records_var.set(bool(params.get("save_session_records", True)))
         self.save_shots_var.set(bool(params.get("save_result_screens", False)))
+        self.save_questions_var.set(
+            bool(params.get("save_question_screens", False)))
         self.auto_scroll_var.set(bool(params.get("auto_scroll_bottom", False)))
         # 连接时追加的设置项：参数文件里没有这一项时用默认（锁屏 + 亮度）
         saved_opts = params.get("scrcpy_options")
@@ -316,6 +318,7 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
                                            DEFAULT_QUESTION_LIMIT),
             "save_session_records": bool(self.save_records_var.get()),
             "save_result_screens": bool(self.save_shots_var.get()),
+            "save_question_screens": bool(self.save_questions_var.get()),
             "auto_scroll_bottom": bool(self.auto_scroll_var.get()),
             "ui_theme": self._ui_theme,
             "window_topmost": bool(self._pinned),
@@ -359,6 +362,7 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
                                         DEFAULT_QUESTION_LIMIT),
             save_records=bool(self.save_records_var.get()),
             save_shots=bool(self.save_shots_var.get()),
+            save_questions=bool(self.save_questions_var.get()),
             auto_scroll=bool(self.auto_scroll_var.get()),
         )
 
@@ -400,7 +404,7 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
         self._shot_dir = None
         self._exporter = None
         self._pending_record = None
-        if self.cfg.save_records or self.cfg.save_shots:
+        if self.cfg.save_records or self.cfg.save_shots or self.cfg.save_questions:
             run_dir = os.path.join(SHOT_DIR, time.strftime("%Y%m%d_%H%M%S"))
             try:
                 os.makedirs(run_dir, exist_ok=True)
@@ -411,14 +415,22 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
             if self.cfg.save_records:
                 self._exporter = SessionExporter(self._run_dir, on_warn=self.log)
                 self.log(f"题目与答案将保存到：{self._run_dir}/")
-            if self.cfg.save_shots:
+            if self.cfg.save_shots or self.cfg.save_questions:
                 shot_dir = os.path.join(self._run_dir, "截图")
                 try:
                     os.makedirs(shot_dir, exist_ok=True)
                     self._shot_dir = shot_dir
-                    self.log(f"判分截图将保存到：{shot_dir}/")
+                    if self.cfg.save_shots:
+                        self.log(f"判分截图将保存到：{shot_dir}/")
+                    if self.cfg.save_questions:
+                        self.log(f"题目截图将保存到：{shot_dir}/（q 开头）")
                 except OSError as e:
                     self.log(f"截图目录创建失败，已禁用截图：{e}")
+        # 把引擎与旋钮写进日志：换 limit_side_len 做真机 A/B 时靠这行对齐口径
+        from core import ocr as ocr_pool
+        options = ocr_pool.engine_options() or {}
+        self.log(f">>> OCR 引擎：{ocr_pool.engine_name()}"
+                 + (" " + str(options) if options else ""))
         self._worker = threading.Thread(target=self._main_loop, daemon=True)
         self._worker.start()
         self.log(">>> 自动化任务已启动。")

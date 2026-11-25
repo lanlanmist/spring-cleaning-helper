@@ -70,7 +70,8 @@ class AutomationMixin:
 
         state, target = self._detect_state(ocr_lines, frame.shape[0])
         if state != self._last_state:
-            self.log(f"页面状态：{state}（本页 OCR {len(ocr_lines)} 行）" +
+            self.log(f"页面状态：{state}（本页 OCR {len(ocr_lines)} 行"
+                     f"{self._ocr_note()}）" +
                      (f"，按钮中心 ({int(target[0])}, {int(target[1])})"
                       if target else ""))
             self._last_state = state
@@ -230,6 +231,9 @@ class AutomationMixin:
         if ctx is None or ctx["key"] != q_key:
             ctx = {"key": q_key, "answer": None, "clicked": set()}
             self._answer_ctx = ctx
+            # 新题第一次看清时存一张：后面的滚动与判分页都看不到这张画面
+            if self.cfg.save_questions:
+                self._save_question_shot(frame)
         clicked = ctx["clicked"]
         answer = ctx["answer"]
 

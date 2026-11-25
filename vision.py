@@ -48,11 +48,22 @@ class VisionMixin:
             if seen.shape == frame.shape and np.array_equal(seen, frame):
                 if index:
                     cache.insert(0, cache.pop(index))
+                self._last_ocr = (0.0, True)     # 复用缓存，没花时间
                 return lines
+        started = time.perf_counter()
         lines = text_lines(get_ocr().ocr(remove_watermark(frame), cls=False)) or None
+        # 记下本页全屏 OCR 的真实耗时，供「页面状态」那行打印（调 limit_side_len 时要看）
+        self._last_ocr = ((time.perf_counter() - started) * 1000, False)
         cache.insert(0, (frame, lines))
         del cache[FRAME_CACHE_SIZE:]
         return lines
+
+    def _ocr_note(self):
+        """拼给日志的 OCR 耗时后缀；还没识别过则为空串。"""
+        ms, cached = getattr(self, "_last_ocr", (None, False))
+        if ms is None:
+            return ""
+        return "，耗时 0ms（帧缓存）" if cached else f"，耗时 {ms:.0f}ms"
 
     def _ocr_region(self, frame, box):
         """识别指定区域，结果按偏移还原到整帧坐标（见 core.ocr.roi）。"""
@@ -252,6 +263,19 @@ class VisionMixin:
             self.log(f"判分截图保存失败：{e}")
             return
         self.log(f"判分截图已保存：{name}")
+
+    def _save_question_shot(self, frame):
+        """题目页截图：漏字时只能拿它对真机画面定位，文件名 q 开头与判分页区分。"""
+        if frame is None or not self._shot_dir:
+            return
+        name = f"q{self.stats['answered'] + 1:03d}_{time.strftime('%H%M%S')}.png"
+        path = os.path.join(self._shot_dir, name)
+        try:
+            Image.fromarray(frame).save(path)
+        except (OSError, ValueError) as e:
+            self.log(f"题目截图保存失败：{e}")
+            return
+        self.log(f"题目截图已保存：{name}")
 
     # ------------------------------------------------------------------
     # 截图 + OCR（长题滚动采集复用）

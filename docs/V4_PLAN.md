@@ -287,8 +287,8 @@ screenshots/20261120_164612/
   实测上段 80% 判分页答案 10/10→6/10、上段 70% 只剩 1/10，裁 45% 高度也只省 18%（det 面积
   由宽高比定、rec 只认检出框），详见 `_snapshots/v4-s3-motion-cache/report.txt`
 - 验收（实测口径）：金标 `vision` rapid 8/8（不变）、paddle 7/8（不变）、`full` 5/8（不变）；
-  产品路径补竖带页面 5.0~6.1s、超长题 8.6s；单图 ≤1200ms **未达成**（纯 rapid 的全屏
-  det+rec 固定 2.4~2.8s，这是引擎成本，不是裁剪能省的）
+  产品路径补竖带页面 5.0~6.1s、超长题 8.6s；单图 ≤1200ms **未达成**但 2026-11-25 已决定
+  **接受现状**（真机 10 题 26~32s/题，15s 是固定等 AI，OCR 不是瓶颈）
 
 #### 3.3 bench 与纯净 venv 冒烟——已完成，结论：paddle 可以卸载，速度缺口在 rec 不在 det
 
@@ -301,6 +301,13 @@ screenshots/20261120_164612/
   rapid 加载 0.59s、**8/8**、18.4 行、3492ms/题、全屏 2336ms
 - 档位曲线（640/512/448/320 全部 8/8）：中位 2350 → 1732/1906/1882/1824ms；对整页近乎空操作，
   对补竖带页面 **5343~6403 → 3967~4538ms**；要不要在打包时降到 448/640，等真机跑一轮再定
+- **真机 A/B 已做（10 张判分页，1080×2310）**：736 中位 1578ms、640 1484ms、448 1491ms，
+  三档文本**逐行完全相同**；448 并不比 640 快，说明判分页的钱全在 rec，det 档位近乎空操作，
+  **默认仍 736**——竖带才是 det 放大，要降也只该降竖带（单引擎实例暂不分档，留观察）
+- **取证开关（为下一轮真机）**：参数 `save_question_screens` + UI「保存每题题目截图（排错用）」，
+  存成 `q003_HHMMSS.png` 与判分截图同目录（`q` 前缀区分）；「页面状态」日志尾部加
+  `，耗时 1578ms`（命中帧缓存时 `0ms（帧缓存）`）；启动多打一行 `>>> OCR 引擎：rapid {…}`，
+  真机 A/B 靠它对齐口径。上一轮 10 题暴露出「选项正文漏识别」，判分页对不上，只能靠题目页截图定死
 - 原理更正（3.2 文档写错）：`Det.limit_side_len=736` 是 `limit_type=min`——**只放大不缩小**，
   1440×3200 预处理成 1984×896 后 det 原样吃下；整页的钱花在 rec（1.8~1.9s，随行数涨），
   竖带才是 det 放大（87px → 22816×736 = 16.8M px）
@@ -502,6 +509,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s3-motion-cache` | 2026-11-25 | 65 文件（新增 `core/ocr/roi.py`、`tests/test_ocr_roi.py`；`core/band.pick_band_slots` 加 `known` 短路；`vision._ocr_frame` 加帧级缓存、新增 `_ocr_region` 并让 `_detect_slots` 走它；`tools/{check_gold,replay}` 补 `known`；`tests/{test_band,test_parse_page}` +6；`docs` 两处补 3.2 实测） | `_snapshots/v4-s3-motion-cache.zip`（190.6 KB，sha256 `466bfce2…9e0a99d`） | `v4-s3-motion-cache` | 验收：**160 tests OK**（+21）；金标 rapid 8/8、paddle 7/8、`full` 5/8 三条全不变；超长题 **17934 → 8716ms**（-51%）；帧缓存 1419 → **17ms**（82x）；补竖带页面 5.0~6.1s、单图 ≤1200ms **未达成**（det 面积由宽高比定，整页裁剪/竖带补白/纵裁/折叠四条路全部实测否证）；证据 `_snapshots/v4-s3-motion-cache/`（5 份探针日志 + report） |
 | `v4-s3-bench` | 2026-11-25 | 67 文件（新增 `tools/bench_ocr.py`、`tests/test_bench_ocr.py`；`core/ocr/rapid_engine` 拆出 `impl_kwargs` 并把 `limit_side_len` 映射到 `det_limit_side_len`；`tools/check_gold.make_ocr` 可覆盖旋钮；`tests/test_ocr_provider.py` +4；`docs` 两处补 3.3 并**纠正 3.2 的 det 预处理公式**） | `_snapshots/v4-s3-bench.zip`（202.7 KB，sha256 `7e86dad4…bf20c9ba`） | `v4-s3-bench` | 验收：**180 tests OK**（+20）；金标 rapid **8/8** vs paddle 7/8（行数 18.4 vs 19.9）；单题 1147 → 3492ms（**3.05x，未达成**，根因 rec 固定 1.8~1.9s）；档位曲线 320~736 全 8/8、中位 2350→1732/1906/1882/1824ms，补竖带页面 5343~6403 → 3967~4538ms；纯净 venv（无 paddle）`ocr_smoke` 22 行 OK、`main.py` 窗口起得来（默认 params 预热失败但 app 不崩，`--rapid` 则 0.7s 就绪）；证据 `_snapshots/v4-s3-bench/`（16 份日志/脚本 + report） |
 | `v4-s3-default-rapid` | 2026-11-25 | 67 文件（**默认引擎翻到 rapid**：`core/ocr/__init__.py` 的 `DEFAULT_ENGINE`、`params.json` 的 `ocr_engine`；`tests/test_ocr_provider.py` 的 EngineNameTest 改新口径；`ocr_app.py` 头注释纠正；`docs` 两处补去默认值 + onefile 复验） | `_snapshots/v4-s3-default-rapid.zip`（203.4 KB，sha256 `990ebf64…05366f3c`） | `v4-s3-default-rapid` | 验收：**180 tests OK**；默认参数下窗口 0.46s、预热 0.5s、实例 `RapidEngine`、`screen-1` 15 行；未知引擎名回落 rapid，写 `paddle` 仍能回退；onefile 复验 **85.9MB / rc=0 / 墙钟 7.9s / 22 行 / 无残留**（与翻默认值前一致）；证据 `_snapshots/v4-s3-default-rapid/` |
+| `v4-s3-evidence-switch` | 2026-11-25 | 68 文件（**真机 det 档位 A/B + 取证开关**：`vision.py` 记 `_last_ocr` 并加 `_ocr_note`/`_save_question_shot`；`automation.py` 状态日志带耗时、新题存 `q###` 截图；`ocr_app.py` 启动打引擎与旋钮、`save_questions` 进 RunConfig；`ui_panels.py` 加「保存每题题目截图（排错用）」；`app_state.py` 补字段；`docs` 两处「接受现状」定稿 + 3.3 补真机 A/B 与取证开关） | `_snapshots/v4-s3-evidence-switch.zip`（206.0 KB，sha256 `5664527c…c9f1b16c1`） | `v4-s3-evidence-switch` | 验收：**187 tests OK**；真机 10 张判分页 736/640/448 中位 **1578/1484/1491ms**、文本 0/10 页有差异 → **默认仍 736**；UI 自检窗口 0.42s、三开关与回写正常；证据 `_snapshots/v4-s3-evidence-switch/` |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 
