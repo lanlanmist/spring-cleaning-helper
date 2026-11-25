@@ -53,6 +53,35 @@ class OrphanOptionTest(unittest.TestCase):
         self.assertEqual("free -m", options["D"]["text"])
 
 
+class QuestionTailTest(unittest.TestCase):
+    """q017：A 行丢了字母框被划进题干，认领回选项后题干尾巴要削掉。"""
+
+    def test_option_tail_removed(self):
+        rows = head("[题目：]概念选择题：/srv目录的主要用途是什么？",
+                    "A:存放用户主目录")
+        rows += [line(TEXT_X, 893, TEXT_X + 251, 923, "B:存放系统配置文件"),
+                 line(MARKER_X, 894, MARKER_X + 65, 924, "B."),
+                 line(TEXT_X + 4, 1051, TEXT_X + 176, 1081, "C:存放服务数据"),
+                 line(MARKER_X + 2, 1057, MARKER_X + 52, 1087, "C."),
+                 line(112, 1215, 447, 1245, "D. D:存放临时文件")]
+        rows += tail(1372)
+        question, options = parse_question_page(rows, W, H)
+        self.assertNotIn("存放用户主目录", question)
+        self.assertIn("/srv目录的主要用途", question)
+        self.assertEqual("存放用户主目录", options["A"]["text"])
+
+    def test_question_kept_when_no_prefix(self):
+        """题干末尾没有字母前缀就不动（宁可漏削，不误伤题面）。"""
+        rows = head("[题目：]以下哪个命令能查看内核版本？", "请选择")
+        rows += [line(MARKER_X, 726, MARKER_X + 65, 756, "A."),
+                 line(TEXT_X, 726, TEXT_X + 120, 756, "请选择"),
+                 line(MARKER_X, 893, MARKER_X + 65, 923, "B."),
+                 line(TEXT_X, 893, TEXT_X + 120, 923, "请选择")]
+        rows += tail(1050)
+        question, _options = parse_question_page(rows, W, H)
+        self.assertIn("请选择", question)
+
+
 class ShortOptionTest(unittest.TestCase):
     """q006：A 字母框与正文同框、C 是 196px 的短文本。"""
 
@@ -84,6 +113,18 @@ class CleanOptionTextTest(unittest.TestCase):
 
     def test_dotfile_untouched(self):
         self.assertEqual(".NET 框架", _clean_option_text(".NET 框架"))
+
+    # 下面三条来自 1125 第三轮真机：竖带字母旁的中点/引号被读进正文
+    def test_middle_dot_prefix(self):
+        self.assertEqual("显示当前操作系统的名称",
+                         _clean_option_text("·B：显示当前操作系统的名称"))
+
+    def test_quote_dot_prefix(self):
+        self.assertEqual("RHEL", _clean_option_text('". D:RHEL'))
+
+    def test_short_dash_option_kept(self):
+        """短横开头的权限串是正文，不能被当成噪声削掉。"""
+        self.assertEqual("-rwxr-xr-x", _clean_option_text("-rwxr-xr-x"))
 
 
 if __name__ == "__main__":

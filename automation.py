@@ -15,6 +15,7 @@ from config import (ADB_TIMEOUT, AI_ANSWER_MAX_MISS, AI_RETRY_TIP,
                     SCROLL_SETTLE_S, WORD_FINISH)
 from core.exporter import split_question
 from layout_profile import DEFAULT_LAYOUT
+from quiz_parser import OPTION_NOISE
 
 
 class AutomationMixin:
@@ -190,6 +191,21 @@ class AutomationMixin:
         self.log(f"已点击“{name}” ({int(pos[0])}, {int(pos[1])})")
         return not self._interruptible_sleep(self.cfg.click_response_ms / 1000.0)
 
+    def _note_option_texts(self, option_pos):
+        """选项文本去重后只剩一种时提醒一句：这题只能靠 AI 猜。
+
+        真机 1125 q015：题面把四个选项都渲染成同一个 `txt`（q005 的 DNS 题
+        同病：A/D 都是 `conf`），OCR 与题面完全一致，我们没读丢。先前的日志
+        里看不出来，只能看到一个“莫名其妙”的错答，所以在这里留一行提示。
+        """
+        texts = [info["text"] for info in option_pos.values() if info["text"]]
+        # 比较前削掉行首尾的噪声符号：q015 四个选项里有一个是 "‘txt"，
+        # 去噪后的 "txt" 才是真实文本，不能因为多一个引号就当成不同选项
+        bare = {t.strip(OPTION_NOISE) or t for t in texts}
+        if len(texts) >= 2 and len(bare) == 1:
+            self.log(f"选项文本全部相同（{texts[0]}，疑似题面残缺），"
+                     "本题只能靠 AI 推断，可能会答错。")
+
     def _note_answer_miss(self, ctx):
         """记一次“这道题读不到答案”，返回 True 表示已决定停止自动化。
 
@@ -267,6 +283,7 @@ class AutomationMixin:
         self.log("选项坐标：" + str(
             {k: (int(v["pos"][0]), int(v["pos"][1]))
              for k, v in option_pos.items()}))
+        self._note_option_texts(option_pos)
 
         # 题干 + 选项全文一起发给 AI，否则 AI 无法作答
         option_lines = "\n".join(

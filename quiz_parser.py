@@ -39,10 +39,16 @@ TYPE_WORDS = ("单选题", "多选题", "选择题", "判断题")
 # 选项文本开头混入的水印数字片段（如 "D.22将循环..." 中的 22、"A:8- ..."）
 OPTION_LEAD_DIGITS_RE = re.compile(
     r'^(?:\d{1,4}|[A-H])[:：]?\s*\d{0,2}\s*[-./]\s*')
+# 行首噪声符号：点号之外，OCR 还会把竖带字母旁的中点/圆点/引号混进
+# 选项正文（真机 1125："·B：显示当前操作系统的名称"、'". D:RHEL'）。
+# "-" 故意不收：选项正文常以 "-rwxr-xr-x"、"-l" 这类短横开头。
+OPTION_NOISE = ".。．:：·•・\"'“”‘’"
+LEAD_NOISE_CHARS = '[' + re.escape(OPTION_NOISE) + ']'
 # 与前缀粘连的孤立点号（". D:free -m" 里的点 + 空格）
-LEAD_JUNK_SPACE_RE = re.compile(r'^\s*[.。．:：]+\s+')
-# 点号紧贴下一个字母前缀（"．D：所有人都可访问"）
-LEAD_JUNK_PREFIX_RE = re.compile(r'^\s*[.。．:：]+(?=[A-H]\s*[.。．:：])')
+LEAD_JUNK_SPACE_RE = re.compile(r'^\s*' + LEAD_NOISE_CHARS + r'+\s+')
+# 噪声符号紧贴下一个字母前缀（"．D：所有人都可访问"、"·B：…"）
+LEAD_JUNK_PREFIX_RE = re.compile(
+    r'^\s*' + LEAD_NOISE_CHARS + r'+(?=[A-H]\s*[.。．:：])')
 # 代码块语言标签（"sql"/"python" 等独立成框）与"复制"按钮
 CODE_LANG_TAGS = ("sql", "python", "java", "javascript", "c++", "shell", "go")
 CODE_COPY_WORD = "复制"
@@ -256,8 +262,39 @@ def _options_from_slots(slot_hint, content_rows, band_extra, frame_w, frame_h,
     return options
 
 
+def _strip_option_tail(question_text, options):
+    """削掉题干末尾重复的选项行。
+
+    真机 q017：A 的字母框没识别，整行 "A:存放用户主目录" 落进题干区，
+    随后被 _fill_orphans 认领回选项——题干与选项就各有一份，导出的题面
+    也会带着这个尾巴。只削带字母前缀的末尾行（如 "A:xxx"），宁可漏削
+    也不误伤正常题干；削完不足原长一半则放弃。
+    """
+    text = question_text or ""
+    for info in options.values():
+        body = info["text"].strip()
+        if len(body) < 2:
+            continue
+        m = re.search(r'\s*[A-H]\s*[.。．:：]\s*' + re.escape(body) + r'\s*$',
+                      text)
+        if m and m.start() >= len(text) * 0.5:
+            text = text[:m.start()].rstrip()
+    return text
+
+
 def parse_question_page(ocr_lines, frame_w, frame_h, slot_hint=None,
                         layout=DEFAULT_LAYOUT):
+    """解析答题页（对外入口）：切出题干与选项后清一次题干尾巴。
+
+    参数与返回值同 _parse_question_page_body。
+    """
+    question_text, options = _parse_question_page_body(
+        ocr_lines, frame_w, frame_h, slot_hint, layout)
+    return _strip_option_tail(question_text, options), options
+
+
+def _parse_question_page_body(ocr_lines, frame_w, frame_h, slot_hint=None,
+                              layout=DEFAULT_LAYOUT):
     """解析答题页。
 
     slot_hint: 左侧字母竖带直读出的槽位 [(字母, y), ...]。提供时跳过

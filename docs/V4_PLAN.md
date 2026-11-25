@@ -344,6 +344,23 @@ screenshots/20261120_164612/
   - 顺手修：已按 Esc 停止后不再补做一次失败识别（`_wait_ai_answer` 末尾加 stop 判断）
   - 验收：真机页面截图回放（`_build/replay_ai.txt`）——原图 1x 读到 `C`、改成「答案：C」
     读到 `C`、空页面存图成功；金标 **8/8** 无退化；单测 **205 tests OK**（+9）
+- **选项文本三处漏网（11-25 第三轮真机 20 题）**：这一轮 AI 侧零失败（20/20 首轮就读到答案，
+  换问法/早停都没触发），但 40 页回放里攒出三处选项文本问题，全是 `_clean_option_text` 的行首
+  噪声集太窄：
+  - `·B：显示当前操作系统的名称`（q004）、`·B:列出所有包含'ssh'的进程`（q020）——竖带字母旁
+    的**中点**没被剥；`". D:RHEL`（q010）——引号 + 点 + 空格没被剥。旧字符集只有 `.。．:：`
+  - 修法：抽出 `OPTION_NOISE`（点号 + 中点 `·•・` + 引号 `"'“”‘’`）同时喂给 `LEAD_JUNK_SPACE_RE`
+    与 `LEAD_JUNK_PREFIX_RE`；**`-` 故意不收**（选项正文常以 `-rwxr-xr-x`、`-l` 开头）
+  - 题干尾巴：A 字母框漏识时整行 `A:存放用户主目录` 落进题干区，被 `_fill_orphans` 认领回选项后
+    题干里仍留一份（q017，会带进导出）。新增 `_strip_option_tail`：只削**带字母前缀**的题干末尾行，
+    且要求剥离点位于原长一半之后（宁可漏削，不误伤题面）；`parse_question_page` 改为薄包装
+  - 题面残缺可见化：q005 的 A/D 都是 `conf`、q015 的四个选项都是 `txt`（**存档截图目视与 OCR
+    转储一致，是题面自己的渲染残缺，不是我们读丢**）。新增 `_note_option_texts`：比较前先削掉
+    首尾噪声符号，去重后只剩一种就在日志里写“本题只能靠 AI 推断，可能会答错”，免得以后只看到
+    一个莫名其妙的错答
+  - 验收：两轮真机共 40 页离线回放，`JUNK` 从 4 处 → **0 处**，只剩 q005/q015 两处题面自身的
+    重复文本（正好会被新提示点到）；`q017` 题干已干净；单测 **214 tests OK**（+9）；金标 rapid
+    **8/8**、相似度 1.000
 - 原理更正（3.2 文档写错）：`Det.limit_side_len=736` 是 `limit_type=min`——**只放大不缩小**，
   1440×3200 预处理成 1984×896 后 det 原样吃下；整页的钱花在 rec（1.8~1.9s，随行数涨），
   竖带才是 det 放大（87px → 22816×736 = 16.8M px）
@@ -548,6 +565,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s3-evidence-switch` | 2026-11-25 | 68 文件（**真机 det 档位 A/B + 取证开关**：`vision.py` 记 `_last_ocr` 并加 `_ocr_note`/`_save_question_shot`；`automation.py` 状态日志带耗时、新题存 `q###` 截图；`ocr_app.py` 启动打引擎与旋钮、`save_questions` 进 RunConfig；`ui_panels.py` 加「保存每题题目截图（排错用）」；`app_state.py` 补字段；`docs` 两处「接受现状」定稿 + 3.3 补真机 A/B 与取证开关） | `_snapshots/v4-s3-evidence-switch.zip`（206.0 KB，sha256 `5664527c…c9f1b16c1`） | `v4-s3-evidence-switch` | 验收：**187 tests OK**；真机 10 张判分页 736/640/448 中位 **1578/1484/1491ms**、文本 0/10 页有差异 → **默认仍 736**；UI 自检窗口 0.42s、三开关与回写正常；证据 `_snapshots/v4-s3-evidence-switch/` |
 | `v4-s3-real-run2-fix` | 2026-11-25 | 69 文件（**真机第二轮三类丢字 + 判分页补读**：`quiz_parser` 新增 `_fill_orphans`、`_clean_option_text` 反复剥前缀 + 削孤立点号、窄框带前缀保留文本；`automation` 新增 `_reveal_correct_answer`；`tests` +9（新 `test_parse_option_recovery.py` + `test_records.RevealAnswerTest`）；`docs` 3.3 补真机 A/B 补正与本轮修复） | `_snapshots/v4-s3-real-run2-fix.zip`（210.9 KB，sha256 `622582d9…26b6140e`） | `v4-s3-real-run2-fix` | 验收：真机 10 页回放 **10/10 页选项文本齐全**（修复前 q003 A 空、q006 A/C 缺、D 行全带残渣）；金标 rapid **8/8**、题干相似度 1.000；**196 tests OK**；det 档位 RGB 重跑 20 页：题目页 1323/1497/1324ms、判分页 1724/1833/1914ms、文本 0/20 页差异 → 默认仍 736；证据 `_snapshots/v4-s3-real-run2-fix/` |
 | `v4-s3-ai-answer-miss` | 2026-11-25 | 70 文件（**AI 侧裸字母答案读不出**：`config` 加 `AI_RETRY_TIP`/`AI_ANSWER_MAX_MISS`；`ai_bridge` 抽 `_grab_ai_page`、`_send_question_to_ai` 支持换问法、新增 `_save_ai_page_shot`、`_wait_ai_answer` 补 stop 判断；`automation` 新增 `_note_answer_miss` 并接进答题分支；`ocr_app` 题目截图日志补 ai 开头；新增 `tests/test_ai_bridge.py` 9 条；`docs` 3.3 补本轮回放与否定结论） | `_snapshots/v4-s3-ai-answer-miss.zip`（216.2 KB，sha256 `e4bca2c9…e97a1bea`） | `v4-s3-ai-answer-miss` | 验收：真机页面截图回放——原图 1x 读到 `C`、`答案：C` 改写读到 `C`、空页存图成功；放大 1.25/1.5 无益、2x 反而丢 C（故不走放大）；金标 rapid **8/8**、相似度 1.000；**205 tests OK**（+9）；证据 `_snapshots/v4-s3-ai-answer-miss/`（report + 4 份探针/回放日志 + 测试与金标输出） |
+| `v4-s3-option-text-clean` | 2026-11-25 | 71 文件（**选项文本三处漏网**：`quiz_parser` 抽出 `OPTION_NOISE` 并把中点 `·•・`/引号 `"'“”‘’` 并进 `LEAD_JUNK_SPACE_RE` 与 `LEAD_JUNK_PREFIX_RE`、新增 `_strip_option_tail` 削题干尾部的选项行（`parse_question_page` 改薄包装）；`automation` 新增 `_note_option_texts` 提示题面残缺并接进答题流程；`tests/test_parse_option_recovery.py` +5、新增 `tests/test_option_warning.py` 4 条；`docs` 3.3 补本轮） | `_snapshots/v4-s3-option-text-clean.zip`（219.7 KB，sha256 `e09326db…bf1fd8b4b`） | `v4-s3-option-text-clean` | 验收：真机第三轮 20 题 **18 对 2 错**、AI 侧 **0 次失败**（换问法/早停/取证均未触发）；两轮共 40 页回放 `JUNK` 4 → **0**（只剩 q005/q015 题面自身的 `conf`/`txt` 重复文本），q017 题干不再带 A 选项尾巴；**214 tests OK**（+9）；金标 rapid **8/8**、相似度 1.000；证据 `_snapshots/v4-s3-option-text-clean/` |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 
