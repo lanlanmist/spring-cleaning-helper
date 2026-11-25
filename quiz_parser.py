@@ -501,9 +501,12 @@ def _parse_question_page_body(ocr_lines, frame_w, frame_h, slot_hint=None,
                                       > frame_w * layout.band_wide_ratio
                                       else 1, abs(r["y"] - ey)))
             r = cands[0]
-            # 窄框（水印）仅借用其 y 定位，文本不带入；但自带字母前缀的
-            # 窄框（如 "C:无输出"）是真选项——短选项本来就不够宽
-            wide = (r["x1"] - r["x0"]) > frame_w * layout.band_wide_ratio
+            # 竖带内的窄框（字母残影/点）仅借用其 y 定位，文本不带入；但正文
+            # 列里的窄框是真短选项——真机 1125 第五轮 q005 的 C 字母框全丢，
+            # 正文 "退休返聘人员" 只有 295px，比 0.3 × 屏宽（324px）少 29px
+            # 就被当成水印丢了，选项文本成了（未识别到文本）
+            wide = ((r["x1"] - r["x0"]) > frame_w * layout.band_wide_ratio
+                    or r["x0"] > band_right)
             keep_text = wide or OPTION_PREFIX_RE.match(r["text"].strip())
             letter_rows.append([letter, r["y"], r["text"] if keep_text else ""])
             used.add(id(r))

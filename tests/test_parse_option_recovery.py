@@ -133,6 +133,33 @@ class LetterGapTest(unittest.TestCase):
         self.assertTrue(all(160 < b - a < 300 for a, b in zip(ys, ys[1:])))
 
 
+class ShortOptionBackfillTest(unittest.TestCase):
+    """q005（1125 第五轮）：C 的字母框全丢，正文 "退休返聘人员" 只有 295px，
+    比 0.3 × 屏宽（324px）少 29px，被当成水印窄框丢了文本。"""
+
+    def test_narrow_content_row_keeps_text(self):
+        rows = head("[题目：]根据《江苏江南农村商业银行股份",
+                    "有限公司计算机终端安全操作指引》，以",
+                    "下哪些人员属于本指引的适用对象？")
+        rows += [line(111, 801, 183, 835, "A:"),
+                 line(228, 796, 526, 846, "本行正式员工"),
+                 line(122, 972, 153, 1002, "B"),
+                 line(231, 961, 913, 1011, "外包服务供应商派遣的第三方工"),
+                 line(226, 1028, 379, 1058, "作人员"),
+                 line(228, 1192, 523, 1242, "退休返聘人员"),
+                 line(114, 1355, 475, 1385, "D.：本行实习生")]
+        rows += tail(1510)
+        _q, options = parse_question_page(rows, W, H)
+        self.assertEqual("本行正式员工", options["A"]["text"])
+        self.assertEqual("外包服务供应商派遣的第三方工 作人员",
+                         options["B"]["text"])
+        self.assertEqual("退休返聘人员", options["C"]["text"])
+        self.assertEqual("本行实习生", options["D"]["text"])
+        ys = [options[c]["pos"][1] for c in "ABCD"]
+        self.assertEqual(sorted(ys), ys)
+        self.assertTrue(all(120 < b - a < 300 for a, b in zip(ys, ys[1:])))
+
+
 class CleanOptionTextTest(unittest.TestCase):
     def test_double_prefix(self):
         self.assertEqual("free -m", _clean_option_text("D.. D:free -m"))
