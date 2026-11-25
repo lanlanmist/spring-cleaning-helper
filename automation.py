@@ -12,7 +12,7 @@ from app_state import (STATE_GROUP_END, STATE_QUESTION, STATE_RESULT,
                        STATE_SUBMITTED, STATE_UNKNOWN)
 from config import (ADB_TIMEOUT, AI_ANSWER_MAX_MISS, AI_RETRY_TIP,
                     MAX_CONSECUTIVE_FAILURES, MAX_LONG_Q_SCROLLS,
-                    SCROLL_SETTLE_S, WORD_FINISH)
+                    SAME_ROW_X, SAME_ROW_Y, SCROLL_SETTLE_S, WORD_FINISH)
 from core.exporter import split_question
 from layout_profile import DEFAULT_LAYOUT
 from quiz_parser import OPTION_NOISE
@@ -109,6 +109,12 @@ class AutomationMixin:
                         self.log(f"作答对比：我方 {mine} / 正确答案 {theirs}"
                                  + ("，一致。" if mine == theirs
                                     else "，不一致。"))
+                        # AI 的字母不等于屏幕上真选中的：两个字母落在同一行时
+                        # 同一行点两下会反选（真机 1125 第四轮 Q1 屏幕上只剩 D）
+                        tapped = "".join(sorted(
+                            getattr(self, "_last_tapped", {}) or {}))
+                        if tapped and tapped != mine:
+                            self.log(f"实际点击的字母是 {tapped}")
                 if self._exporter is not None:
                     self._record_result(correct)
                 if self._shot_dir:
@@ -206,6 +212,37 @@ class AutomationMixin:
             self.log(f"选项文本全部相同（{texts[0]}，疑似题面残缺），"
                      "本题只能靠 AI 推断，可能会答错。")
 
+    def _note_option_rows(self, option_pos):
+        """两个选项的点击坐标几乎重合时喊一声：同一行点两下会被反选。
+
+        真机 1125 第四轮 Q1：解析把 A/B 放在 y=752/753、C/D 放在 y=1450/1451，
+        AI 答 ABC 于是依次点了 A、B、C——第二下把 A 又取消掉，C 落在 D 行，
+        判分页上只剩 D。行距拟合修好后坐标不会再重合（同一行只会有一个字母），
+        这里留作兜底：真再出现就能一眼看出不是 AI 答错。
+        """
+        items = sorted(option_pos.items())
+        for i, (a, ia) in enumerate(items):
+            for b, ib in items[i + 1:]:
+                if self._same_row(ia["pos"], ib["pos"]):
+                    self.log(f"选项 {a} 与 {b} 的点击坐标几乎重合"
+                             f"（{int(ia['pos'][0])},{int(ia['pos'][1])}），"
+                             "疑似选项行距解析出错，本题可能只点中一行。")
+
+    @staticmethod
+    def _same_row(p1, p2):
+        """两个点击坐标是否落在同一行（判据见 config.SAME_ROW_*）。"""
+        return (abs(p1[0] - p2[0]) <= SAME_ROW_X
+                and abs(p1[1] - p2[1]) <= SAME_ROW_Y)
+
+    def _same_row_tapped(self, letter, pos, tapped):
+        """这一行是否已经被别的字母点过；是则跳过，免得把选中反选掉。"""
+        for other, other_pos in tapped.items():
+            if self._same_row(pos, other_pos):
+                self.log(f"选项 {letter} 与已点击的 {other} 落在同一行"
+                         f"（{int(pos[0])},{int(pos[1])}），跳过以免反选。")
+                return True
+        return False
+
     def _note_answer_miss(self, ctx):
         """记一次“这道题读不到答案”，返回 True 表示已决定停止自动化。
 
@@ -284,6 +321,7 @@ class AutomationMixin:
             {k: (int(v["pos"][0]), int(v["pos"][1]))
              for k, v in option_pos.items()}))
         self._note_option_texts(option_pos)
+        self._note_option_rows(option_pos)
 
         # 题干 + 选项全文一起发给 AI，否则 AI 无法作答
         option_lines = "\n".join(
@@ -296,8 +334,12 @@ class AutomationMixin:
         ctx = self._answer_ctx
         q_key = self._question_key(question_text, option_pos)
         if ctx is None or ctx["key"] != q_key:
-            ctx = {"key": q_key, "answer": None, "clicked": set(), "miss": 0}
+            ctx = {"key": q_key, "answer": None, "clicked": set(), "miss": 0,
+                   "tapped": {}}
             self._answer_ctx = ctx
+            # 与 ctx 共享同一个 dict：判分页那时 ctx 已清空，还要靠它说
+            # “屏幕上真选中了哪几个”
+            self._last_tapped = ctx["tapped"]
             # 新题第一次看清时存一张：后面的滚动与判分页都看不到这张画面
             if self.cfg.save_questions:
                 self._save_question_shot(frame)
@@ -337,7 +379,7 @@ class AutomationMixin:
         if long_mode:
             # 长题模式：选项可能不在当前屏幕，需滚动搜索定位
             if not self._click_answers_scrolled(answer, frame_w, frame_h,
-                                                clicked):
+                                                clicked, ctx["tapped"]):
                 return False
         else:
             for ch in answer:
@@ -349,13 +391,17 @@ class AutomationMixin:
                 if ch not in option_pos:
                     self.log(f"答案字母 {ch} 未找到对应选项，跳过。")
                     continue
+                pos = option_pos[ch]["pos"]
+                if self._same_row_tapped(ch, pos, ctx["tapped"]):
+                    continue
                 try:
-                    self.adb.tap(*option_pos[ch]["pos"])
+                    self.adb.tap(*pos)
                 except AdbError as e:
                     self.log(f"点击选项 {ch} 失败：{e}")
                     return False
                 clicked.add(ch)
-                self.log(f"已点击选项 {ch}")
+                ctx["tapped"][ch] = pos
+                self.log(f"已点击选项 {ch} ({int(pos[0])}, {int(pos[1])})")
                 if self._interruptible_sleep(self.cfg.step_ms / 1000.0):
                     return False
 
@@ -458,7 +504,7 @@ class AutomationMixin:
             pos = self._find_option_on_screen(letter, frame_w, frame_h)
         return pos, rel
 
-    def _click_answers_scrolled(self, answer, frame_w, frame_h, clicked):
+    def _click_answers_scrolled(self, answer, frame_w, frame_h, clicked, tapped):
         """长题模式：按字母所在屏号滚到目标位置再点击；找不到则弃题点 A。"""
         rel = self._scrolled_down      # 相对页面顶部的下滚屏数
         index = self._scroll_index
@@ -480,12 +526,15 @@ class AutomationMixin:
                                                   frame_w, frame_h)
                 if pos is None:
                     return False
+            if self._same_row_tapped(ch, pos, tapped):
+                continue
             try:
                 self.adb.tap(*pos)
             except AdbError as e:
                 self.log(f"点击选项 {ch} 失败：{e}")
                 return False
             clicked.add(ch)
+            tapped[ch] = pos
             self.log(f"已点击选项 {ch} ({int(pos[0])}, {int(pos[1])})")
             if self._interruptible_sleep(step_s):
                 return False

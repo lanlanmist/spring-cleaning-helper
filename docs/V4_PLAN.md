@@ -379,6 +379,14 @@ screenshots/20261120_164612/
     四个选项文本与点击行间距 160~300px）；金标 rapid **8/8**、相似度 1.000；全存档 **75 页**
     审计 `EMPTY`/`JUNK` 全 0，只剩 q005/q015 两页题面自身重复；本轮 5 页全 `ok`
   - 待办：修复后的**真机复验**还没跑（这一拍是离线回放验收），下一轮看 Q1 这类页面选项是否齐整
+  - 判分页复核（用户指出：**红色底色 = 作答时真正选中的选项**）：Q1 的判分页只有 **D** 是红的，
+    而 AI 答案是 ABC —— A/B 同在 y=752 这一行点了两下（第二下反选掉 A），C 又落在 D 行。
+    所以“只选上 D”与截图/日志完全对得上，也反证了上面的行距崩塌
+  - 由此补两道兜底（`automation`）：① `_note_option_rows`——两个选项的点击坐标几乎重合就
+    当场告警（“本题可能只点中一行”）；② 同行不再点第二下（`_same_row_tapped`），免得静默反选
+    （判据 `config.SAME_ROW_X/Y = 60/40`）；③ `作答对比` 后多一行“实际点击的字母是 …”，
+    因为 AI 的字母不等于屏幕上真选中的（`_last_tapped` 与 `ctx['tapped']` 共享同一个 dict）
+  - 验收：**225 tests OK**（+4：重合告警、不同行不告警、同行跳过、隔行不跳）；金标 rapid **8/8**
 - 原理更正（3.2 文档写错）：`Det.limit_side_len=736` 是 `limit_type=min`——**只放大不缩小**，
   1440×3200 预处理成 1984×896 后 det 原样吃下；整页的钱花在 rec（1.8~1.9s，随行数涨），
   竖带才是 det 放大（87px → 22816×736 = 16.8M px）
@@ -586,6 +594,8 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s3-option-text-clean` | 2026-11-25 | 71 文件（**选项文本三处漏网**：`quiz_parser` 抽出 `OPTION_NOISE` 并把中点 `·•・`/引号 `"'“”‘’` 并进 `LEAD_JUNK_SPACE_RE` 与 `LEAD_JUNK_PREFIX_RE`、新增 `_strip_option_tail` 削题干尾部的选项行（`parse_question_page` 改薄包装）；`automation` 新增 `_note_option_texts` 提示题面残缺并接进答题流程；`tests/test_parse_option_recovery.py` +5、新增 `tests/test_option_warning.py` 4 条；`docs` 3.3 补本轮） | `_snapshots/v4-s3-option-text-clean.zip`（219.7 KB，sha256 `e09326db…bf1fd8b4b`） | `v4-s3-option-text-clean` | 验收：真机第三轮 20 题 **18 对 2 错**、AI 侧 **0 次失败**（换问法/早停/取证均未触发）；两轮共 40 页回放 `JUNK` 4 → **0**（只剩 q005/q015 题面自身的 `conf`/`txt` 重复文本），q017 题干不再带 A 选项尾巴；**214 tests OK**（+9）；金标 rapid **8/8**、相似度 1.000；证据 `_snapshots/v4-s3-option-text-clean/` |
 
 | `v4-s3-row-fit` | 2026-11-25 | 71 文件（**选项行距拟合崩塌 + 三类行首残段**：`quiz_parser` 把 `len(ys_pairs) >= 3` 改为 `>= 2` 修「只认到 A/D 两个字母框时行距放大三倍」、新增 `LEAD_PUNCT_RESIDUE_RE` 削全角标点残段、新增 `_append_text` 防同一段字拼两遍、`_clean_qline` 补收尾括号 `］〗」`；`tests/test_parse_option_recovery.py` +7（含 q001 几何回归）；`docs` 3.3 补本轮） | `_snapshots/v4-s3-row-fit.zip`（222.7 KB，sha256 `5f2eb75d…b14846c4`） | `v4-s3-row-fit` | 验收：真机第四轮 5 题 **4 对 1 错**（唯一错题 Q1 是选项文本整段错位，修后 A/B/C/D 全部归位）；**221 tests OK**（+7）；金标 rapid **8/8**、相似度 1.000；全存档 **75 页**回放 `EMPTY`/`JUNK` 全 0；修复后的真机复验待下一轮；证据 `_snapshots/v4-s3-row-fit/` |
+
+| `v4-s3-row-fit-b` | 2026-11-25 | 71 文件（**判分页复核后补的三道兜底**：`automation` 新增 `_note_option_rows`（两个选项点击坐标重合就告警）与 `_same_row_tapped`（同一行不再点第二下，免得反选）、点击日志带坐标、`作答对比` 后多一行“实际点击的字母是…”；`config` 新增 `SAME_ROW_X/Y = 60/40`；`ocr_app` 初始化 `_last_tapped`；`tests/test_option_warning.py` +4；`docs` 3.3 补判分页口径） | `_snapshots/v4-s3-row-fit-b.zip`（224.8 KB，sha256 `8b551633…a21f93dc`） | `v4-s3-row-fit-b` | 验收：用户提供判分页截图证明“红底 = 我选的”，Q1 屏幕上只有 **D** 被选中（A/B 同行点两下反选、C 落在 D 行），与修复前的坐标日志 `{'B': (540,752), 'A': (540,753), 'C': (540,1450), 'D': (540,1451)}` 完全对得上；**225 tests OK**（+4）；金标 rapid **8/8**、相似度 1.000；证据 `_snapshots/v4-s3-row-fit-b/`（report + 判分页截图 + 测试/金标/导入日志） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 

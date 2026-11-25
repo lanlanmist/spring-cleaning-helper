@@ -123,6 +123,7 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
         self._pending_record = None  # 答题页暂存，判分页补上正确答案后落盘
         self._last_result_fp = None  # 上一张判分页指纹，避免同一页重复计数
         self._answer_ctx = None      # 同一题的 AI 答案与已点击字母（防重复点击）
+        self._last_tapped = {}        # 上一题真正点下去的字母（与 AI 答案不一定相同）
         self._last_answer = None     # 上一题我方作答，用于与正确答案对比打日志
         self._scroll_index = {}      # 长题：字母 -> 相对页面顶部的下滚屏数
         self._scrolled_down = 0      # 长题：当前已下滚的屏数

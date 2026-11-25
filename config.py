@@ -59,6 +59,11 @@ MAX_CONSECUTIVE_FAILURES = 5   # 连续识别/截图失败多少次后自动停�
 MAX_PREVIEW_FAILURES = 10      # 预览连续截图失败多少次后判定设备断开
 MAX_LONG_Q_SCROLLS = 3         # 长题滚动拼接的最大滚动次数
 SCROLL_SETTLE_S = 0.8          # 每次滚动后等待页面稳定的秒数
+# 同一行判定（像素）：两个选项的点击坐标这么近就当成同一行。多选题里对同一行
+# 点第二下等于取消选中（真机 1125 第四轮 Q1：A/B 重合在 y=752、C/D 在 y=1450，
+# AI 答 ABC，点完屏幕上只剩 D）
+SAME_ROW_X = 60
+SAME_ROW_Y = 40
 
 # AI 对话区自动滚动到页末（应对回答后不自动滚到页底的 AI 网页）
 AI_SCROLL_CLICKS = 5           # 滚轮向下滚动次数

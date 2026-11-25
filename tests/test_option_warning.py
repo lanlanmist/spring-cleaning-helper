@@ -44,5 +44,39 @@ class DegenerateOptionsTest(unittest.TestCase):
         self.assertEqual([], app.logs)
 
 
+class SameRowTest(unittest.TestCase):
+    """坐标重合：真机 1125 第四轮 Q1，A/B 同在 y=752、C/D 同在 y=1450。"""
+
+    def test_overlapping_rows_warn(self):
+        app = FakeAuto()
+        app._note_option_rows({
+            "A": {"text": "x", "pos": (540, 753)},
+            "B": {"text": "y", "pos": (540, 752)},
+            "C": {"text": "z", "pos": (540, 1450)},
+            "D": {"text": "w", "pos": (540, 1451)}})
+        self.assertEqual(2, sum("几乎重合" in m for m in app.logs), app.logs)
+
+    def test_distinct_rows_silent(self):
+        app = FakeAuto()
+        app._note_option_rows({
+            "A": {"text": "x", "pos": (540, 753)},
+            "B": {"text": "y", "pos": (540, 984)},
+            "C": {"text": "z", "pos": (540, 1217)},
+            "D": {"text": "w", "pos": (540, 1451)}})
+        self.assertEqual([], app.logs)
+
+    def test_second_tap_on_same_row_skipped(self):
+        app = FakeAuto()
+        tapped = {"A": (540, 753)}
+        self.assertTrue(app._same_row_tapped("B", (540, 752), tapped))
+        self.assertIn("跳过以免反选", app.logs[0])
+
+    def test_far_row_not_skipped(self):
+        app = FakeAuto()
+        self.assertFalse(app._same_row_tapped("B", (540, 984),
+                                             {"A": (540, 753)}))
+        self.assertEqual([], app.logs)
+
+
 if __name__ == "__main__":
     unittest.main()
