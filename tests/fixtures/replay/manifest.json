@@ -1,0 +1,23 @@
+{
+ "name": "batch-20261125_175902",
+ "note": "S4.0 前置夹具：真机一次跑 5 题的完整序列（题面 → 判分页 → 下一题，循环 5 次）。frames/ 是原始 png（1080x2310），ocr/ 是用 tools/replay.py --dump-json 从同一张图录下的 OCR 结果——Session 的单元测试注入 ocr/ 里的行，不跑 OCR；frames/ 留给 FakeAdb 与人工核对。correct 取自同批次 题目与答案.md（金标），ai_answer 是模拟 AI 应回的字母（与 correct 相同即“AI 全对”这条基线）。",
+ "source": "screenshots/20261125_175902/截图（运行时目录，不入库；本目录为 10 张原图+OCR 的拷贝）",
+ "frame_w": 1080,
+ "frame_h": 2310,
+ "roles": {
+  "question": "答题页：题面与选项都完整，截图发生在选项点击之前",
+  "result": "判分页：正确答案由 core.state.extract_correct_answer 读出，指纹用于识别未翻页"
+ },
+ "steps": [
+  {"role": "question", "index": 1, "frame": "frames/q001_175910.png", "ocr": "ocr/q001.json", "state": "question", "qtype": "判断题", "letters": ["A", "B"], "ai_answer": "B", "correct": "B"},
+  {"role": "result", "index": 1, "frame": "frames/001_175943.png", "ocr": "ocr/001.json", "state": "result", "correct": "B"},
+  {"role": "question", "index": 2, "frame": "frames/q002_175949.png", "ocr": "ocr/q002.json", "state": "question", "qtype": "单选题", "letters": ["A", "B", "C", "D"], "ai_answer": "B", "correct": "B"},
+  {"role": "result", "index": 2, "frame": "frames/002_180021.png", "ocr": "ocr/002.json", "state": "result", "correct": "B"},
+  {"role": "question", "index": 3, "frame": "frames/q003_180026.png", "ocr": "ocr/q003.json", "state": "question", "qtype": "判断题", "letters": ["A", "B"], "ai_answer": "A", "correct": "A"},
+  {"role": "result", "index": 3, "frame": "frames/003_180057.png", "ocr": "ocr/003.json", "state": "result", "correct": "A"},
+  {"role": "question", "index": 4, "frame": "frames/q004_180103.png", "ocr": "ocr/q004.json", "state": "question", "qtype": "多选题", "letters": ["A", "B", "C", "D"], "ai_answer": "A,B,C,D", "correct": "A,B,C,D"},
+  {"role": "result", "index": 4, "frame": "frames/004_180136.png", "ocr": "ocr/004.json", "state": "result", "correct": "A,B,C,D"},
+  {"role": "question", "index": 5, "frame": "frames/q005_180140.png", "ocr": "ocr/q005.json", "state": "question", "qtype": "判断题", "letters": ["A", "B"], "ai_answer": "B", "correct": "B"},
+  {"role": "result", "index": 5, "frame": "frames/005_180211.png", "ocr": "ocr/005.json", "state": "result", "correct": "B"}
+ ]
+}

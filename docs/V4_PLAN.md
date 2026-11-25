@@ -666,6 +666,10 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 
 | `v4-s3-closeout-b` | 2026-11-25 | 73 文件（**只补全审计数字**：3.5 的“232 tests / 最近三批 30 张”改为“248 tests / **11 批 176 张** + 2 处 `NOCORRECT` 的定因”；代码与上一行完全相同） | `_snapshots/v4-s3-closeout-b.zip`（239.1 KB，sha256 `80d6ecdd…b317f5`） | `v4-s3-closeout-b` | 验收：248 tests OK；金标 rapid **8/8**；全存档审计 176 张 `EMPTY`/`JUNK`/`DOT`/`DUP`/`GAP` 全 0，2 处 `NOCORRECT` 都是“答案行被切在屏外”（130850/133121 的 006，真机有下滚兜底，后 5 批 md **0 处**）；证据 `_snapshots/v4-s3-closeout/`（report + 测试/金标/审计三份输出） |
 
+| `v4-s4-preflight` | 2026-11-25 | 99 文件（**S4.0 前置夹具**：`core/hooks.py` 四回调契约 + `emit` 容错；`tests/fakes.py`（`FakeAdb`/`RecordingHooks`）；`tests/fixtures/replay/`（manifest + 10 张真机 png + 10 份 OCR 录制）；`tests/__init__.py` 加 `load_replay()`；新增 3 个测试文件 29 条） | `_snapshots/v4-s4-preflight.zip`（3127.7 KB，sha256 `2c5eab66…7dd51f`） | `v4-s4-preflight` | 验收：**277 tests OK**（+29）；金标 rapid **8/8**、题干相似度 1.000；审计最近 3 批 30 张七项全 0；夹具自重 2.9 MB（10 张原图，为的是“拷出去就能回放”）→ 之后每拍快照约 3.1 MB |
+
+| `v4-s4-preflight-b` | 2026-11-25 | 99 文件（**只补台账行**：自身 sha 只能写在自身之外，所以这一行的数字由 git 提交携带；代码与夹具同上行） | `_snapshots/v4-s4-preflight-b.zip`（3127.9 KB，sha256 `7cf06057…72a9fe`） | `v4-s4-preflight-b` | 验收：277 tests OK；金标 rapid 8/8；审计 30 张七项全 0；证据目录 `_snapshots/v4-s4-preflight/`（report.txt + t_close / gold_close / audit_close） |
+
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 
 ---
@@ -679,9 +683,22 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 现状：`OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin, UIPanelsMixin,
 CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
 
-- [ ] **S4.0 前置夹具**：FakeAdb + 录 5 题 png 序列（题面 → 点击前 → 判分页 → 下一题）放
-  `tests/fixtures/replay/`；先把 `Session(adb, params, hooks)` 的 hooks 协议
-  （`on_log / on_stats / on_frame / on_state`）定死，再搬代码
+- [x] **S4.0 前置夹具**（2026-11-25，`v4-s4-preflight`）：真机 5 题序列 + hooks 协议落地
+  - `tests/fixtures/replay/`：`manifest.json` + `frames/`（10 张 1080×2310 原图，每题
+    `q00N` 题面 + `00N` 判分页）+ `ocr/`（同一批图用 `tools/replay.py --dump-json` 录的
+    OCR 结果）。**每题只留 2 帧**：截图时点就在选项点击之前，“点击前”与题面同帧，
+    提交中那一页真机从未留存（`s_submitted` 那条是 1440×3200 的另一次标定）；金标取自
+    同批次 `题目与答案.md`，`ai_answer` 记“AI 全对时该回什么”，S4.1 的基线就靠它
+  - `tests/__init__.py` 新增 `load_replay()`：读 manifest 并把每步的 OCR 行摊平成
+    `[(box, text)]`，FSM 测试直接注入，不跑 OCR、不碰手机
+  - `core/hooks.py`：`SessionHooks` 四个回调的空实现（契约写在同一处：工作线程调用、
+    `frame` 只读、`stats` 是拷贝、`on_state` 首帧 `prev=None`）+ `NULL_HOOKS` +
+    `emit()` 统一容错——某个回调抛异常只丢一条通知并转成 on_log，不让自动化停摆
+  - `tests/fakes.py`：`FakeAdb`（按序吐帧、默认重复末帧、`fail_screencaps` 注入掉线、
+    `tap/swipe` 只记录不改帧）+ `RecordingHooks`（四个回调全记录）
+  - 测试：`test_replay_fixture.py` 8 条（帧尺寸/状态/字母/答案/AI 答案合法性，答题页与
+    判分页互证）、`test_session_hooks.py` 8 条（含回调抛异常后仍能继续 on_log）、
+    `test_fake_adb.py` 13 条（帧序、取整、掉线不消耗帧号）
 - [ ] **S4.1 骨架**：`core/session.py` + `core/device.py`（Adb 注入、状态机外置）；
   `tests/test_session_fsm.py` 用 FakeAdb + 注入固定 OCR 结果跑通 5 题，全程不碰真机
 - [ ] **S4.2 Vision 去化**：`VisionMixin` → `core/vision.py`，只吃 `ocr` 引擎与 `hooks.on_log`，

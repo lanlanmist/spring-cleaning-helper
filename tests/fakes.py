@@ -1,0 +1,130 @@
+# -*- coding: utf-8 -*-
+"""Session 的测试替身：FakeAdb（假手机）与 RecordingHooks（假外壳）。
+
+S4 起状态机住在 `core.session.Session` 里，它对手机的依赖收敛成
+`adb.screencap() / tap() / swipe()` 三个调用，对界面的依赖收敛成
+`core.hooks.SessionHooks` 的四个回调。于是“跑 5 题”不再需要真机与 Tk：
+喂一组帧、注入录好的 OCR 行即可。
+
+FakeAdb 的语义（刻意与 AdbService 对齐，别改成更宽松的）：
+- `screencap()` 每调一次前进一帧，帧用尽后默认重复最后一帧
+  （真机上“页面没变化”就是这个表现）；`repeat_last=False` 时抛 AdbError；
+- `tap()/swipe()` 只记录，不改变帧——点击带来的页面切换由调用方显式
+  `push()` 下一帧来表达，测试才看得清“哪一帧对应哪一次操作”；
+- 坐标按 `int()` 取整，与 AdbService 一致（它把 float 截断成 int 再拼命令）。
+"""
+
+import glob
+import os
+
+import numpy as np
+from PIL import Image
+
+from adb_service import AdbError
+from core.hooks import SessionHooks
+
+
+class FakeAdb:
+    """按顺序吐帧、记录输入的 AdbService 替身。"""
+
+    def __init__(self, frames=(), repeat_last=True, resolution=(1080, 2310),
+                 density=440):
+        self.frames = [np.asarray(frame) for frame in frames]
+        self.repeat_last = repeat_last
+        self.resolution = tuple(resolution)
+        self.density = density
+        self.adb_path = "fake-adb"
+        self.scrcpy_path = None
+        self.serial = "fake-serial"
+        self.taps = []            # [(x, y), ...]
+        self.swipes = []          # [(x1, y1, x2, y2, duration_ms), ...]
+        self.screencaps = 0       # 截图调用次数（含重复读同一帧）
+        self.shell_steps = []     # apply_shell_steps 收到的参数表
+        self.fail_screencaps = 0  # 接下来 N 次截图抛 AdbError（模拟掉线）
+
+    # ------------------------------------------------------------------
+    # 构造
+    # ------------------------------------------------------------------
+    @classmethod
+    def from_dir(cls, folder, pattern="*.png", **kwargs):
+        """按文件名顺序把目录里的 png 读成帧序列。"""
+        paths = sorted(glob.glob(os.path.join(folder, pattern)))
+        if not paths:
+            raise FileNotFoundError(f"目录里没有 png：{folder}")
+        return cls([np.array(Image.open(p).convert("RGB")) for p in paths],
+                   **kwargs)
+
+    # ------------------------------------------------------------------
+    # AdbService 同名接口
+    # ------------------------------------------------------------------
+    def list_devices(self):
+        return [(self.serial, "FakePhone")]
+
+    def get_resolution(self):
+        return self.resolution
+
+    def get_density(self):
+        return self.density
+
+    def screencap(self):
+        if self.fail_screencaps > 0:
+            # 注入的失败不消耗帧号：真机上掉线也不会把页面往后推一页
+            self.fail_screencaps -= 1
+            raise AdbError("截图失败（FakeAdb 注入）")
+        self.screencaps += 1
+        if not self.frames:
+            raise AdbError("FakeAdb 没有可用帧")
+        total = len(self.frames)
+        if self.screencaps > total and not self.repeat_last:
+            raise AdbError("FakeAdb 帧已用尽")
+        return self.frames[min(self.screencaps - 1, total - 1)]
+
+    def tap(self, x, y):
+        self.taps.append((int(x), int(y)))
+
+    def swipe(self, x1, y1, x2, y2, duration_ms=400):
+        self.swipes.append((int(x1), int(y1), int(x2), int(y2),
+                            int(duration_ms)))
+
+    def apply_shell_steps(self, steps):
+        self.shell_steps.extend((desc, list(args)) for desc, args in steps)
+        return [(desc, None) for desc, _ in steps]
+
+    # ------------------------------------------------------------------
+    # 给测试用的辅助
+    # ------------------------------------------------------------------
+    def push(self, frame):
+        """追加一帧（模拟点击后页面变化）。"""
+        self.frames.append(np.asarray(frame))
+        return self
+
+    def reset_taps(self):
+        """清空输入记录，便于按“这一题点了什么”分段断言。"""
+        self.taps.clear()
+        self.swipes.clear()
+
+
+class RecordingHooks(SessionHooks):
+    """把四个回调原样记下来，供测试断言。"""
+
+    def __init__(self):
+        self.logs = []            # [str, ...]
+        self.stats = []           # [dict, ...]
+        self.frames = []          # [(role, shape), ...]
+        self.states = []          # [(state, prev), ...]
+
+    def on_log(self, message):
+        self.logs.append(message)
+
+    def on_stats(self, stats):
+        self.stats.append(dict(stats))
+
+    def on_frame(self, frame, role):
+        self.frames.append((role, tuple(np.shape(frame))))
+
+    def on_state(self, state, prev):
+        self.states.append((state, prev))
+
+    # 常用断言的小工具（不作为契约的一部分）
+    def texts(self):
+        return "\n".join(self.logs)

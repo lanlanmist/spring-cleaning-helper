@@ -22,6 +22,9 @@ if ROOT not in sys.path:
 
 FIXTURE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "fixtures")
+# S4.0 起另有一套「真机整段序列」夹具：manifest.json + frames/*.png +
+# ocr/*.json，结构与顶层单页夹具不同，所以放在子目录里单独读。
+REPLAY_DIR = os.path.join(FIXTURE_DIR, "replay")
 
 
 def load_fixtures():
@@ -40,3 +43,27 @@ def load_fixtures():
 def lines_of(fixture):
     """夹具的 ocr_lines → [(box, text), ...]，与线上结构一致。"""
     return [(item[0], item[1]) for item in fixture["ocr_lines"]]
+
+
+def load_replay():
+    """读 S4.0 的真机 5 题序列，返回 (manifest, steps)。
+
+    steps 里每一步除了 manifest 原字段，另带：
+    - ocr_lines：该帧录下的 OCR 行（与线上结构一致，可直接喂给解析器）
+    - frame_path / ocr_path：绝对路径，缺文件时由测试当场报错
+    """
+    with open(os.path.join(REPLAY_DIR, "manifest.json"),
+              encoding="utf-8") as f:
+        manifest = json.load(f)
+    steps = []
+    for raw in manifest["steps"]:
+        ocr_path = os.path.join(REPLAY_DIR, raw["ocr"])
+        with open(ocr_path, encoding="utf-8") as f:
+            recorded = json.load(f)
+        step = dict(raw)
+        step["ocr_lines"] = lines_of(recorded)
+        step["ocr_fixture"] = recorded
+        step["ocr_path"] = ocr_path
+        step["frame_path"] = os.path.join(REPLAY_DIR, raw["frame"])
+        steps.append(step)
+    return manifest, steps
