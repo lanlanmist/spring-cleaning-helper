@@ -194,6 +194,15 @@ class CleanOptionTextTest(unittest.TestCase):
         self.assertEqual("要求用户单独查看SDK隐私政策",
                          _clean_option_text("，要求用户单独查看SDK隐私政策"))
 
+    def test_ascii_dot_before_chinese_stripped(self):
+        """q003（1125 第六轮）：判断题选项读成 ".正确"。"""
+        self.assertEqual("正确", _clean_option_text(".正确"))
+        self.assertEqual("错误", _clean_option_text("．错误"))
+
+    def test_ascii_dot_before_latin_kept(self):
+        """.NET 这类正文不能被当成残渣削掉。"""
+        self.assertEqual(".NET 框架", _clean_option_text(".NET 框架"))
+
 
 class AppendTextTest(unittest.TestCase):
     """q002 的 "B.集"：字母框与正文首字连读，同一个字被拼了两遍。"""

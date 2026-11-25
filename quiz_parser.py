@@ -53,6 +53,9 @@ LEAD_JUNK_PREFIX_RE = re.compile(
 # "，要求用户单独查看SDK隐私政策"。只收全角标点——ASCII 的 "." 与 "-"
 # 可能是正文（".NET 框架"、"-rwxr-xr-x"），不能无条件削。
 LEAD_PUNCT_RESIDUE_RE = re.compile(r'^\s*[，、；：。．！？…·•・》」』］】）]+')
+# 行首 ASCII 点残渣：真机 1125 第六轮 q003 的判断题选项读成 ".正确"（字母框残影）。
+# 只削“点后面紧跟中文”的情况——".NET 框架" 这类正文点后是英文，不能用。
+LEAD_DOT_CJK_RE = re.compile(r'^\s*[.．]+\s*(?=[\u4e00-\u9fa5])')
 # 代码块语言标签（"sql"/"python" 等独立成框）与"复制"按钮
 CODE_LANG_TAGS = ("sql", "python", "java", "javascript", "c++", "shell", "go")
 CODE_COPY_WORD = "复制"
@@ -132,6 +135,7 @@ def _clean_option_text(text):
     text = LEAD_JUNK_PREFIX_RE.sub("", text)
     text = OPTION_PREFIX_RE.sub("", text, count=1).strip()
     text = LEAD_PUNCT_RESIDUE_RE.sub("", text).strip()
+    text = LEAD_DOT_CJK_RE.sub("", text).strip()
     return OPTION_LEAD_DIGITS_RE.sub("", text)
 
 
