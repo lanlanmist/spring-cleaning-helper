@@ -361,6 +361,24 @@ screenshots/20261120_164612/
   - 验收：两轮真机共 40 页离线回放，`JUNK` 从 4 处 → **0 处**，只剩 q005/q015 两处题面自身的
     重复文本（正好会被新提示点到）；`q017` 题干已干净；单测 **214 tests OK**（+9）；金标 rapid
     **8/8**、相似度 1.000
+- **选项行距拟合崩塌 + 三类行首残段（11-25 第四轮真机 5 题）**：5 题 4 对 1 错，唯一错题
+  Q1（多选「互联网账号管理」，我方 ABC / 标答 ABD）不是 AI 的问题，是**选项文本整段错位**：
+  该页每项折两行，OCR 只认出 `A.`（y=735）与 `D.`（y=1436），`B` 被读成裸字母（无点，不算前缀）、
+  `C` 的字母框整个丢失——旧代码只在 **≥3 个前缀行**时拟合行距，只有两点时走「间隔众数」，
+  仅有一个间隔 698px 就当成了行距（真实约 233），`y_origin` 跟着算成 55.5（真实 753），
+  缺失的 B/C 槽位落到 A/D 头上，四个选项全都错一位（`A` 变成「理细则》执行 岗位调动…」）
+  - 修法：`len(ys_pairs) >= 3` → `>= 2`（两点拟合等价于「y 差 ÷ 字母序号差」），
+    只剩一个前缀行时才用默认行距
+  - 字母框被读成标点后残段留在行首：`：正确`（q003）、`，要求用户单独查看SDK隐私政策`（q002）
+    → 新增 `LEAD_PUNCT_RESIDUE_RE`，**只收全角标点**（ASCII 的 `.` 与 `-` 可能是正文：
+    `.NET 框架`、`-rwxr-xr-x`，都有单测护着）
+  - 字母框与正文首字连读：`B.集` 让选项成了「集中展示SDK名称和处理规则 集」→ 新增 `_append_text`，
+    ≤3 字的残段若已在这段正文里就跳过，长片段不动
+  - 题干开头的全角右括号（q005 的 `］`）：`_clean_qline` 的收尾括号字符类补上 `］〗」`
+  - 验收：**221 tests OK**（+7，含一条用真机 11 个 OCR 框造页的 q001 几何回归，同时断言
+    四个选项文本与点击行间距 160~300px）；金标 rapid **8/8**、相似度 1.000；全存档 **75 页**
+    审计 `EMPTY`/`JUNK` 全 0，只剩 q005/q015 两页题面自身重复；本轮 5 页全 `ok`
+  - 待办：修复后的**真机复验**还没跑（这一拍是离线回放验收），下一轮看 Q1 这类页面选项是否齐整
 - 原理更正（3.2 文档写错）：`Det.limit_side_len=736` 是 `limit_type=min`——**只放大不缩小**，
   1440×3200 预处理成 1984×896 后 det 原样吃下；整页的钱花在 rec（1.8~1.9s，随行数涨），
   竖带才是 det 放大（87px → 22816×736 = 16.8M px）
@@ -566,6 +584,8 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s3-real-run2-fix` | 2026-11-25 | 69 文件（**真机第二轮三类丢字 + 判分页补读**：`quiz_parser` 新增 `_fill_orphans`、`_clean_option_text` 反复剥前缀 + 削孤立点号、窄框带前缀保留文本；`automation` 新增 `_reveal_correct_answer`；`tests` +9（新 `test_parse_option_recovery.py` + `test_records.RevealAnswerTest`）；`docs` 3.3 补真机 A/B 补正与本轮修复） | `_snapshots/v4-s3-real-run2-fix.zip`（210.9 KB，sha256 `622582d9…26b6140e`） | `v4-s3-real-run2-fix` | 验收：真机 10 页回放 **10/10 页选项文本齐全**（修复前 q003 A 空、q006 A/C 缺、D 行全带残渣）；金标 rapid **8/8**、题干相似度 1.000；**196 tests OK**；det 档位 RGB 重跑 20 页：题目页 1323/1497/1324ms、判分页 1724/1833/1914ms、文本 0/20 页差异 → 默认仍 736；证据 `_snapshots/v4-s3-real-run2-fix/` |
 | `v4-s3-ai-answer-miss` | 2026-11-25 | 70 文件（**AI 侧裸字母答案读不出**：`config` 加 `AI_RETRY_TIP`/`AI_ANSWER_MAX_MISS`；`ai_bridge` 抽 `_grab_ai_page`、`_send_question_to_ai` 支持换问法、新增 `_save_ai_page_shot`、`_wait_ai_answer` 补 stop 判断；`automation` 新增 `_note_answer_miss` 并接进答题分支；`ocr_app` 题目截图日志补 ai 开头；新增 `tests/test_ai_bridge.py` 9 条；`docs` 3.3 补本轮回放与否定结论） | `_snapshots/v4-s3-ai-answer-miss.zip`（216.2 KB，sha256 `e4bca2c9…e97a1bea`） | `v4-s3-ai-answer-miss` | 验收：真机页面截图回放——原图 1x 读到 `C`、`答案：C` 改写读到 `C`、空页存图成功；放大 1.25/1.5 无益、2x 反而丢 C（故不走放大）；金标 rapid **8/8**、相似度 1.000；**205 tests OK**（+9）；证据 `_snapshots/v4-s3-ai-answer-miss/`（report + 4 份探针/回放日志 + 测试与金标输出） |
 | `v4-s3-option-text-clean` | 2026-11-25 | 71 文件（**选项文本三处漏网**：`quiz_parser` 抽出 `OPTION_NOISE` 并把中点 `·•・`/引号 `"'“”‘’` 并进 `LEAD_JUNK_SPACE_RE` 与 `LEAD_JUNK_PREFIX_RE`、新增 `_strip_option_tail` 削题干尾部的选项行（`parse_question_page` 改薄包装）；`automation` 新增 `_note_option_texts` 提示题面残缺并接进答题流程；`tests/test_parse_option_recovery.py` +5、新增 `tests/test_option_warning.py` 4 条；`docs` 3.3 补本轮） | `_snapshots/v4-s3-option-text-clean.zip`（219.7 KB，sha256 `e09326db…bf1fd8b4b`） | `v4-s3-option-text-clean` | 验收：真机第三轮 20 题 **18 对 2 错**、AI 侧 **0 次失败**（换问法/早停/取证均未触发）；两轮共 40 页回放 `JUNK` 4 → **0**（只剩 q005/q015 题面自身的 `conf`/`txt` 重复文本），q017 题干不再带 A 选项尾巴；**214 tests OK**（+9）；金标 rapid **8/8**、相似度 1.000；证据 `_snapshots/v4-s3-option-text-clean/` |
+
+| `v4-s3-row-fit` | 2026-11-25 | 71 文件（**选项行距拟合崩塌 + 三类行首残段**：`quiz_parser` 把 `len(ys_pairs) >= 3` 改为 `>= 2` 修「只认到 A/D 两个字母框时行距放大三倍」、新增 `LEAD_PUNCT_RESIDUE_RE` 削全角标点残段、新增 `_append_text` 防同一段字拼两遍、`_clean_qline` 补收尾括号 `］〗」`；`tests/test_parse_option_recovery.py` +7（含 q001 几何回归）；`docs` 3.3 补本轮） | `_snapshots/v4-s3-row-fit.zip`（222.7 KB，sha256 `5f2eb75d…b14846c4`） | `v4-s3-row-fit` | 验收：真机第四轮 5 题 **4 对 1 错**（唯一错题 Q1 是选项文本整段错位，修后 A/B/C/D 全部归位）；**221 tests OK**（+7）；金标 rapid **8/8**、相似度 1.000；全存档 **75 页**回放 `EMPTY`/`JUNK` 全 0；修复后的真机复验待下一轮；证据 `_snapshots/v4-s3-row-fit/` |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 

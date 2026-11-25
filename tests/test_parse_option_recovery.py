@@ -10,7 +10,7 @@
 
 import unittest
 
-from quiz_parser import _clean_option_text, parse_question_page
+from quiz_parser import _append_text, _clean_option_text, parse_question_page
 
 W, H = 1080, 2310
 MARKER_X = 114        # 字母框左沿（0.20×W=216 的竖带内）
@@ -100,6 +100,39 @@ class ShortOptionTest(unittest.TestCase):
         self.assertEqual("错误", options["D"]["text"])
 
 
+class LetterGapTest(unittest.TestCase):
+    """q001：只认到 A. 与 D. 两个字母框（B 无点、C 全丢），且首行文字比
+    字母框高 7px。行距若直接拿 A→D 的 y 差当选项间距，会放大成三倍。"""
+
+    def test_row_gap_fitted_by_letter_index(self):
+        rows = head("[题目：]关于互联网账号管理，以下说法正", "确的有哪些？")
+        rows += [line(230, 728, 914, 777, "账号密码需按《用户账号分配管"),
+                 line(118, 735, 163, 772, "A."),
+                 line(229, 796, 526, 848, "理细则》执行"),
+                 line(235, 962, 914, 1007, "岗位调动员工需由人力资源部通"),
+                 line(121, 972, 151, 1002, "B"),
+                 line(230, 1028, 474, 1079, "知调整账号"),
+                 line(233, 1195, 912, 1240, "账号所有人可临时借用他人账号"),
+                 line(229, 1259, 429, 1315, "完成工作"),
+                 line(234, 1427, 914, 1473, "信息技术部负责账号开通及初始"),
+                 line(122, 1436, 164, 1467, "D."),
+                 line(232, 1494, 431, 1546, "密码发放")]
+        rows += tail(1648)
+        _q, options = parse_question_page(rows, W, H)
+        self.assertEqual("账号密码需按《用户账号分配管 理细则》执行",
+                         options["A"]["text"])
+        self.assertEqual("岗位调动员工需由人力资源部通 知调整账号",
+                         options["B"]["text"])
+        self.assertEqual("账号所有人可临时借用他人账号 完成工作",
+                         options["C"]["text"])
+        self.assertEqual("信息技术部负责账号开通及初始 密码发放",
+                         options["D"]["text"])
+        # 点击行也要对：B/C 不能落在 A/D 的槽位上
+        ys = [options[c]["pos"][1] for c in "ABCD"]
+        self.assertEqual(sorted(ys), ys)
+        self.assertTrue(all(160 < b - a < 300 for a, b in zip(ys, ys[1:])))
+
+
 class CleanOptionTextTest(unittest.TestCase):
     def test_double_prefix(self):
         self.assertEqual("free -m", _clean_option_text("D.. D:free -m"))
@@ -125,6 +158,34 @@ class CleanOptionTextTest(unittest.TestCase):
     def test_short_dash_option_kept(self):
         """短横开头的权限串是正文，不能被当成噪声削掉。"""
         self.assertEqual("-rwxr-xr-x", _clean_option_text("-rwxr-xr-x"))
+
+    # 下面两条来自 1125 第四轮真机：字母框被 OCR 读成标点，残段留在行首
+    def test_colon_residue_stripped(self):
+        self.assertEqual("正确", _clean_option_text("：正确"))
+
+    def test_comma_residue_stripped(self):
+        self.assertEqual("要求用户单独查看SDK隐私政策",
+                         _clean_option_text("，要求用户单独查看SDK隐私政策"))
+
+
+class AppendTextTest(unittest.TestCase):
+    """q002 的 "B.集"：字母框与正文首字连读，同一个字被拼了两遍。"""
+
+    def test_duplicate_fragment_skipped(self):
+        self.assertEqual("集中展示SDK名称和处理规则",
+                         _append_text("集中展示SDK名称和处理规则", "集"))
+
+    def test_first_fragment_kept(self):
+        self.assertEqual("集", _append_text("", "集"))
+
+    def test_new_fragment_appended(self):
+        self.assertEqual("账号密码需按 理细则》执行",
+                         _append_text("账号密码需按", "理细则》执行"))
+
+    def test_long_repeat_appended(self):
+        """长片段重复可能是真重复（选项内容本就这样写），不拦。"""
+        self.assertEqual("没有任何输出 没有任何输出",
+                         _append_text("没有任何输出", "没有任何输出"))
 
 
 if __name__ == "__main__":

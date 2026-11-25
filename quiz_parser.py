@@ -49,6 +49,10 @@ LEAD_JUNK_SPACE_RE = re.compile(r'^\s*' + LEAD_NOISE_CHARS + r'+\s+')
 # 噪声符号紧贴下一个字母前缀（"．D：所有人都可访问"、"·B：…"）
 LEAD_JUNK_PREFIX_RE = re.compile(
     r'^\s*' + LEAD_NOISE_CHARS + r'+(?=[A-H]\s*[.。．:：])')
+# 字母框被 OCR 读成标点后留下的行首残段：q003 的 "：正确"、q002 的
+# "，要求用户单独查看SDK隐私政策"。只收全角标点——ASCII 的 "." 与 "-"
+# 可能是正文（".NET 框架"、"-rwxr-xr-x"），不能无条件削。
+LEAD_PUNCT_RESIDUE_RE = re.compile(r'^\s*[，、；：。．！？…·•・》」』］】）]+')
 # 代码块语言标签（"sql"/"python" 等独立成框）与"复制"按钮
 CODE_LANG_TAGS = ("sql", "python", "java", "javascript", "c++", "shell", "go")
 CODE_COPY_WORD = "复制"
@@ -127,7 +131,25 @@ def _clean_option_text(text):
     text = LEAD_JUNK_SPACE_RE.sub("", text)
     text = LEAD_JUNK_PREFIX_RE.sub("", text)
     text = OPTION_PREFIX_RE.sub("", text, count=1).strip()
+    text = LEAD_PUNCT_RESIDUE_RE.sub("", text).strip()
     return OPTION_LEAD_DIGITS_RE.sub("", text)
+
+
+def _append_text(text, frag):
+    """把折行/拆框的片段拼到选项正文后面，同一段字不重复拼。
+
+    真机 1125 q002 的 "B.集"：字母框与正文首字连成一框，正文行本身又被
+    单独识别出来，于是 "集" 以残段形式再来一遍，选项成了
+    "集中展示SDK名称和处理规则 集"。短片段若已在这段正文里就跳过。
+    """
+    frag = (frag or "").strip()
+    if not frag:
+        return text
+    if not text:
+        return frag
+    if len(frag) <= 3 and frag in text:
+        return text
+    return (text + " " + frag).strip()
 
 
 def _fill_orphans(options, q_rows, max_dy):
@@ -181,7 +203,7 @@ def _clean_qline(text):
         return None
     # 行首行号（"1 SELECT ..."）与"题目"标记
     t = LINE_NO_RE.sub("", t)
-    t = re.sub(r'[【\[（(]?\s*题目\s*[:：]?\s*[】\])）]?', '', t)
+    t = re.sub(r'[【\[（(]?\s*题目\s*[:：]?\s*[】\]）)］〗」]?', '', t)
     t = t.replace(HINT_WORD, "").strip()
     return t or None
 
@@ -256,7 +278,7 @@ def _options_from_slots(slot_hint, content_rows, band_extra, frame_w, frame_h,
         nearest = min(slot_hint, key=lambda slot: abs(slot[1] - r["y"]))
         if abs(nearest[1] - r["y"]) <= row_gap * layout.row_gap_match_ratio:
             info = options[nearest[0]]
-            info["text"] = (info["text"] + " " + r["text"]).strip()
+            info["text"] = _append_text(info["text"], r["text"])
     for info in options.values():
         info["text"] = _clean_option_text(info["text"])
     return options
@@ -429,7 +451,9 @@ def _parse_question_page_body(ocr_lines, frame_w, frame_h, slot_hint=None,
     #     大间隔），否则取间隔众数（选项纵向等间距） ---
     ys_pairs = sorted((ord(p["letter"]) - ord("A"), p["row"]["y"])
                       for p in prefix_rows)
-    if len(ys_pairs) >= 3:
+    # 两点也要拟合：只认到 A 与 D 两个前缀时（q001 的 B/C 字母框全丢），
+    # 直接拿 y 差当行距会放大三倍，后续槽位位置全错。
+    if len(ys_pairs) >= 2:
         n = len(ys_pairs)
         mx = sum(x for x, _ in ys_pairs) / n
         my = sum(y for _, y in ys_pairs) / n
@@ -497,7 +521,7 @@ def _parse_question_page_body(ocr_lines, frame_w, frame_h, slot_hint=None,
         nearest = min(letter_rows, key=lambda lr: abs(lr[1] - r["y"]))
         if abs(nearest[1] - r["y"]) <= row_gap * layout.row_gap_match_ratio:
             info = options[nearest[0]]
-            info["text"] = (info["text"] + " " + r["text"]).strip()
+            info["text"] = _append_text(info["text"], r["text"])
 
     # 字母框丢失、整行被划进题干（真机 q003 的 A）：按槽位认领回来
     _fill_orphans(options, rows[q_idx:q_area_end],
