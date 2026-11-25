@@ -27,6 +27,8 @@ SLOT_LETTER_RE = re.compile(r'^\s*([A-H])\s*[.。．:：]?\s*$')
 OPTION_PREFIX_RE = re.compile(r'^\s*([A-H])\s*[.。．:：]')
 # 严格前缀：整个框只是 "A."（前缀与内容分框）
 OPTION_PREFIX_STRICT_RE = re.compile(r'^\s*([A-H])\s*[.。．:：]\s*$')
+# 选项字母上限：题库目前四选一，代码按用户要求“做一点宽容”预留到 H
+MAX_OPTION_LETTERS = 8
 # 水印特征：完整日期 2026-08-04、5 位以上数字串、残缺日期片段 08-04 21:29
 WATERMARK_RE = re.compile(
     r'(20\d{2}\s*[-./]\s*\d{1,2}\s*[-./]\s*\d{1,2}'
@@ -260,6 +262,53 @@ def extract_slots_from_band(band_lines):
     return sorted(found.items(), key=lambda kv: kv[1])
 
 
+def _extend_tail_options(options, zone, frame_w, frame_h, used=None,
+                         layout=DEFAULT_LAYOUT):
+    """末位选项的字母框丢了、正文却还带着 "E:" 前缀时，按前缀补出槽位。
+
+    全屏只认到 ABCD、竖带也没读出 E 时，E 行会躺在内容列里：就近归属要么
+    把它并到 D 上、要么按行距直接丢掉，AI 于是少一个选项（与 1125 第五轮
+    Q5 丢 C 属同一类问题，只是发生在末尾）。只认“紧跟在末行下方、带下一个
+    字母前缀”的行，宁可漏补也不误吞正文；补满 MAX_OPTION_LETTERS 即停。
+
+    used 传入时，补出来的行会登记进去，后续“内容行就近归属”不再重复拼。
+    """
+    if not options:
+        return options
+    rows = sorted(zone, key=lambda r: r["y"])
+    last_letter = max(options)
+    limit = chr(ord("A") + MAX_OPTION_LETTERS - 1)
+    while last_letter < limit:
+        ys = [info["pos"][1] for info in options.values()]
+        gaps = sorted(b - a for a, b in zip(ys, ys[1:]))
+        gap = (gaps[len(gaps) // 2] if gaps
+               else frame_h * layout.default_row_gap_ratio)
+        need = chr(ord(last_letter) + 1)
+        last_y = options[last_letter]["pos"][1]
+        cands = []
+        for r in rows:
+            if used is not None and id(r) in used:
+                continue
+            m = OPTION_PREFIX_RE.match(r["text"].strip())
+            if not m or m.group(1) != need:
+                continue
+            if not last_y + gap * 0.3 <= r["y"] <= last_y + gap * 2.5:
+                continue
+            body = _clean_option_text(r["text"])
+            if len(body) >= 4 and body in options[last_letter]["text"]:
+                continue      # 这行已经被并进末位选项，不能再造一个槽位
+            cands.append(r)
+        if not cands:
+            break
+        row = min(cands, key=lambda r: abs(r["y"] - (last_y + gap)))
+        options[need] = {"text": _clean_option_text(row["text"]),
+                         "pos": (frame_w / 2, row["y"])}
+        if used is not None:
+            used.add(id(row))
+        last_letter = need
+    return options
+
+
 def _options_from_slots(slot_hint, content_rows, band_extra, frame_w, frame_h,
                         layout=DEFAULT_LAYOUT):
     """按竖带槽位组装选项：槽位给字母与点击 y，文本就近归属。
@@ -443,6 +492,8 @@ def _parse_question_page_body(ocr_lines, frame_w, frame_h, slot_hint=None,
                 extra.append(dict(p["row"], text=p["rest"], _force=True))
         options = _options_from_slots(slot_hint, content_rows, extra,
                                       frame_w, frame_h, layout)
+        # 竖带也没读出末位字母时，正文里的 "E:" 前缀是最后一根线索
+        _extend_tail_options(options, zone, frame_w, frame_h, layout=layout)
         return question_text, _fill_orphans(
             options, rows[q_idx:q_area_end],
             frame_h * layout.default_row_gap_ratio * layout.slot_search_ratio)
@@ -479,8 +530,8 @@ def _parse_question_page_body(ocr_lines, frame_w, frame_h, slot_hint=None,
     origins = [p["row"]["y"] - (ord(p["letter"]) - ord("A")) * row_gap
                for p in prefix_rows]
     y_origin = sum(origins) / len(origins)
-    n_slots = min(8, max(ord(p["letter"]) - ord("A") + 1
-                         for p in prefix_rows))
+    n_slots = min(MAX_OPTION_LETTERS,
+                  max(ord(p["letter"]) - ord("A") + 1 for p in prefix_rows))
 
     letter_rows = []   # [letter, y, 初始文本]
     used = set()
@@ -520,6 +571,12 @@ def _parse_question_page_body(ocr_lines, frame_w, frame_h, slot_hint=None,
 
     options = {lr[0]: {"text": lr[2], "pos": (frame_w / 2, lr[1])}
                for lr in letter_rows}
+
+    # 末位选项字母框丢失（E 只以 "E:xxx" 落在内容列）：先按前缀补槽位，
+    # 免得下面把它并到 D 的正文里
+    _extend_tail_options(options, [r for r in content_rows + band_extra
+                                   if id(r) not in used],
+                         frame_w, frame_h, used, layout)
 
     # --- 内容行就近归属（选项内容折行/拆框都归到最近的选项行） ---
     for r in content_rows:

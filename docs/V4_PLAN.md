@@ -449,6 +449,34 @@ screenshots/20261120_164612/
   `load=0.69s ocr=3.98s lines=22`、冷启墙钟 6.8s、无残留——与翻默认值前一致
   （`EXCLUDES` 已把 paddle 链排除，exe 里本来就没它）
 
+#### 3.5 S3 阶段小结：六轮真机之后，解析侧零已知缺陷
+
+S3（OCR 换 RapidOCR）从 3.0 到 3.3 的六轮真机跑下来，**每轮都按“工具链缺陷还是 AI 知识错”
+二分定因**，只有前者才动手：
+
+| 拍 / tag | 真机轮次 | 结果 | 定因与去向 |
+|---|---|---|---|
+| `v4-s3-real-run2-fix` | 第二轮 10 页 | 10/10 页选项文本齐全 | 三类丢字（漏识字母 / 残渣 / 窄框）：解析层修复 |
+| `v4-s3-ai-answer-miss` | AI 页面截图 | 换问法后读到 `答案：C` | AI 侧裸字母：det 对孤立单字符召回不稳 → 换问法 + 早停 + 存证 |
+| `v4-s3-option-text-clean` | 第三轮 20 题 | 18 对 2 错 | 2 错为 AI 知识错；解析侧 `JUNK` 4 → 0 |
+| `v4-s3-row-fit` / `-b` | 第四轮 5 题 | 4 对 1 错 | 行距拟合崩塌（解析，已修）；同行点两下反选（已兜底） |
+| `v4-s3-short-option` | 第五轮 5 题 | 4 对 1 错 | 短选项被当水印窄框丢文本（解析，已修） |
+| `v4-s3-dot-residue` | 第六轮 5 题 | 3 对 2 错 | 两错皆 AI 制度知识错；解析侧只修行首点残渣 |
+
+- **解析侧已知缺陷 0**：六轮暴露的解析问题全部修复且都有回归测试（232 tests），最近两轮
+  真机没有出现新的解析类缺陷，`tools/audit_screens.py` 在最近三批 30 张上 `EMPTY`/`JUNK`/
+  `DOT`/`DUP`/`GAP`/`NOCORRECT` 全 0
+- **剩余错题全部落在 AI 对银行制度的了解上**（判断题涉及具体数字/名单/原则清单）→ 工具链
+  修不了；“把本组已确认标答作为上下文一起发”的方案**用户已否决**，不再投入
+- **口径已固定**：判分页**红底 = 作答时真正选中的选项**、绿底 = 标答；日志里的“我方 X”只是
+  程序以为点了什么，两者不一致时看“实际点击的字母是 …”那行
+- **遗留挂账（不追）**：单题 ≤1200ms（det 面积由宽高比定，四条路已实测否证）→ 接受现状；
+  AI 页面孤立单字母召回不稳 → 换问法兜底；`paddle` provider 保留到 S9 才删
+- 本拍（`v4-s3-closeout`）收尾两件：① 五选一宽容——`quiz_parser` 新增
+  `_extend_tail_options`，末位选项字母框丢了但正文还带 `E:` 前缀时按前缀补槽位（否则会被
+  就近归属并进 D 或直接丢弃），`MAX_OPTION_LETTERS=8` 统一字母上限；② 审计工具固化——
+  `tools/audit_screens.py` 取代每拍临时写的 `_build/auditN.py`，口径一次定死
+
 #### 依赖与打包注意
 
 - `requirements.txt` 增 `rapidocr-onnxruntime==1.4.4`、`onnxruntime==1.19.2`、`pyyaml`；**不装 `opencv-python`**（与 `opencv-python-headless` 会互相覆盖 `cv2`）
@@ -632,4 +660,55 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s3-dot-residue` | 2026-11-25 | 71 文件（**第六轮：工具链无错 + 行首点残渣**：`quiz_parser` 新增 `LEAD_DOT_CJK_RE` 削“点后紧跟中文”的行首 ASCII/全角点（q003 的 `.正确`），`.NET 框架` 保留；`tests/test_parse_option_recovery.py` +2；`docs` 3.3 补“判断题制度细节题是 AI 知识错”的可观测特征与本轮未做项） | `_snapshots/v4-s3-dot-residue.zip`（228.2 KB，sha256 `073605f7…3d5859b`） | `v4-s3-dot-residue` | 验收：真机第六轮 5 题 **3 对 2 错**（Q2 单选 B、Q3 判断 A、Q4 多选 ABCD 对；Q1/Q5 两道判断题标答均为 B 而 AI 答 A）；判分页红底证实点击落点正确、题面完整 → 错在 AI 制度知识，非工具链；**228 tests OK**（+2）；金标 rapid **8/8**、相似度 1.000；全存档 **85 页** `EMPTY`/`DOT` 全 0；证据 `_snapshots/v4-s3-dot-residue/`（report + 两张判分页红底图 + 日志/审计/测试/金标） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
+
+| `v4-s3-closeout` | 2026-11-25 | 73 文件（**S3 收尾一拍**：`quiz_parser` 新增 `_extend_tail_options` 与 `MAX_OPTION_LETTERS=8` 做五选一宽容；新增 `tools/audit_screens.py` 与 `tests/test_audit_screens.py`；`tests/test_parse_option_recovery.py` +4；`docs` 新增 3.5 阶段小结与 §9 下一步待办） | `_snapshots/v4-s3-closeout.zip`（238.8 KB，sha256 `e3a645f2…7843e9fa`） | `v4-s3-closeout` | 验收：**248 tests OK**（+20）；金标 rapid **8/8**、相似度 1.000；审计工具最近三批 30 张 `EMPTY`/`JUNK`/`DOT`/`DUP`/`GAP`/`NOCORRECT` 全 0；docs 3.5 里的“232 tests / 30 张”是落笔时点，下一行 `-b` 补齐全存档数字 |
+---
+
+## 9. 下一步待办
+
+> 2026-11-25 整理；A1/A2/A3（`v4-s3-closeout`）已完成，从 S4.0 接着走。
+
+### 9.1 S4 core 分层 + Session 门面（主任务，建议拆 6 拍）
+
+现状：`OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin, UIPanelsMixin,
+CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
+
+- [ ] **S4.0 前置夹具**：FakeAdb + 录 5 题 png 序列（题面 → 点击前 → 判分页 → 下一题）放
+  `tests/fixtures/replay/`；先把 `Session(adb, params, hooks)` 的 hooks 协议
+  （`on_log / on_stats / on_frame / on_state`）定死，再搬代码
+- [ ] **S4.1 骨架**：`core/session.py` + `core/device.py`（Adb 注入、状态机外置）；
+  `tests/test_session_fsm.py` 用 FakeAdb + 注入固定 OCR 结果跑通 5 题，全程不碰真机
+- [ ] **S4.2 Vision 去化**：`VisionMixin` → `core/vision.py`，只吃 `ocr` 引擎与 `hooks.on_log`，
+  彻底不碰 `self.ui`
+- [ ] **S4.3 AiBridge 去化**：剪贴板 / pyautogui / 截图抽 `DesktopDriver` 协议 + `FakeDesktop`，
+  `_send_question_to_ai` / `_grab_ai_page` / `_wait_ai_answer` 才能单测
+- [ ] **S4.4 Automation 去化**：`AutomationMixin` → `core/automation.py` 状态机，只依赖 Session
+  暴露的方法；`_answer_ctx` / `_last_tapped` 这类跨状态现场搬进 Session 的显式字段
+- [ ] **S4.5 Tk 适配器**：`ocr_app_tk.py`（~50 行）让旧 UI 仍可启动，真机 5 题日志字段与 S3
+  逐项对照
+
+每拍固定验收：全量 tests + 金标 rapid 8/8 + `python tools/audit_screens.py`（最近 3 批）。
+
+### 9.2 之后阶段（顺序固定，不展开）
+
+- S5 Qt/QML 外壳（5.1 空壳 → 5.2 主题与组件 → 5.3 `PreviewItem` → 5.4 四页 → 5.5 删 Tk）
+- S6 内置浏览器（含 `core/answer/extract.py` 四层提取、稳定判定替代固定 15s）
+- S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
+- S5 建 `ui/` 后要往 `tools/sync_release.py` 的 `SOURCE_DIRS` 添一项（见 §7）
+
+### 9.3 挂账不改
+
+- 单题 ≤1200ms：接受现状（`v4-s3-motion-cache` 的四条路已实测否证）
+- AI 对银行制度细节的准确率：工具链不管；上下文方案用户已否决
+- `paddle` provider：保留到 S9 打包时再删
+- 五选一：代码已宽容到 H（`MAX_OPTION_LETTERS`），但**还没有真机五选一页面**；遇到再补真图夹具
+
+### 9.4 每拍固定命令
+
+```
+.venv\Scripts\python.exe -m unittest discover -s tests
+.venv\Scripts\python.exe tools\check_gold.py rapid
+.venv\Scripts\python.exe tools\audit_screens.py --last 3 --report _build/audit.txt
+.venv\Scripts\python.exe tools\snapshot.py v4-sN-<名字>
+```
 

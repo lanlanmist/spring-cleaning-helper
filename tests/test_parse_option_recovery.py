@@ -10,7 +10,9 @@
 
 import unittest
 
-from quiz_parser import _append_text, _clean_option_text, parse_question_page
+from core.band import letters_continuous, needs_tail_probe, options_complete
+from quiz_parser import (_append_text, _clean_option_text,
+                         parse_question_page)
 
 W, H = 1080, 2310
 MARKER_X = 114        # 字母框左沿（0.20×W=216 的竖带内）
@@ -21,8 +23,8 @@ def line(x0, y0, x1, y1, text):
     return ([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], text)
 
 
-def head(*question_lines):
-    rows = [line(75, 336, 258, 366, "单选题"),
+def head(*question_lines, kind="单选题"):
+    rows = [line(75, 336, 258, 366, kind),
             line(83, 501, 997, 531, question_lines[0])]
     for i, text in enumerate(question_lines[1:], start=1):
         rows.append(line(82, 501 + i * 70, 82 + 9 * len(text), 531 + i * 70, text))
@@ -158,6 +160,68 @@ class ShortOptionBackfillTest(unittest.TestCase):
         ys = [options[c]["pos"][1] for c in "ABCD"]
         self.assertEqual(sorted(ys), ys)
         self.assertTrue(all(120 < b - a < 300 for a, b in zip(ys, ys[1:])))
+
+
+class FiveOptionTest(unittest.TestCase):
+    """五选一宽容：题库目前是四选一，用户要求“做一点宽容”。
+
+    字母上限是 A-H，齐备判定按“不少于 4 个”当下限，再靠末行探针补尾；
+    parser 这边负责把“字母框丢了、正文还带 E: 前缀”的末位选项救回来。
+    """
+
+    @staticmethod
+    def _page(letters, lost_marker=None):
+        """造一个五选项页；lost_marker 指定哪个字母的字母框“丢了”。"""
+        rows = head("[题目：]以下哪些项属于五选一的示例？", kind="多选题")
+        for i, letter in enumerate(letters):
+            y = 726 + i * 165
+            if letter != lost_marker:
+                rows.append(line(MARKER_X, y + 4, MARKER_X + 60, y + 34,
+                                 letter + "."))
+            prefix = letter + ":" if letter == lost_marker else ""
+            rows.append(line(TEXT_X, y, TEXT_X + 300, y + 30,
+                             f"{prefix}选项{letter}内容"))
+        return rows + tail(726 + len(letters) * 165)
+
+    def test_five_prefixed_options_kept(self):
+        rows = self._page("ABCDE")
+        _q, options = parse_question_page(rows, W, H)
+        self.assertEqual(list("ABCDE"), sorted(options))
+        for letter in "ABCDE":
+            self.assertEqual(f"选项{letter}内容", options[letter]["text"])
+        # 齐备判定认五个，且仍要探末行下方（怕还有 F）
+        self.assertTrue(options_complete(options, "[多选题] …"))
+        self.assertTrue(letters_continuous(options))
+        self.assertTrue(needs_tail_probe("[多选题] …"))
+        ys = [options[c]["pos"][1] for c in "ABCDE"]
+        self.assertEqual(sorted(ys), ys)
+        self.assertTrue(all(120 < b - a < 300 for a, b in zip(ys, ys[1:])))
+
+    def test_fifth_option_recovered_from_text_prefix(self):
+        """E 的字母框丢了，只剩 "E:选项E内容" 落在内容列。"""
+        rows = self._page("ABCDE", lost_marker="E")
+        _q, options = parse_question_page(rows, W, H)
+        self.assertEqual(list("ABCDE"), sorted(options))
+        self.assertEqual("选项E内容", options["E"]["text"])
+        # 不能被就近归属并进 D
+        self.assertEqual("选项D内容", options["D"]["text"])
+        ys = [options[c]["pos"][1] for c in "ABCDE"]
+        self.assertEqual(sorted(ys), ys)
+        self.assertTrue(all(120 < b - a < 300 for a, b in zip(ys, ys[1:])))
+
+    def test_fifth_option_recovered_with_slot_hint(self):
+        """竖带只读出 A~D 时，同样靠正文前缀补 E。"""
+        rows = self._page("ABCDE", lost_marker="E")
+        slots = [("A", 726.0), ("B", 891.0), ("C", 1056.0), ("D", 1221.0)]
+        _q, options = parse_question_page(rows, W, H, slot_hint=slots)
+        self.assertEqual(list("ABCDE"), sorted(options))
+        self.assertEqual("选项E内容", options["E"]["text"])
+
+    def test_no_phantom_fifth_option(self):
+        """末行下方没有带 E 前缀的行，就不许凭空造一个。"""
+        rows = self._page("ABCD")
+        _q, options = parse_question_page(rows, W, H)
+        self.assertEqual(list("ABCD"), sorted(options))
 
 
 class CleanOptionTextTest(unittest.TestCase):
