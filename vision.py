@@ -15,6 +15,7 @@ from adb_service import AdbError
 from config import ADB_TIMEOUT, WORD_LOADING
 from core import band as page_band
 from core import state as page_state
+from core.ocr.base import text_lines
 from image_clean import remove_watermark
 from layout_profile import DEFAULT_LAYOUT
 from ocr_engine import get_ocr
@@ -31,10 +32,8 @@ class VisionMixin:
     # ------------------------------------------------------------------
     def _ocr_frame(self, frame):
         """全屏 OCR（先抹除粉色水印），返回 [(box, text), ...]；失败返回 None。"""
-        result = get_ocr().ocr(remove_watermark(frame), cls=False)
-        if not result or not result[0]:
-            return None
-        return [(line[0], line[1][0]) for line in result[0]]
+        lines = text_lines(get_ocr().ocr(remove_watermark(frame), cls=False))
+        return lines or None
 
     def _detect_state(self, ocr_lines, frame_h):
         """按优先级判定页面状态，返回 (state, 目标按钮中心坐标或 None)。

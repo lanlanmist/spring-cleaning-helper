@@ -41,7 +41,7 @@ core/                       # 零 UI 依赖，可 headless 测试
 ├── overlay.py              # 纯函数：把"程序眼里的页面"画出来
 ├── session.py              # 状态机（原 automation.py 去 Mixin 化，依赖注入 Adb）
 ├── exporter.py             # 判分导出：截图/ + md + xlsx
-├── ocr/{rapid,paddle}.py   # 引擎 provider，输出格式与 paddle 兼容
+├── ocr/{base,paddle_engine,rapid_engine}.py  # 引擎 provider，输出扁平 [(box,(text,score))]
 ├── answer/
 │   ├── extract.py          # 纯函数：从 AI 回复里提取选项字母
 │   ├── browser_ai.py       # Qt WebEngine 驱动
@@ -243,11 +243,23 @@ screenshots/20261120_164612/
 
 #### 3.1 `core/ocr/` provider 抽象
 
-- 新建 `core/ocr/__init__.py`（`get_engine(params)`）、`base.py`（`OcrEngine.ocr(frame) -> [[box4pts, (text, score)], ...]`，纯协议）、`paddle_engine.py`（搬现有 `ocr_engine.get_ocr()`）、`rapid_engine.py`
-- `rapid_engine` 负责归一 `[[box, text, score]]` → `[[box, (text, score)]]`；`use_cls` / `upscale` / `model_dir` 全走 params
-- 顶层 `ocr_engine.py` 降为薄壳转发 `core.ocr.get_engine`，`ocr_app` / `vision` 的 import 不改
-- 单测用假结果 JSON，不加载真模型：`tests/test_ocr_provider.py`
-- 验收：现有 107 tests 不退；`params.json.ocr_engine` 切 `paddle` / `rapid` 双向可跑；默认值仍留 `paddle`
+- **已完成**：新建 `core/ocr/{__init__,base,paddle_engine,rapid_engine}.py`。协议是
+  `OcrEngine.ocr(frame, cls=False) -> [(box, (text, score)), ...]`——**扁平**一层，比 Paddle
+  原来的 `result[0]` 嵌套少拆一次；`core.ocr.base.text_lines()` 统一取 `(box, text)`
+- `core.ocr.get_engine(params)` 按 `params.ocr_engine` 选引擎（`paddle` 默认 / `rapid`），
+  按名字缓存实例、失败缓存异常；`reset()` 供测试与强制刷新。顶层 `ocr_engine.py` 降为
+  薄壳，`ocr_app` / `automation` / `vision` 的 import 一律不改
+- 适配器只管差异：`paddle_engine` 压平嵌套并扫描 `paddle_models/{det,rec,cls}`；
+  `rapid_engine` 归一 `[[box, text, score]]`、按 `upscale` 放大后还原坐标、扫 `models/rapid`
+  三个 onnx。`use_cls` / `upscale` / `model_dir` 全走 `params.ocr_engine_options`
+- 消费点全部改吃扁平结构：`vision._ocr_frame`、`ai_bridge` 的 AI 页面读数、
+  `tools/{replay,check_gold,spike_ocr}`（后两个不再各留一份引擎适配，核对口径与产品同源）
+- `params.json` 加 `ocr_engine` + `ocr_engine_options`；`ocr_app._write_params` 改为 merge
+  原文件，界面不管的手调项保存时不再被抹掉
+- 单测 `tests/test_ocr_provider.py`（19 条，假 impl / 假 builder，不加载真模型）
+- 验收：**139 tests OK**（120 + 19）；金标 rapid 8/8、paddle 7/8、`--mode full` 仍 5/8
+  （与两刀补丁后完全一致，说明抽 provider 没改识别质量）；`params.ocr_engine` 切
+  rapid / paddle 双向实跑通（`_build/check_switch.py`，证据见 §8 台账）；默认值仍留 `paddle`
 
 #### 3.2 区域裁剪提速（关键）
 
@@ -456,5 +468,6 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s3-gold` | 2026-11-24 | 57 文件（新增 `tools/check_gold.py`、`tests/fixtures/gold/answers.json`、`tools/ocr_smoke.py`、`tools/build_smoke.py`；`tools/snapshot.py` 排除 `models/_build`；`tests/__init__.py` 注明不递归；`docs` 两处补 3.0b/3.0c） | `_snapshots/v4-s3-gold.zip`（165.3 KB，sha256 `0c54a40f…48b63f`） | `v4-s3-gold` | 验收：88 tests OK；金标 9 条四口径：`full` 5/8·6/8 → `vision`（现状）6/8·6/8 → `auto`（3.2 候选）**8/8·7/8**；onefile 85.9MB / `rc=0` / 冷启 7.2s / 无残留 = **通过**；证据在 `_snapshots/v4-s3-gold/`（8 份 gold 日志 + onefile 日志 + report.txt）；`models/rapid/*.onnx` 不进 zip（15MB，可由 wheel 重建） |
 | `v4-s3-band-gate` | 2026-11-25 | 58 文件（`core/band.py` 新增 `expected_slots`/`options_complete`/`prefer_new`/`letters_continuous`；`vision._parse_page` 改门槛；`tools/replay.py`、`tools/check_gold.py` 共用同一份并删本地副本；新增 `tests/test_parse_page.py`、`tests/test_band.py` +12；`docs` 两处补 3.2 第一刀） | `_snapshots/v4-s3-band-gate.zip`（168.9 KB，sha256 `106e7171…53a655`） | `v4-s3-band-gate` | 验收：**107 tests OK**（+19）；金标产品路径（`--mode vision`）rapid 6/8 → **8/8**、paddle 6/8 → 7/8；判断题不多跑竖带、齐 4 个直接返回；残留：补竖带页面 rapid 7.4~8.5s、超长题 20s（留给 3.2 降本） |
 | `v4-s3-tail-probe` | 2026-11-25 | 58 文件（`core/band.py` 加 `probe_tail_slot`/`row_gap`/`next_slot_span`/`needs_tail_probe`；`vision._parse_page` 接末行探针；`tools/replay.py`、`tools/check_gold.py` 复用同一份；`tests/test_band.py` +9、`tests/test_parse_page.py` +4；`docs` 两处补） | `_snapshots/v4-s3-tail-probe.zip`（173.3 KB，sha256 `0d3ddaad…cfb2160`） | `v4-s3-tail-probe` | 验收：**120 tests OK**（+13）；探针成本 rapid 654~807ms/页（9 条合计 5.1s）、paddle 18~60ms（0.25s）；金标命中与分支均不变（rapid 8/8、paddle 7/8）→ **无新增误报**；像素密度与 rec-only 两条便宜路已实测否定；五选一真图待补 |
+| `v4-s3-ocr-provider` | 2026-11-25 | 63 文件（新增 `core/ocr/{base,paddle_engine,rapid_engine,__init__}.py`、`tests/test_ocr_provider.py`；`ocr_engine.py` 降为 25 行薄壳；`vision`/`ai_bridge`/`tools/{replay,check_gold,spike_ocr}` 改吃扁平协议；`params.json` 加 `ocr_engine`+`ocr_engine_options`；`ocr_app._write_params` 改 merge 原文件；`docs` 两处补 3.1） | `_snapshots/v4-s3-ocr-provider.zip`（182.6 KB，sha256 `7514772e…24dc5772`） | `v4-s3-ocr-provider` | 验收：**139 tests OK**（+19）；金标 `vision` rapid 8/8、paddle 7/8，`full` rapid 5/8（与补丁后逐条一致，连 band 分支一致）→ 抽 provider 不改识别质量；`params.ocr_engine` 切 rapid/paddle 双向实跑通（加载 0.5s / 20.2s）；证据 `_snapshots/v4-s3-ocr-provider/`（6 份日志 + report） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。

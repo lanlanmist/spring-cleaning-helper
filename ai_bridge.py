@@ -15,6 +15,7 @@ from app_state import (AI_PAGE_ANSWER_WORD_RE, AI_PAGE_LETTER_RE,
                        AI_PAGE_OPTION_RE)
 from config import (AI_ANSWER_POLL_S, AI_ANSWER_RETRY_S, AI_SCROLL_CLICKS,
                     AI_SCROLL_UNITS)
+from core.ocr.base import text_lines
 from ocr_engine import get_ocr
 
 
@@ -71,11 +72,11 @@ class AiBridgeMixin:
         with mss.mss() as sct:
             shot = np.array(sct.grab({"left": x1, "top": y1,
                                       "width": x2 - x1, "height": y2 - y1}))[:, :, :3]
-        result = get_ocr().ocr(shot, cls=False)
-        if not result or not result[0]:
+        lines = [(self._box_center(box)[1], text)
+                 for box, text in text_lines(get_ocr().ocr(shot, cls=False))]
+                                                 # [(行中心 y, 文本), ...]
+        if not lines:
             return None
-        lines = [(self._box_center(line[0])[1], line[1][0])
-                 for line in result[0]]           # [(行中心 y, 文本), ...]
 
         prompt_head = self.cfg.prompt[:8]
         marker_y = None

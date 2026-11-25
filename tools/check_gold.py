@@ -43,18 +43,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+from core import ocr as ocr_pool              # noqa: E402
 from core import state as page_state            # noqa: E402
 from core.band import (needs_tail_probe,  # noqa: E402
                        options_complete, pick_band_slots, prefer_new,
                        probe_tail_slot)
+from core.ocr.base import text_lines          # noqa: E402
 from image_clean import remove_watermark       # noqa: E402
 from quiz_parser import parse_question_page    # noqa: E402
 
 GOLD = os.path.join(ROOT, "tests", "fixtures", "gold", "answers.json")
-MODEL_DIR = os.path.join(ROOT, "models", "rapid")
-MODEL_NAMES = ("ch_PP-OCRv4_det_infer.onnx",
-               "ch_PP-OCRv4_rec_infer.onnx",
-               "ch_ppocr_mobile_v2.0_cls_infer.onnx")
 HEAD_CHARS = 20
 NOISE = re.compile(r"[\s，。、：；？！（）()“”\"'‘’《》<>,.:;?!/\\|\[\]【】…—\-_]+")
 
@@ -129,30 +127,17 @@ def parse_like_vision(ocr, frame, frame_w, frame_h, band_rule="gate"):
     return question, options, "full", lines
 
 
-def make_rapid():
-    from rapidocr_onnxruntime import RapidOCR
-    paths = [os.path.join(MODEL_DIR, name) for name in MODEL_NAMES]
-    kwargs = {"use_cls": False}
-    if all(os.path.isfile(p) for p in paths):
-        kwargs.update(det_model_path=paths[0], rec_model_path=paths[1],
-                      cls_model_path=paths[2])
-    return lambda frame: _rapid_lines(RapidOCR(**kwargs), frame)
+def make_ocr(name):
+    """按名字取引擎（走产品同一条 core.ocr 路径），返回 frame -> [(box, text)]。
 
-
-def _rapid_lines(engine, frame):
-    result, _ = engine(remove_watermark(frame), use_cls=False)
-    return [(item[0], item[1]) for item in (result or [])]
-
-
-def make_paddle():
-    from ocr_engine import get_ocr
-    engine = get_ocr()
+    两个引擎都显式关掉方向分类（S3 结论：省约 20% 时间且结果无差异）；
+    模型路径留空→用随程序发布的本地模型。
+    """
+    engine = ocr_pool.get_engine({"ocr_engine": name,
+                                  "ocr_engine_options": {"use_cls": False}})
 
     def run(frame):
-        result = engine.ocr(remove_watermark(frame), cls=False)
-        if not result or not result[0]:
-            return []
-        return [(line[0], line[1][0]) for line in result[0]]
+        return text_lines(engine.ocr(remove_watermark(frame), cls=False))
     return run
 
 
@@ -170,7 +155,7 @@ def main():
         items = json.load(f)["items"]
 
     started = time.perf_counter()
-    ocr = make_rapid() if args.engine == "rapid" else make_paddle()
+    ocr = make_ocr(args.engine)
     load_s = time.perf_counter() - started
     print(f"engine={args.engine} load={load_s:.2f}s 金标 {len(items)} 条")
 

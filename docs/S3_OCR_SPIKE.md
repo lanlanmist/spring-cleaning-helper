@@ -243,7 +243,40 @@ rapid 这 ~720ms 是 det 对小图仍按长边缩放带来的固定开销，与�
 
 正式的全应用打包仍归 S9，以本脚本为基线扩到整个应用。
 
-## 7. 仍待补
+## 7. 3.1 provider 落地（core/ocr，已合入）
+
+目标：把“到底用哪个 OCR”从散落各处的适配代码收成一个可切换的 provider，产品与测量
+工具走同一条路径——否则 3.2 的提速与 3.3 的 bench 量到的不是用户在跑的东西。
+
+| 文件 | 职责 |
+|---|---|
+| `core/ocr/base.py` | 协议 `OcrEngine.ocr(frame, cls=False) -> [(box, (text, score)), ...]`；`text_lines()` 统一取 `(box, text)` |
+| `core/ocr/paddle_engine.py` | 压平 Paddle 的 `result[0]` 嵌套；扫描 `paddle_models/{det,rec,cls}` |
+| `core/ocr/rapid_engine.py` | 归一 `[[box, text, score]]`；`upscale` 放大后把坐标除回来；扫 `models/rapid` 三个 onnx |
+| `core/ocr/__init__.py` | `get_engine(params)` 选引擎 + 单例 + 失败缓存；`reset` / `is_ready` / `error` / `wait_ready` / `warm_up` |
+| `ocr_engine.py` | 薄壳，旧函数名转发；`ocr_app` / `automation` / `vision` 不用改 import |
+
+取舍记录：
+
+- **协议取扁平结构**，不照搬 Paddle 的嵌套：`vision`、`ai_bridge`、`tools` 五处消费点原来
+  各自写 `result[0]` + `line[1][0]`，现在统一成 `text_lines()` 一处
+- **引擎选择进 params**（`ocr_engine` + `ocr_engine_options`），默认仍是 `paddle`；
+  `ocr_app._write_params` 改成 merge 原文件——否则界面保存一次就把这两个手动加的键抹掉
+- **切引擎不卸载旧模型**：只丢引用，避免和正在跑的识别抢线程/显存；`reset()` 留给测试
+
+验收（2026-11-25）：
+
+- `139 tests OK`（120 + 19，新增 `tests/test_ocr_provider.py`，全用假 impl / 假 builder）
+- 金标 `--mode vision`：rapid **8/8**、paddle **7/8**；`--mode full`：rapid **5/8**
+  ——与两刀补丁后的数字逐条一致（连 `band:84` / `band:87` 分支都一致），说明抽 provider
+  没有改变识别质量
+- `params.ocr_engine` 双向实跑：`rapid` 加载 0.5s、识别 22 行；`paddle` 加载 20.2s、22 行
+- `tools/replay.py --shot screenPNG/screen-1.png` 仍 ABCD；`tools/spike_ocr.py rapid 1 ncls` 正常
+
+残留：默认值仍留 `paddle`，翻默认留到 3.4 打包；`ocr_engine_options` 暂无界面入口，
+手改 params.json 后重启生效。
+
+## 8. 仍待补
 
 | 待补 | 怎么补 | 判据 |
 |---|---|---|
@@ -253,7 +286,7 @@ rapid 这 ~720ms 是 det 对小图仍按长边缩放带来的固定开销，与�
 | 五选一真图 | 金标 9 条全是四选一，末行探针目前只有单测覆盖；待找到 A-E 真图补入 | 探针命中 E 且选项集为 ABCDE |
 | 末行探针的降本 | 探针仍是 det+rec 全套（rapid 720ms）；rec-only 只要 13ms 但误识不可控 | 每页探针 ≤ 200ms 且不误报 |
 
-## 8. 复现
+## 9. 复现
 
 ```powershell
 $py = "d:\Code\Python\spring-cleaning-helper\.venv\Scripts\python.exe"
@@ -266,6 +299,9 @@ $py = "d:\Code\Python\spring-cleaning-helper\.venv\Scripts\python.exe"
 & $py tools\check_gold.py rapid --mode full     # 旧口径：只看全屏
 & $py tools\check_gold.py rapid --mode band     # 激进对照：无条件信竖带
 & $py tools\check_gold.py paddle --mode full
+
+# 3.1 切引擎验收（params.json 里改 ocr_engine，跑 _build\check_switch.py）
+& $py -m unittest discover -s tests -t .            # 139 tests
 
 # 3.0c onefile 冒烟（构建 + 在干净目录跑一遍）
 & $py tools\build_smoke.py

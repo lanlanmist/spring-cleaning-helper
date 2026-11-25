@@ -296,9 +296,14 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
         self._write_params()
 
     def _write_params(self):
-        """原子写入 params.json：先写临时文件再替换，避免留下半截 JSON。"""
+        """原子写入 params.json：先写临时文件再替换，避免留下半截 JSON。
+
+        界面管得到的键按控件值重写，其余键（如 ocr_engine 这类手调项）
+        原样保留——否则保存一次就把它们抹掉了。
+        """
         self._save_job = None
-        data = {
+        data = self._read_params_raw()
+        data.update({
             "app_version": APP_VERSION,
             "prompt": self.prompt_text.get("1.0", tk.END).strip(),
             "delay_ai_wait_ms": self._int_of(self.delay_ai_wait, DEFAULT_AI_WAIT_MS),
@@ -317,7 +322,7 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
             "preview_visible": bool(self._preview_visible),
             "scrcpy_options": [opt["key"] for opt in SCRCPY_OPTIONS
                                if self._scrcpy_var(opt["key"])],
-        }
+        })
         tmp_file = PARAMS_FILE + ".tmp"
         try:
             with open(tmp_file, "w", encoding="utf-8") as f:

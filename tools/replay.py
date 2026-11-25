@@ -37,6 +37,7 @@ from app_state import (STATE_GROUP_END, STATE_QUESTION,  # noqa: E402
 from core import band as page_band                       # noqa: E402
 from core import state as page_state                     # noqa: E402
 from core.overlay import save_overlay                    # noqa: E402
+from core.ocr.base import text_lines                     # noqa: E402
 from image_clean import remove_watermark                 # noqa: E402
 from layout_profile import DEFAULT_LAYOUT                # noqa: E402
 from ocr_engine import get_ocr                           # noqa: E402
@@ -63,10 +64,7 @@ def _rel(path):
 
 def ocr_lines_of(frame):
     """全屏 OCR（含抹水印），返回 [(box, text), ...]。"""
-    result = get_ocr().ocr(remove_watermark(frame), cls=False)
-    if not result or not result[0]:
-        return []
-    return [(line[0], line[1][0]) for line in result[0]]
+    return text_lines(get_ocr().ocr(remove_watermark(frame), cls=False))
 
 
 def serialize_lines(lines):
