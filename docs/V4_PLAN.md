@@ -463,9 +463,12 @@ S3（OCR 换 RapidOCR）从 3.0 到 3.3 的六轮真机跑下来，**每轮都�
 | `v4-s3-short-option` | 第五轮 5 题 | 4 对 1 错 | 短选项被当水印窄框丢文本（解析，已修） |
 | `v4-s3-dot-residue` | 第六轮 5 题 | 3 对 2 错 | 两错皆 AI 制度知识错；解析侧只修行首点残渣 |
 
-- **解析侧已知缺陷 0**：六轮暴露的解析问题全部修复且都有回归测试（232 tests），最近两轮
-  真机没有出现新的解析类缺陷，`tools/audit_screens.py` 在最近三批 30 张上 `EMPTY`/`JUNK`/
-  `DOT`/`DUP`/`GAP`/`NOCORRECT` 全 0
+- **解析侧已知缺陷 0**：六轮暴露的解析问题全部修复且都有回归测试（**248 tests**），最近两轮
+  真机没有出现新的解析类缺陷。全存档审计覆盖 1125 的 **11 批 176 张**：`EMPTY`/`JUNK`/`DOT`/
+  `DUP`/`GAP` 全 0，只剩 **2 处 `NOCORRECT`**——130850 / 133121 两批的 `006_*.png` 判分页，
+  `正确答案：X` 被切在屏幕下沿之外（一张整行在屏外、一张只露半行）。静态回放读不到属预期，
+  真机由 `automation._reveal_correct_answer` 下滚一屏再读兜着：后 5 批的 `题目与答案.md` 里
+  “未识别到正确答案” **0 处**（同两批当时的 md 还各有一行空答案，正是那个兜底补上的）
 - **剩余错题全部落在 AI 对银行制度的了解上**（判断题涉及具体数字/名单/原则清单）→ 工具链
   修不了；“把本组已确认标答作为上下文一起发”的方案**用户已否决**，不再投入
 - **口径已固定**：判分页**红底 = 作答时真正选中的选项**、绿底 = 标答；日志里的“我方 X”只是
@@ -659,9 +662,12 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 
 | `v4-s3-dot-residue` | 2026-11-25 | 71 文件（**第六轮：工具链无错 + 行首点残渣**：`quiz_parser` 新增 `LEAD_DOT_CJK_RE` 削“点后紧跟中文”的行首 ASCII/全角点（q003 的 `.正确`），`.NET 框架` 保留；`tests/test_parse_option_recovery.py` +2；`docs` 3.3 补“判断题制度细节题是 AI 知识错”的可观测特征与本轮未做项） | `_snapshots/v4-s3-dot-residue.zip`（228.2 KB，sha256 `073605f7…3d5859b`） | `v4-s3-dot-residue` | 验收：真机第六轮 5 题 **3 对 2 错**（Q2 单选 B、Q3 判断 A、Q4 多选 ABCD 对；Q1/Q5 两道判断题标答均为 B 而 AI 答 A）；判分页红底证实点击落点正确、题面完整 → 错在 AI 制度知识，非工具链；**228 tests OK**（+2）；金标 rapid **8/8**、相似度 1.000；全存档 **85 页** `EMPTY`/`DOT` 全 0；证据 `_snapshots/v4-s3-dot-residue/`（report + 两张判分页红底图 + 日志/审计/测试/金标） |
 
+| `v4-s3-closeout` | 2026-11-25 | 73 文件（**S3 收尾一拍**：`quiz_parser` 新增 `_extend_tail_options` 与 `MAX_OPTION_LETTERS=8` 做五选一宽容；新增 `tools/audit_screens.py` 与 `tests/test_audit_screens.py`；`tests/test_parse_option_recovery.py` +4；`docs` 新增 3.5 阶段小结与 §9 下一步待办） | `_snapshots/v4-s3-closeout.zip`（238.8 KB，sha256 `e3a645f2…7843e9fa`） | `v4-s3-closeout` | 验收：**248 tests OK**（+20）；金标 rapid **8/8**、相似度 1.000；审计工具最近三批 30 张 `EMPTY`/`JUNK`/`DOT`/`DUP`/`GAP`/`NOCORRECT` 全 0；docs 3.5 里的“232 tests / 30 张”是落笔时点，下一行 `-b` 补齐全存档数字 |
+
+| `v4-s3-closeout-b` | 2026-11-25 | 73 文件（**只补全审计数字**：3.5 的“232 tests / 最近三批 30 张”改为“248 tests / **11 批 176 张** + 2 处 `NOCORRECT` 的定因”；代码与上一行完全相同） | `_snapshots/v4-s3-closeout-b.zip`（239.1 KB，sha256 `80d6ecdd…b317f5`） | `v4-s3-closeout-b` | 验收：248 tests OK；金标 rapid **8/8**；全存档审计 176 张 `EMPTY`/`JUNK`/`DOT`/`DUP`/`GAP` 全 0，2 处 `NOCORRECT` 都是“答案行被切在屏外”（130850/133121 的 006，真机有下滚兜底，后 5 批 md **0 处**）；证据 `_snapshots/v4-s3-closeout/`（report + 测试/金标/审计三份输出） |
+
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 
-| `v4-s3-closeout` | 2026-11-25 | 73 文件（**S3 收尾一拍**：`quiz_parser` 新增 `_extend_tail_options` 与 `MAX_OPTION_LETTERS=8` 做五选一宽容；新增 `tools/audit_screens.py` 与 `tests/test_audit_screens.py`；`tests/test_parse_option_recovery.py` +4；`docs` 新增 3.5 阶段小结与 §9 下一步待办） | `_snapshots/v4-s3-closeout.zip`（238.8 KB，sha256 `e3a645f2…7843e9fa`） | `v4-s3-closeout` | 验收：**248 tests OK**（+20）；金标 rapid **8/8**、相似度 1.000；审计工具最近三批 30 张 `EMPTY`/`JUNK`/`DOT`/`DUP`/`GAP`/`NOCORRECT` 全 0；docs 3.5 里的“232 tests / 30 张”是落笔时点，下一行 `-b` 补齐全存档数字 |
 ---
 
 ## 9. 下一步待办

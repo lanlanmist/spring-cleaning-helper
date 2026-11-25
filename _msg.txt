@@ -1,6 +1,0 @@
-refactor(s3): S3 收尾一拍——五选一宽容与审计工具固化
-
-- quiz_parser: 新增 _extend_tail_options，末位选项字母框丢失时按正文的 "E:" 前缀补槽位；MAX_OPTION_LETTERS=8 统一字母上限
-- tools/audit_screens.py: 全存档回放审计（EMPTY/JUNK/DOT/DUP/GAP/NOCORRECT），取代每拍临时写的 _build/auditN.py
-- tests: FiveOptionTest 4 条 + 审计判据 16 条 → 248 tests OK；金标 rapid 8/8、相似度 1.000
-- docs: 3.5 S3 阶段小结（六轮真机定因表）+ §9 下一步待办（S4 拆 6 拍）
