@@ -5,15 +5,21 @@
 但 `_parse_page` 原来的门槛是「字母连续且≥2 就提前返回」——截断的 AB
 本身就是连续的，于是竖带压根没被调用，选项就永远少两个。这里用假 OCR
 结果把门槛钉死，防止以后又退回去。
+
+第二道门槛（末行探针）：凑满 4 个也只当下限——题库以后可能出五选一，
+所以还要裁一条一行高的条带确认末行下方真的没了。
 """
 
 import unittest
+
+import numpy as np
 
 from vision import VisionMixin
 
 W, H = 1000, 2000
 MARKER_X = 20             # 选项前缀框：落在 0.20×W=200 的竖带内
 CONTENT_X = 260           # 选项正文：竖带外，否则会被当成前缀行
+FRAME = np.zeros((H, W, 3), dtype=np.uint8)   # 探针会真的裁它，给个真数组
 
 
 def line(x0, y0, x1, y1, text):
@@ -39,24 +45,31 @@ def slots(*letters, top=400, gap=100):
 
 
 class _Stub(VisionMixin):
-    """只提供 `_parse_page` 依赖的两个外部能力：竖带槽位与日志。"""
+    """只提供 `_parse_page` 依赖的两个外部能力：竖带槽位与条带探针。"""
 
-    def __init__(self, band_slots=()):
+    def __init__(self, band_slots=(), tail_texts=()):
         self._slots = list(band_slots)
+        self._tail = list(tail_texts)
         self.slot_calls = 0
+        self.tail_calls = 0
         self.logs = []
 
     def _detect_slots(self, frame, frame_w):
         self.slot_calls += 1
         return list(self._slots)
 
+    def _ocr_frame(self, frame):
+        """末行探针的假 OCR：返回预设文本（忽略传入的条带图）。"""
+        self.tail_calls += 1
+        return [([[0, 0], [10, 0], [10, 10], [0, 10]], t) for t in self._tail]
+
     def log(self, message):
         self.logs.append(message)
 
 
-def parse(ocr_lines, band_slots=(), qtype="单选题"):
-    stub = _Stub(band_slots)
-    _q, options = stub._parse_page(None, ocr_lines, W, H)
+def parse(ocr_lines, band_slots=(), tail_texts=(), qtype="单选题"):
+    stub = _Stub(band_slots, tail_texts)
+    _q, options = stub._parse_page(FRAME, ocr_lines, W, H)
     return "".join(sorted(options)), stub
 
 
@@ -101,6 +114,37 @@ class ParsePageGateTest(unittest.TestCase):
         """五选一页面上全屏已拿到 5 个字母，也算齐。"""
         got, stub = parse(page("ABCDE"))
         self.assertEqual("ABCDE", got)
+        self.assertEqual(0, stub.slot_calls)
+
+
+class ParsePageTailProbeTest(unittest.TestCase):
+    """凑满 4 个之后还要确认末行下方真的没东西（题库以后可能出五选一）。"""
+
+    def test_no_tail_letter_keeps_four(self):
+        got, stub = parse(page("ABCD"), tail_texts=[])
+        self.assertEqual("ABCD", got)
+        self.assertEqual(1, stub.tail_calls, "凑满 4 个也要探一次")
+        self.assertEqual(0, stub.slot_calls, "没探出新字母就不该重扫竖带")
+
+    def test_tail_letter_triggers_band(self):
+        """末行下方冒出一个 E：说明全屏漏了第五项，重扫竖带把它补回来。"""
+        got, stub = parse(page("ABCD"), slots("A", "B", "C", "D", "E"),
+                          tail_texts=["E."])
+        self.assertEqual("ABCDE", got)
+        self.assertEqual(1, stub.tail_calls)
+        self.assertEqual(1, stub.slot_calls)
+
+    def test_tail_repeating_last_letter_is_not_evidence(self):
+        """条带盖住了末行，只会读到自己——不能当成“还有第五个”。"""
+        got, stub = parse(page("ABCD"), tail_texts=["D."])
+        self.assertEqual("ABCD", got)
+        self.assertEqual(0, stub.slot_calls)
+
+    def test_true_false_page_never_probes(self):
+        """判断题永远是两项，探它只是白花钱。"""
+        got, stub = parse(page("AB", qtype="判断题"), tail_texts=["C."])
+        self.assertEqual("AB", got)
+        self.assertEqual(0, stub.tail_calls)
         self.assertEqual(0, stub.slot_calls)
 
 

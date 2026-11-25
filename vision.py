@@ -115,11 +115,18 @@ class VisionMixin:
         “足不足”按题型算（判断题 2 个、其余 4 个），只看“字母连续”会放过
         被截断的 AB——3.0b 金标里 rapid 有 3 张就卡在这里提前返回，而竖带
         明明能读出 ABCD。取舍规则统一在 core.band，与 tools/replay.py 同源。
+
+        凑满预期个数也只当“下限”：再探一眼末行下方，确认没有第五个
+        （题库以后可能出五选一）。
         """
         question_text, options = parse_question_page(ocr_lines,
                                                      frame_w, frame_h)
         if page_band.options_complete(options, question_text):
-            return question_text, options
+            if not (page_band.needs_tail_probe(question_text)
+                    and page_band.probe_tail_slot(self._ocr_frame, frame,
+                                                  frame_w, frame_h, options)):
+                return question_text, options
+            self.log("末行下方仍有未归属的字母，重扫左侧竖带")
         slots = self._detect_slots(frame, frame_w)
         if not slots:
             return question_text, options

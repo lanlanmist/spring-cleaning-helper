@@ -258,6 +258,10 @@ screenshots/20261120_164612/
   `tools/replay.py`、`tools/check_gold.py` 与 App 共用同一份。金标 rapid 6/8 → **8/8**、
   paddle 6/8 → 7/8；判断题不多跑竖带，齐 4 个就直接返回，正常页面零额外开销。
   不改这里，后面裁 ROI 也补不回被截断的字母
+- **末行探针——已完成**（容五选一）：凑满 4 个也只当下限，再用 `core.band.probe_tail_slot`
+  裁一条一行高的条带（末行 + 0.5 行距）重认，读到已有字母之外的字母才重扫整条竖带；
+  判断题不探。金标上无新增误报（命中/分支不变），成本 rapid ~720ms/页、paddle 18~60ms
+  （`_build/probe_cost.py` 实测），这 720ms 并入下面一条的降本
 - 竖带直读降本（未做）：现在竖带单独 det 一遁，rapid 补竖带页面 7.4~8.5s、超长题 20s；
   竖带只跑 det 或缩图后再识别，对齐 3.3 bench 的预算
 - `core/ocr/roi.py`：按页面状态定 ROI——答题页取题干+选项区（复用 `core/band.py` 的竖带信息），判分页只取结果条
@@ -451,5 +455,6 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s3-spike` | 2026-11-24 | 54 文件（新增 `tools/spike_ocr.py`、`docs/S3_OCR_SPIKE.md`；**删** `tools/__init__.py` 修复 paddleocr 遮蔽；`docs/V4_PLAN.md` 补 S3 0 步实测 + 3.0b~3.3 细分） | `_snapshots/v4-s3-spike.zip`（149.5 KB，sha256 `36db82fb…47920d`） | `v4-s3-spike` | 验收：88 tests OK；`import paddleocr` 恢复（2.6.1.2）；44 张真图对比完成：加载 0.4s vs 3.3s、同分辨率慢 2.7 倍、判分页 9/10 一致（差异题 rapid 更好） |
 | `v4-s3-gold` | 2026-11-24 | 57 文件（新增 `tools/check_gold.py`、`tests/fixtures/gold/answers.json`、`tools/ocr_smoke.py`、`tools/build_smoke.py`；`tools/snapshot.py` 排除 `models/_build`；`tests/__init__.py` 注明不递归；`docs` 两处补 3.0b/3.0c） | `_snapshots/v4-s3-gold.zip`（165.3 KB，sha256 `0c54a40f…48b63f`） | `v4-s3-gold` | 验收：88 tests OK；金标 9 条四口径：`full` 5/8·6/8 → `vision`（现状）6/8·6/8 → `auto`（3.2 候选）**8/8·7/8**；onefile 85.9MB / `rc=0` / 冷启 7.2s / 无残留 = **通过**；证据在 `_snapshots/v4-s3-gold/`（8 份 gold 日志 + onefile 日志 + report.txt）；`models/rapid/*.onnx` 不进 zip（15MB，可由 wheel 重建） |
 | `v4-s3-band-gate` | 2026-11-25 | 58 文件（`core/band.py` 新增 `expected_slots`/`options_complete`/`prefer_new`/`letters_continuous`；`vision._parse_page` 改门槛；`tools/replay.py`、`tools/check_gold.py` 共用同一份并删本地副本；新增 `tests/test_parse_page.py`、`tests/test_band.py` +12；`docs` 两处补 3.2 第一刀） | `_snapshots/v4-s3-band-gate.zip`（168.9 KB，sha256 `106e7171…53a655`） | `v4-s3-band-gate` | 验收：**107 tests OK**（+19）；金标产品路径（`--mode vision`）rapid 6/8 → **8/8**、paddle 6/8 → 7/8；判断题不多跑竖带、齐 4 个直接返回；残留：补竖带页面 rapid 7.4~8.5s、超长题 20s（留给 3.2 降本） |
+| `v4-s3-tail-probe` | 2026-11-25 | 58 文件（`core/band.py` 加 `probe_tail_slot`/`row_gap`/`next_slot_span`/`needs_tail_probe`；`vision._parse_page` 接末行探针；`tools/replay.py`、`tools/check_gold.py` 复用同一份；`tests/test_band.py` +9、`tests/test_parse_page.py` +4；`docs` 两处补） | `_snapshots/v4-s3-tail-probe.zip`（173.3 KB，sha256 `0d3ddaad…cfb2160`） | `v4-s3-tail-probe` | 验收：**120 tests OK**（+13）；探针成本 rapid 654~807ms/页（9 条合计 5.1s）、paddle 18~60ms（0.25s）；金标命中与分支均不变（rapid 8/8、paddle 7/8）→ **无新增误报**；像素密度与 rec-only 两条便宜路已实测否定；五选一真图待补 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。

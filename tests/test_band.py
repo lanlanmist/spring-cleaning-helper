@@ -7,8 +7,11 @@
 
 import unittest
 
+import numpy as np
+
 from core.band import (band_widths, expected_slots, letters_continuous,
-                       options_complete, pick_band_slots, prefer_new,
+                       needs_tail_probe, next_slot_span, options_complete,
+                       pick_band_slots, prefer_new, probe_tail_slot, row_gap,
                        slots_complete)
 from layout_profile import DEFAULT_LAYOUT
 
@@ -121,6 +124,61 @@ class LettersContinuousTest(unittest.TestCase):
         self.assertFalse(letters_continuous("BC"))
         self.assertFalse(letters_continuous("ABD"))
         self.assertFalse(letters_continuous("A"))
+
+
+class TailProbeGeometryTest(unittest.TestCase):
+
+    def test_row_gap_is_median(self):
+        self.assertEqual(100, row_gap([100, 200, 300]))
+        self.assertEqual(100, row_gap([100, 200, 300, 900]), "异常大间距不该影响中位数")
+
+    def test_row_gap_needs_two_rows(self):
+        self.assertIsNone(row_gap([100]))
+        self.assertIsNone(row_gap([]))
+        self.assertIsNone(row_gap([100, 100]), "行距为 0 视为拿不到")
+
+    def test_span_sits_below_last_row(self):
+        top, bottom = next_slot_span([100, 200, 300], 1000)
+        self.assertEqual((350, 450), (top, bottom))
+        self.assertGreater(top, 300, "必须避开末行，否则探针只会读到自己")
+
+    def test_span_clipped_or_out_of_page(self):
+        self.assertEqual((950, 1000), next_slot_span([800, 900], 1000))
+        self.assertIsNone(next_slot_span([900, 1000], 1000), "末行贴底就没得探")
+
+    def test_needs_probe_by_type(self):
+        self.assertTrue(needs_tail_probe("[单选题] 题干"))
+        self.assertTrue(needs_tail_probe("[多选题] 题干"))
+        self.assertFalse(needs_tail_probe("[判断题] 题干"), "判断题永远不会出第三项")
+
+
+class ProbeTailSlotTest(unittest.TestCase):
+    """一行高的条带重认：只认“已有字母之外”的字母。"""
+
+    OPTS = {"A": {"pos": (50, 100)}, "B": {"pos": (50, 200)},
+            "C": {"pos": (50, 300)}, "D": {"pos": (50, 400)}}
+
+    def probe(self, text):
+        frame = np.full((800, W, 3), 255, dtype=np.uint8)
+        ocr = lambda _img: [([[0, 0], [10, 0], [10, 10], [0, 10]], text)]
+        return probe_tail_slot(ocr, frame, W, 800, self.OPTS)
+
+    def test_new_letter_means_more_slots(self):
+        self.assertTrue(self.probe("E."))
+        self.assertTrue(self.probe("E"), "裸字母也算")
+
+    def test_known_letter_is_not_evidence(self):
+        """末行被盖进条带时只会读到自己，不能算错（否则每页都重扫竖带）。"""
+        self.assertFalse(self.probe("D."))
+        self.assertFalse(self.probe("A"))
+
+    def test_noise_text_is_not_evidence(self):
+        self.assertFalse(self.probe("查看提示"))
+        self.assertFalse(self.probe("可"), "空白区被误识成汉字很常见")
+
+    def test_empty_ocr_means_no_more_slots(self):
+        frame = np.full((800, W, 3), 255, dtype=np.uint8)
+        self.assertFalse(probe_tail_slot(lambda _i: [], frame, W, 800, self.OPTS))
 
 
 class PickBandSlotsTest(unittest.TestCase):

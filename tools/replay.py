@@ -100,9 +100,15 @@ def analyze(path):
     if state == STATE_QUESTION:
         question, options = parse_question_page(lines, frame_w, frame_h)
         slots = []
-        # 选项不足/不连续：按左侧竖带补齐槽位重解一次。宽度自适应与
-        # 取舍规则完全复用产品的 core.band，不在这里另写一份。
-        if not page_band.options_complete(options, question):
+        # 选项不足/不连续：按左侧竖带补齐槽位重解一次；凑满预期个数时再探
+        # 一眼末行下方（题库可能出五选一）。宽度自适应与取舍规则完全复用
+        # 产品的 core.band，不在这里另写一份。
+        enough = page_band.options_complete(options, question)
+        if (enough and page_band.needs_tail_probe(question)
+                and page_band.probe_tail_slot(ocr_lines_of, frame, frame_w,
+                                              frame_h, options)):
+            enough = False
+        if not enough:
             slots, band_w = page_band.pick_band_slots(
                 lambda w: ocr_lines_of(np.ascontiguousarray(frame[:, :w])),
                 frame_w)

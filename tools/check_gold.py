@@ -44,8 +44,9 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from core import state as page_state            # noqa: E402
-from core.band import (options_complete,  # noqa: E402
-                       pick_band_slots, prefer_new)
+from core.band import (needs_tail_probe,  # noqa: E402
+                       options_complete, pick_band_slots, prefer_new,
+                       probe_tail_slot)
 from image_clean import remove_watermark       # noqa: E402
 from quiz_parser import parse_question_page    # noqa: E402
 
@@ -112,7 +113,9 @@ def parse_like_vision(ocr, frame, frame_w, frame_h, band_rule="gate"):
     lines = ocr(frame)
     question, options = parse_question_page(lines, frame_w, frame_h)
     if band_rule == "gate" and options_complete(options, question):
-        return question, options, "full", lines
+        if not (needs_tail_probe(question)
+                and probe_tail_slot(ocr, frame, frame_w, frame_h, options)):
+            return question, options, "full", lines
     slots, band_w = pick_band_slots(
         lambda bw: ocr(np.ascontiguousarray(frame[:, :bw])), frame_w)
     if not slots:

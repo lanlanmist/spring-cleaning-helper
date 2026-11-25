@@ -17,8 +17,10 @@
 因此可以脱离图片与设备做单元测试。
 """
 
+import numpy as np
+
 from layout_profile import DEFAULT_LAYOUT
-from quiz_parser import extract_slots_from_band
+from quiz_parser import SLOT_LETTER_RE, extract_slots_from_band
 
 MIN_SLOTS = 2
 DEFAULT_SLOTS = 4      # 四选一；判断题只有 2 个，见 expected_slots
@@ -51,9 +53,45 @@ def options_complete(options, question_text, default=DEFAULT_SLOTS):
     单看「连续」会放过被截断的 AB（A、B 本身就是连续的）：3.0b 金标里
     rapid 有 3 张就卡在此处提前返回，而竖带明明能读出 ABCD。所以数量
     必须按题型比，不能只看到两个就收。
+
+    注意这只是下限：四选一页面凑满 4 个也可能还有第 5 个（见 needs_tail_probe）。
     """
     return (len(options) >= expected_slots(question_text, default)
             and letters_continuous(options))
+
+
+def needs_tail_probe(question_text, default=DEFAULT_SLOTS):
+    """凑满预期个数后要不要再探一次“末行下方”。
+
+    判断题题库里恒为正确/错误两项，永远不会出现第三个选项，探它只是白花钱。
+    """
+    return expected_slots(question_text, default) > MIN_SLOTS
+
+
+def row_gap(rows):
+    """选项行距（相邻差值中位数）；不足两行或间距异常返回 None。"""
+    rows = sorted(rows)
+    if len(rows) < 2:
+        return None
+    gaps = sorted(b - a for a, b in zip(rows, rows[1:]))
+    gap = gaps[len(gaps) // 2]
+    return gap if gap > 0 else None
+
+
+def next_slot_span(rows, frame_h):
+    """末行下方“下一个槽位”的纵向区间 (top, bottom)，拿不到返回 None。
+
+    从末行末尾半行开始取一行高：既避开末行本身（否则探针只会读到自己），
+    又保证真的还有一行时能盖住它。
+    """
+    gap = row_gap(rows)
+    if gap is None:
+        return None
+    # pos 来自解析层的浮点行中心，切片前统一取整
+    top = int(sorted(rows)[-1] + gap // 2)
+    if top >= frame_h:
+        return None
+    return top, int(min(frame_h, top + gap))
 
 
 def prefer_new(old, new):
@@ -61,6 +99,28 @@ def prefer_new(old, new):
     if len(new) != len(old):
         return len(new) > len(old)
     return not letters_continuous(old) and letters_continuous(new)
+
+
+def probe_tail_slot(ocr, frame, frame_w, frame_h, options, layout=DEFAULT_LAYOUT):
+    """末行下方还有没有全屏漏掉的槽位：只裁一行高的条带重认一次。
+
+    数已识别的字母看不出“整行漏识”（3.0b 里 C 就是这么丢的），而无条件重跑
+    整条竖带要 3~4s。折中是预测下一个槽位的位置、只认这一条。判据是“读到
+    已有字母之外的字母”：末行被盖进条带时只会读到自己，不算误报。
+
+    `ocr` 与 `pick_band_slots` 同签名（吃一张图，返回 OCR 行）。
+    """
+    span = next_slot_span([opt["pos"][1] for opt in options.values()], frame_h)
+    if span is None:
+        return False
+    top, bottom = span
+    band_w = band_widths(frame_w, layout)[0]
+    known = set(options)
+    for _box, text in ocr(np.ascontiguousarray(frame[top:bottom, :band_w])) or ():
+        match = SLOT_LETTER_RE.match(text.strip())
+        if match and match.group(1) not in known:
+            return True
+    return False
 
 
 def band_widths(frame_w, layout=DEFAULT_LAYOUT):
