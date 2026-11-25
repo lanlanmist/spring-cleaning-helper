@@ -104,6 +104,26 @@ class FakeAdb:
         self.swipes.clear()
 
 
+class FakeClock:
+    """可控时钟：`now()` 给 Session 算耗时，`advance()` 当“等待”用。
+
+    Session 的超时判据用注入的时钟，所以测试里既不会真的睡，也不会因为
+    “一秒没过去”把轮询拖成死循环。
+    """
+
+    def __init__(self, start=0.0):
+        self.t = float(start)
+        self.slept = 0.0
+
+    def now(self):
+        return self.t
+
+    def advance(self, seconds):
+        self.t += float(seconds)
+        self.slept += float(seconds)
+        return False                 # 不表示“被要求停止”
+
+
 class RecordingHooks(SessionHooks):
     """把四个回调原样记下来，供测试断言。"""
 

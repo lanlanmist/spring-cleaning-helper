@@ -653,24 +653,19 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s3-real-run2-fix` | 2026-11-25 | 69 文件（**真机第二轮三类丢字 + 判分页补读**：`quiz_parser` 新增 `_fill_orphans`、`_clean_option_text` 反复剥前缀 + 削孤立点号、窄框带前缀保留文本；`automation` 新增 `_reveal_correct_answer`；`tests` +9（新 `test_parse_option_recovery.py` + `test_records.RevealAnswerTest`）；`docs` 3.3 补真机 A/B 补正与本轮修复） | `_snapshots/v4-s3-real-run2-fix.zip`（210.9 KB，sha256 `622582d9…26b6140e`） | `v4-s3-real-run2-fix` | 验收：真机 10 页回放 **10/10 页选项文本齐全**（修复前 q003 A 空、q006 A/C 缺、D 行全带残渣）；金标 rapid **8/8**、题干相似度 1.000；**196 tests OK**；det 档位 RGB 重跑 20 页：题目页 1323/1497/1324ms、判分页 1724/1833/1914ms、文本 0/20 页差异 → 默认仍 736；证据 `_snapshots/v4-s3-real-run2-fix/` |
 | `v4-s3-ai-answer-miss` | 2026-11-25 | 70 文件（**AI 侧裸字母答案读不出**：`config` 加 `AI_RETRY_TIP`/`AI_ANSWER_MAX_MISS`；`ai_bridge` 抽 `_grab_ai_page`、`_send_question_to_ai` 支持换问法、新增 `_save_ai_page_shot`、`_wait_ai_answer` 补 stop 判断；`automation` 新增 `_note_answer_miss` 并接进答题分支；`ocr_app` 题目截图日志补 ai 开头；新增 `tests/test_ai_bridge.py` 9 条；`docs` 3.3 补本轮回放与否定结论） | `_snapshots/v4-s3-ai-answer-miss.zip`（216.2 KB，sha256 `e4bca2c9…e97a1bea`） | `v4-s3-ai-answer-miss` | 验收：真机页面截图回放——原图 1x 读到 `C`、`答案：C` 改写读到 `C`、空页存图成功；放大 1.25/1.5 无益、2x 反而丢 C（故不走放大）；金标 rapid **8/8**、相似度 1.000；**205 tests OK**（+9）；证据 `_snapshots/v4-s3-ai-answer-miss/`（report + 4 份探针/回放日志 + 测试与金标输出） |
 | `v4-s3-option-text-clean` | 2026-11-25 | 71 文件（**选项文本三处漏网**：`quiz_parser` 抽出 `OPTION_NOISE` 并把中点 `·•・`/引号 `"'“”‘’` 并进 `LEAD_JUNK_SPACE_RE` 与 `LEAD_JUNK_PREFIX_RE`、新增 `_strip_option_tail` 削题干尾部的选项行（`parse_question_page` 改薄包装）；`automation` 新增 `_note_option_texts` 提示题面残缺并接进答题流程；`tests/test_parse_option_recovery.py` +5、新增 `tests/test_option_warning.py` 4 条；`docs` 3.3 补本轮） | `_snapshots/v4-s3-option-text-clean.zip`（219.7 KB，sha256 `e09326db…bf1fd8b4b`） | `v4-s3-option-text-clean` | 验收：真机第三轮 20 题 **18 对 2 错**、AI 侧 **0 次失败**（换问法/早停/取证均未触发）；两轮共 40 页回放 `JUNK` 4 → **0**（只剩 q005/q015 题面自身的 `conf`/`txt` 重复文本），q017 题干不再带 A 选项尾巴；**214 tests OK**（+9）；金标 rapid **8/8**、相似度 1.000；证据 `_snapshots/v4-s3-option-text-clean/` |
-
 | `v4-s3-row-fit` | 2026-11-25 | 71 文件（**选项行距拟合崩塌 + 三类行首残段**：`quiz_parser` 把 `len(ys_pairs) >= 3` 改为 `>= 2` 修「只认到 A/D 两个字母框时行距放大三倍」、新增 `LEAD_PUNCT_RESIDUE_RE` 削全角标点残段、新增 `_append_text` 防同一段字拼两遍、`_clean_qline` 补收尾括号 `］〗」`；`tests/test_parse_option_recovery.py` +7（含 q001 几何回归）；`docs` 3.3 补本轮） | `_snapshots/v4-s3-row-fit.zip`（222.7 KB，sha256 `5f2eb75d…b14846c4`） | `v4-s3-row-fit` | 验收：真机第四轮 5 题 **4 对 1 错**（唯一错题 Q1 是选项文本整段错位，修后 A/B/C/D 全部归位）；**221 tests OK**（+7）；金标 rapid **8/8**、相似度 1.000；全存档 **75 页**回放 `EMPTY`/`JUNK` 全 0；修复后的真机复验待下一轮；证据 `_snapshots/v4-s3-row-fit/` |
-
 | `v4-s3-row-fit-b` | 2026-11-25 | 71 文件（**判分页复核后补的三道兜底**：`automation` 新增 `_note_option_rows`（两个选项点击坐标重合就告警）与 `_same_row_tapped`（同一行不再点第二下，免得反选）、点击日志带坐标、`作答对比` 后多一行“实际点击的字母是…”；`config` 新增 `SAME_ROW_X/Y = 60/40`；`ocr_app` 初始化 `_last_tapped`；`tests/test_option_warning.py` +4；`docs` 3.3 补判分页口径） | `_snapshots/v4-s3-row-fit-b.zip`（224.8 KB，sha256 `8b551633…a21f93dc`） | `v4-s3-row-fit-b` | 验收：用户提供判分页截图证明“红底 = 我选的”，Q1 屏幕上只有 **D** 被选中（A/B 同行点两下反选、C 落在 D 行），与修复前的坐标日志 `{'B': (540,752), 'A': (540,753), 'C': (540,1450), 'D': (540,1451)}` 完全对得上；**225 tests OK**（+4）；金标 rapid **8/8**、相似度 1.000；证据 `_snapshots/v4-s3-row-fit-b/`（report + 判分页截图 + 测试/金标/导入日志） |
-
 | `v4-s3-short-option` | 2026-11-25 | 71 文件（**短选项被当成水印窄框丢文本**：真机第五轮 Q5 因 C 字母框未识别 + `退休返聘人员` 只有 295px（阈值 324px）而被丢弃，选项 C 成空、AI 少答一个；`quiz_parser` 回填分支的宽度判据加 `or r["x0"] > band_right`，宽度筛选只留给竖带内行；`tests/test_parse_option_recovery.py` +1（q005 几何回归）；`docs` 3.3 补本轮） | `_snapshots/v4-s3-short-option.zip`（226.7 KB，sha256 `36ce6599…f27b546f`） | `v4-s3-short-option` | 验收：真机第五轮 5 题 **4 对 1 错**（Q1/Q2 判断 A、Q3 单选 C、Q4 单选 D 全对，Q5 多选 ABD vs 标答 ABCD）；本轮点击坐标 753/916/1079/1242、823/985/1217/1380 全部互不相同（上一拍行距修生效），同行反选未再现；**226 tests OK**（+1）；金标 rapid **8/8**、相似度 1.000；全存档 **80 页** `EMPTY` 全 0；证据 `_snapshots/v4-s3-short-option/`（report + q005 图 + probe/audit/测试/金标/日志） |
-
 | `v4-s3-dot-residue` | 2026-11-25 | 71 文件（**第六轮：工具链无错 + 行首点残渣**：`quiz_parser` 新增 `LEAD_DOT_CJK_RE` 削“点后紧跟中文”的行首 ASCII/全角点（q003 的 `.正确`），`.NET 框架` 保留；`tests/test_parse_option_recovery.py` +2；`docs` 3.3 补“判断题制度细节题是 AI 知识错”的可观测特征与本轮未做项） | `_snapshots/v4-s3-dot-residue.zip`（228.2 KB，sha256 `073605f7…3d5859b`） | `v4-s3-dot-residue` | 验收：真机第六轮 5 题 **3 对 2 错**（Q2 单选 B、Q3 判断 A、Q4 多选 ABCD 对；Q1/Q5 两道判断题标答均为 B 而 AI 答 A）；判分页红底证实点击落点正确、题面完整 → 错在 AI 制度知识，非工具链；**228 tests OK**（+2）；金标 rapid **8/8**、相似度 1.000；全存档 **85 页** `EMPTY`/`DOT` 全 0；证据 `_snapshots/v4-s3-dot-residue/`（report + 两张判分页红底图 + 日志/审计/测试/金标） |
-
 | `v4-s3-closeout` | 2026-11-25 | 73 文件（**S3 收尾一拍**：`quiz_parser` 新增 `_extend_tail_options` 与 `MAX_OPTION_LETTERS=8` 做五选一宽容；新增 `tools/audit_screens.py` 与 `tests/test_audit_screens.py`；`tests/test_parse_option_recovery.py` +4；`docs` 新增 3.5 阶段小结与 §9 下一步待办） | `_snapshots/v4-s3-closeout.zip`（238.8 KB，sha256 `e3a645f2…7843e9fa`） | `v4-s3-closeout` | 验收：**248 tests OK**（+20）；金标 rapid **8/8**、相似度 1.000；审计工具最近三批 30 张 `EMPTY`/`JUNK`/`DOT`/`DUP`/`GAP`/`NOCORRECT` 全 0；docs 3.5 里的“232 tests / 30 张”是落笔时点，下一行 `-b` 补齐全存档数字 |
-
 | `v4-s3-closeout-b` | 2026-11-25 | 73 文件（**只补全审计数字**：3.5 的“232 tests / 最近三批 30 张”改为“248 tests / **11 批 176 张** + 2 处 `NOCORRECT` 的定因”；代码与上一行完全相同） | `_snapshots/v4-s3-closeout-b.zip`（239.1 KB，sha256 `80d6ecdd…b317f5`） | `v4-s3-closeout-b` | 验收：248 tests OK；金标 rapid **8/8**；全存档审计 176 张 `EMPTY`/`JUNK`/`DOT`/`DUP`/`GAP` 全 0，2 处 `NOCORRECT` 都是“答案行被切在屏外”（130850/133121 的 006，真机有下滚兜底，后 5 批 md **0 处**）；证据 `_snapshots/v4-s3-closeout/`（report + 测试/金标/审计三份输出） |
-
 | `v4-s4-preflight` | 2026-11-25 | 99 文件（**S4.0 前置夹具**：`core/hooks.py` 四回调契约 + `emit` 容错；`tests/fakes.py`（`FakeAdb`/`RecordingHooks`）；`tests/fixtures/replay/`（manifest + 10 张真机 png + 10 份 OCR 录制）；`tests/__init__.py` 加 `load_replay()`；新增 3 个测试文件 29 条） | `_snapshots/v4-s4-preflight.zip`（3127.7 KB，sha256 `2c5eab66…7dd51f`） | `v4-s4-preflight` | 验收：**277 tests OK**（+29）；金标 rapid **8/8**、题干相似度 1.000；审计最近 3 批 30 张七项全 0；夹具自重 2.9 MB（10 张原图，为的是“拷出去就能回放”）→ 之后每拍快照约 3.1 MB |
-
 | `v4-s4-preflight-b` | 2026-11-25 | 99 文件（**只补台账行**：自身 sha 只能写在自身之外，所以这一行的数字由 git 提交携带；代码与夹具同上行） | `_snapshots/v4-s4-preflight-b.zip`（3127.9 KB，sha256 `7cf06057…72a9fe`） | `v4-s4-preflight-b` | 验收：277 tests OK；金标 rapid 8/8；审计 30 张七项全 0；证据目录 `_snapshots/v4-s4-preflight/`（report.txt + t_close / gold_close / audit_close） |
+| `v4-s4-session` | 2026-11-25 | 103 文件（S4.1：`core/device.py` + `core/session.py` + `test_device.py` / `test_session_fsm.py`，`tests/fakes.py` 加 `FakeClock`） | `_snapshots/v4-s4-session.zip`（3142.4 KB，sha256 `3b9225fd…c5f7a8d`） | `v4-s4-session` | 验收：304 tests OK；金标 rapid 8/8 相似度 1.000；审计 30 张七项全 0；FSM 10 轮 5 题点击 13 次全一致；真引擎冒烟 5/5（见 `_snapshots/v4-s4-session/`） |
+| `v4-s4-session-b` | 2026-11-25 | 103 文件（**只补台账行与表格修正**：自己这一行的 sha 由 git 提交携带；代码同上行） | `_snapshots/v4-s4-session-b.zip`（3142.5 KB，sha256 `493fa076…831dbecd`） | `v4-s4-session-b` | 同上；另修掉 S3 尾部起把台账表拆成几十段的空行 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
+> （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
 
 ---
 
@@ -699,8 +694,28 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   - 测试：`test_replay_fixture.py` 8 条（帧尺寸/状态/字母/答案/AI 答案合法性，答题页与
     判分页互证）、`test_session_hooks.py` 8 条（含回调抛异常后仍能继续 on_log）、
     `test_fake_adb.py` 13 条（帧序、取整、掉线不消耗帧号）
-- [ ] **S4.1 骨架**：`core/session.py` + `core/device.py`（Adb 注入、状态机外置）；
-  `tests/test_session_fsm.py` 用 FakeAdb + 注入固定 OCR 结果跑通 5 题，全程不碰真机
+- [x] **S4.1 骨架**（2026-11-25，`v4-s4-session`）：`core/session.py` + `core/device.py`
+  - `core/device.py`：手机侧唯一入口（`screencap / tap / swipe / scroll / screen_size`），
+    锁、`AdbError`、日志三件事都在这里收口。两种失败语义沿用 V3.4：截图失败返回 `None`
+    （主循环记一轮失败，连续多次才停），点击失败返回 `False`（由调用方决定放弃本题）
+  - `core/session.py`：`Session(adb, config, hooks, ocr=, answerer=, device=, clock=, waiter=)`。
+    四个依赖全部可注入——OCR 换成夹具里的录制行、答案换成查表函数、时钟与等待换成
+    `FakeClock`，于是“跑 5 题”既不打手机也不跑模型。跨轮现场从 `OCRApp` 搬到显式字段：
+    `answer_ctx / last_answer / last_tapped / pending_record / last_result_fp`
+  - 状态分支与 V3.4 一一对应：`question`（解析→取答案→逐个点选项，同题再进入复用答案并
+    跳过已点字母、同行反选保护）→ `submitted`（点“确定”）→ `result`（读正确答案、与作答
+    对比、指纹去重防重复计数、点“下一题/完成”）→ `group_end`（点“再来一组”）
+  - **有意留空的三块**（拍数已排好，不在此处半做）：竖带补槽位/末行探针/判分页标签行重认
+    属 S4.2；AI 发送与提纯属 S4.3；长题滚动采集、判分页下滚补读、提交轮询
+    （`_wait_and_submit`）、题目导出属 S4.4。提交这一步暂由主循环的 `submitted` 分支兜住，
+    真机上只比原轮询晚一轮（≤0.5s），不影响答对与否
+  - 测试 27 条：`test_device.py` 14 条（抢不到锁不碰 adb、异常路径也放锁、滑动起止点按
+    `LayoutProfile` 算、点空坐标只记日志）+ `test_session_fsm.py` 13 条。FSM 测试的期望值
+    由夹具独立算一遍（`parse_question_page` 的选项坐标 + `detect_state` 的按钮中心）再与
+    `FakeAdb.taps` 逐项对齐，**点击序列 13 次完全一致**（8 次选项 + 5 次翻页按钮）
+  - 离线冒烟（真实 rapid 引擎、10 帧真机图，脚本用后即删）：5/5 题、点击序列一致、
+    判分页读到的答案 `['B','B','A','A,B,C,D','B']` 与同批 `题目与答案.md` 全等；整页 OCR
+    1828–3406ms/帧，即 S3 已记录的“单图 ≤1200ms 未达成”，按既定口径接受现状
 - [ ] **S4.2 Vision 去化**：`VisionMixin` → `core/vision.py`，只吃 `ocr` 引擎与 `hooks.on_log`，
   彻底不碰 `self.ui`
 - [ ] **S4.3 AiBridge 去化**：剪贴板 / pyautogui / 截图抽 `DesktopDriver` 协议 + `FakeDesktop`，
