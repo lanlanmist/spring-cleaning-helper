@@ -5,7 +5,7 @@
 
   app_state.py     页面状态常量、AI 答案正则、RunConfig 参数快照
   layout_profile.py  布局比例与水印阈值的唯一来源
-  ocr_engine.py    PaddleOCR 懒加载单例 + 后台预热
+  ocr_engine.py    OCR 引擎薄壳（选择/预热在 core.ocr，默认 rapid）
   device.py        adb 设备管理与手机实时预览
   vision.py        截图 OCR、页面状态判定、题干/选项解析
   ai_bridge.py     外部 AI 窗口交互（发题 / 滚动 / 提纯答案）

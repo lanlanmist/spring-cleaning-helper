@@ -308,8 +308,11 @@ screenshots/20261120_164612/
   窗口 1.91s、预热失败（`No module named 'paddleocr'`）而 app 不崩；`--rapid` 窗口 0.35s、
   预热 0.7s、`ocr_ready=True`
 - 验收：解析成功率 ✅ 8/8 vs 7/8；单题耗时 ❌ **3.05x**（rec 固定成本，降 det 救不了）；
-  纯净 venv ✅；`main.py` ✅ 能起——但默认值仍是 paddle，**下一步要先翻** `params.json` 的
-  `ocr_engine` 与 `core/ocr/__init__.py` 的 `DEFAULT_ENGINE` 两处，否则纯净包里 OCR 起不来
+  纯净 venv ✅；`main.py` ✅ 能起
+- **默认值已翻（3.4 前置做完）**：`params.json` 的 `ocr_engine` 与 `core/ocr/__init__.py` 的
+  `DEFAULT_ENGINE` 同时改 rapid；实测默认参数下 `engine_name()`=rapid、窗口 0.46s、预热 0.5s、
+  实例是 `RapidEngine`、`ocr_ready=True`，`screen-1` 认出 15 行；未知引擎名也回落到 rapid，
+  写 `paddle` 仍能显式回退（需装了 paddleocr）
 
 #### 3.4 onefile 单文件打包实验（功能点 2 的硬验收）——已完成，结论：可以走
 
@@ -326,6 +329,9 @@ screenshots/20261120_164612/
 - 关键参数：`--copy-metadata rapidocr-onnxruntime onnxruntime`（否则 frozen 里版本变 `unknown`）；
   `--add-data` 保留原文件名，资源要按目录扫描取
 - 后续：3.1/3.2 完成后用同一脚本复验一次（引擎变了要重跑），并作为 S9 全应用打包的基线
+- 翻默认值后复验（3.3/3.4 前置）：构建 60.7s、**85.9MB**、干净目录 `rc=0`、
+  `load=0.69s ocr=3.98s lines=22`、冷启墙钟 6.8s、无残留——与翻默认值前一致
+  （`EXCLUDES` 已把 paddle 链排除，exe 里本来就没它）
 
 #### 依赖与打包注意
 
@@ -494,8 +500,8 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s3-tail-probe` | 2026-11-25 | 58 文件（`core/band.py` 加 `probe_tail_slot`/`row_gap`/`next_slot_span`/`needs_tail_probe`；`vision._parse_page` 接末行探针；`tools/replay.py`、`tools/check_gold.py` 复用同一份；`tests/test_band.py` +9、`tests/test_parse_page.py` +4；`docs` 两处补） | `_snapshots/v4-s3-tail-probe.zip`（173.3 KB，sha256 `0d3ddaad…cfb2160`） | `v4-s3-tail-probe` | 验收：**120 tests OK**（+13）；探针成本 rapid 654~807ms/页（9 条合计 5.1s）、paddle 18~60ms（0.25s）；金标命中与分支均不变（rapid 8/8、paddle 7/8）→ **无新增误报**；像素密度与 rec-only 两条便宜路已实测否定；五选一真图待补 |
 | `v4-s3-ocr-provider` | 2026-11-25 | 63 文件（新增 `core/ocr/{base,paddle_engine,rapid_engine,__init__}.py`、`tests/test_ocr_provider.py`；`ocr_engine.py` 降为 25 行薄壳；`vision`/`ai_bridge`/`tools/{replay,check_gold,spike_ocr}` 改吃扁平协议；`params.json` 加 `ocr_engine`+`ocr_engine_options`；`ocr_app._write_params` 改 merge 原文件；`docs` 两处补 3.1） | `_snapshots/v4-s3-ocr-provider.zip`（182.6 KB，sha256 `7514772e…24dc5772`） | `v4-s3-ocr-provider` | 验收：**139 tests OK**（+19）；金标 `vision` rapid 8/8、paddle 7/8，`full` rapid 5/8（与补丁后逐条一致，连 band 分支一致）→ 抽 provider 不改识别质量；`params.ocr_engine` 切 rapid/paddle 双向实跑通（加载 0.5s / 20.2s）；证据 `_snapshots/v4-s3-ocr-provider/`（6 份日志 + report） |
 | `v4-s3-motion-cache` | 2026-11-25 | 65 文件（新增 `core/ocr/roi.py`、`tests/test_ocr_roi.py`；`core/band.pick_band_slots` 加 `known` 短路；`vision._ocr_frame` 加帧级缓存、新增 `_ocr_region` 并让 `_detect_slots` 走它；`tools/{check_gold,replay}` 补 `known`；`tests/{test_band,test_parse_page}` +6；`docs` 两处补 3.2 实测） | `_snapshots/v4-s3-motion-cache.zip`（190.6 KB，sha256 `466bfce2…9e0a99d`） | `v4-s3-motion-cache` | 验收：**160 tests OK**（+21）；金标 rapid 8/8、paddle 7/8、`full` 5/8 三条全不变；超长题 **17934 → 8716ms**（-51%）；帧缓存 1419 → **17ms**（82x）；补竖带页面 5.0~6.1s、单图 ≤1200ms **未达成**（det 面积由宽高比定，整页裁剪/竖带补白/纵裁/折叠四条路全部实测否证）；证据 `_snapshots/v4-s3-motion-cache/`（5 份探针日志 + report） |
-
 | `v4-s3-bench` | 2026-11-25 | 67 文件（新增 `tools/bench_ocr.py`、`tests/test_bench_ocr.py`；`core/ocr/rapid_engine` 拆出 `impl_kwargs` 并把 `limit_side_len` 映射到 `det_limit_side_len`；`tools/check_gold.make_ocr` 可覆盖旋钮；`tests/test_ocr_provider.py` +4；`docs` 两处补 3.3 并**纠正 3.2 的 det 预处理公式**） | `_snapshots/v4-s3-bench.zip`（202.7 KB，sha256 `7e86dad4…bf20c9ba`） | `v4-s3-bench` | 验收：**180 tests OK**（+20）；金标 rapid **8/8** vs paddle 7/8（行数 18.4 vs 19.9）；单题 1147 → 3492ms（**3.05x，未达成**，根因 rec 固定 1.8~1.9s）；档位曲线 320~736 全 8/8、中位 2350→1732/1906/1882/1824ms，补竖带页面 5343~6403 → 3967~4538ms；纯净 venv（无 paddle）`ocr_smoke` 22 行 OK、`main.py` 窗口起得来（默认 params 预热失败但 app 不崩，`--rapid` 则 0.7s 就绪）；证据 `_snapshots/v4-s3-bench/`（16 份日志/脚本 + report） |
+| `v4-s3-default-rapid` | 2026-11-25 | 67 文件（**默认引擎翻到 rapid**：`core/ocr/__init__.py` 的 `DEFAULT_ENGINE`、`params.json` 的 `ocr_engine`；`tests/test_ocr_provider.py` 的 EngineNameTest 改新口径；`ocr_app.py` 头注释纠正；`docs` 两处补去默认值 + onefile 复验） | `_snapshots/v4-s3-default-rapid.zip`（203.4 KB，sha256 `990ebf64…05366f3c`） | `v4-s3-default-rapid` | 验收：**180 tests OK**；默认参数下窗口 0.46s、预热 0.5s、实例 `RapidEngine`、`screen-1` 15 行；未知引擎名回落 rapid，写 `paddle` 仍能回退；onefile 复验 **85.9MB / rc=0 / 墙钟 7.9s / 22 行 / 无残留**（与翻默认值前一致）；证据 `_snapshots/v4-s3-default-rapid/` |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 

@@ -438,8 +438,10 @@ $py = ".venv\Scripts\python.exe"
 | 纯净 venv 冒烟 | ✅ paddle 真的可以不要 |
 | 卸载 paddle 后 main.py 仍启动 | ✅ 启动、可交互；但 **params 与代码默认值仍是 paddle，OCR 起不来** |
 
-最后一条是 3.4 的硬前置：翻默认值要翻两处——`params.json` 的 `ocr_engine` 与
-`core/ocr/__init__.py` 的 `DEFAULT_ENGINE`；只翻一处，纯净环境依旧拿不到 OCR。
+最后一条已落地（3.4 前置）：`params.json` 的 `ocr_engine` 与 `core/ocr/__init__.py` 的
+`DEFAULT_ENGINE` 两处同时翻成 rapid，旧 params.json 写 `paddle` 仍能显式回退（需装了 paddleocr）。
+自证：默认参数下 `engine_name()` = rapid、预热 0.5s、`RapidEngine`、`ocr_ready=True`；
+未知引擎名也回落到 rapid（原来回落到 paddle）。
 
 
 ## 10. 仍待补

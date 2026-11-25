@@ -122,9 +122,12 @@ class ModelPathTest(unittest.TestCase):
 
 class EngineNameTest(unittest.TestCase):
     def test_default_and_unknown(self):
-        self.assertEqual(ocr_pool.engine_name({}), "paddle")
-        self.assertEqual(ocr_pool.engine_name({"ocr_engine": "nope"}), "paddle")
+        # 3.4 起默认引擎是 rapid（paddle 只作可选回退）
+        self.assertEqual(ocr_pool.DEFAULT_ENGINE, "rapid")
+        self.assertEqual(ocr_pool.engine_name({}), "rapid")
+        self.assertEqual(ocr_pool.engine_name({"ocr_engine": "nope"}), "rapid")
         self.assertEqual(ocr_pool.engine_name({"ocr_engine": "RAPID"}), "rapid")
+        self.assertEqual(ocr_pool.engine_name({"ocr_engine": "paddle"}), "paddle")
 
     def test_options_only_dict(self):
         self.assertEqual(ocr_pool.engine_options(

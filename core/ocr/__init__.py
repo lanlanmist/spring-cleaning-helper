@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
 """OCR 引擎的统一入口：按 params.json 选 Paddle 还是 Rapid，懒加载 + 后台预热。
 
-V4 S3 的结论是 RapidOCR 全面优于 Paddle（快一个量级、单文件可打包），但
-默认值暂时仍留在 paddle，等 3.4 正式打包时再翻默认——这样任何一个旧版本
-params.json 拿过来都还能跑原路径。
+V4 S3 的结论是 RapidOCR 全面优于 Paddle（快一个量级、单文件可打包），3.3 已用
+纯净 venv 验证 paddle 可以完全不装；自 3.4 起**默认值翻到 rapid**，paddle 只作为
+可选回退（旧 params.json 里写 paddle 依然能跑，但需要真的装了 paddleocr）。
 
 引擎实例按名字缓存：`get_engine()` 连续调用返回同一个对象；params 里的
 `ocr_engine` 改了（或测试调用 `reset()`）才会换引擎。切引擎不做卸载，
 只丢引用，旧模型由 GC 回收。
 
 params.json 相关字段：
-    "ocr_engine": "paddle" | "rapid"
+    "ocr_engine": "rapid"（默认）|"paddle"
     "ocr_engine_options": {"use_cls": true, "upscale": 1, "model_dir": "..."}
 """
 
@@ -18,7 +18,7 @@ import json
 import threading
 import time
 
-DEFAULT_ENGINE = "paddle"
+DEFAULT_ENGINE = "rapid"
 ENGINES = ("paddle", "rapid")
 
 _lock = threading.Lock()
@@ -40,7 +40,7 @@ def read_params():
 
 
 def engine_name(params=None):
-    """params 里的引擎名；缺失或不认识时回落到 paddle。"""
+    """params 里的引擎名；缺失或不认识时回落到 DEFAULT_ENGINE。"""
     params = read_params() if params is None else params
     name = str((params or {}).get("ocr_engine") or DEFAULT_ENGINE).strip().lower()
     return name if name in ENGINES else DEFAULT_ENGINE
