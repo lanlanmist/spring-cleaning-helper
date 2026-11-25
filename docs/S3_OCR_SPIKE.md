@@ -283,14 +283,29 @@ rapid 这 ~720ms 是 det 对小图仍按长边缩放带来的固定开销，与�
 
 ### 8.1 为什么“裁小一点”不管用
 
-关键约束：rapid 的 det 是 `limit_side_len=736`、`limit_type=min`，也就是**把短边缩到 736**。
-所以 det 实际处理的面积 = `736 × (736·h/w)`——**只由宽高比决定，与绝对尺寸无关**。
+关键约束在 rapid 的预处理链上，分两级（`config.yaml` + `ch_ppocr_det/utils.py`）：
 
-| 图 | 尺寸 | h/w | det 实际输入 | 耗时 |
-|---|---|---|---|---|
-| 整页 | 1440×3200 | 0.45 | 736×1635 | 2.4~2.8s |
-| 竖带 | 87×934 | 10.7 | 736×7900 | 3.3~3.7s |
-| 竖带 | 288×3200 | 11.1 | 736×8178 | 4.4~5.1s |
+1. `Global.max_side_len=2000`：长边超过 2000 先等比压下来（`min_side_len=30` 只管极小图）；
+2. `Det.limit_side_len=736` + `limit_type=min`：**只在短边小于 736 时放大，从不缩小**。
+
+〔3.3 更正〕本节初稿写「整页 1440×3200 → 736×1635」，那是按 `limit_type=max` 推的；
+实测 min 型只放大不缩小，整页是 1984×896 原样进 det。面积仍只由「预处理之后」的
+宽高比决定，所以下面四条否证结论不变，但「整页贵」的原因是 2000 上限压不住 1.8M px，
+不是 736 缩放。
+
+| 图 | 原尺寸 | 预处理后 | det 实际输入 | det | rec |
+|---|---|---|---|---|---|
+| 整页 | 1440×3200 | 1984×896 | 1984×896（1.8M px） | 0.93s | 1.80s |
+| 整页 | 437×934 | 934×437 | 1568×736（1.2M px） | 0.70s | 1.92s |
+| 竖带 87 | 87×934 | 934×87 | 7904×736（5.8M px） | 3.10s | 0.32s |
+| 竖带 288 | 288×3200 | 1984×64 | 22816×736（16.8M px） | 2.91s | 0.45s |
+
+两条读法（数字出自 `_snapshots/v4-s3-bench/probe_split.txt`）：
+
+- **整页的钱花在 rec**：det 只占 0.7~0.9s，rec 固定 1.8~1.9s（成本由文本行数 × 48px 高
+  决定，与 det 分辨率无关）。单图 ≤1200ms 在 rapid 上做不到——rec 一项就超了。
+- **竖带是 det 的无底洞**：87 宽的条被 det 放大到 736 宽（5.8M px）；1440 宽屏那张更狠
+  ——预处理先把宽压到 64，det 再按短边 64 放大到 736，等于 22816×736（16.8M px）。
 
 由此四条路全部不成立：
 
@@ -327,21 +342,117 @@ rapid 这 ~720ms 是 det 对小图仍按长边缩放带来的固定开销，与�
 | risk-1of5-overlay（补竖带） | 2458ms | 2500ms | 4957ms |
 | screen-5-sql-long（1440×3200，超长题） | 4799ms | 3835ms | 8634ms |
 
-字母命中 5/5（金标），与 `check_gold` 的 8/8 同口径。要再往下压只能动引擎：
-降 `limit_side_len` 会丢小字，竖带换成 rec-only 已在 S3 否定（字符漂移）。
+字母命中 5/5（金标），与 `check_gold` 的 8/8 同口径。再往下压只剩两个旋钮，3.3 都量过
+了（§9）：`limit_side_len` 降档对整页是空操作、对竖带有效且金标不掉；竖带换成 rec-only
+已在 S3 否定（字符漂移）。
 
 
-## 9. 仍待补
+## 9. 3.3 bench、档位曲线与纯净 venv
+
+三条验收：解析成功率 ≥ Paddle、单题耗时不变差、纯净 venv 冒烟通过（含卸载 paddle 后能启动）。
+
+### 9.1 双引擎基线（`tools/bench_ocr.py`）
+
+同一份金标 9 条、同一条产品口径（全屏不够就补竖带），只换引擎，各跑三轮取稳定值：
+
+| | paddle | rapid |
+|---|---|---|
+| 引擎加载 | 3.34s | **0.59s** |
+| 解析成功率 | 7/8 | **8/8** |
+| 平均文本行数 | 19.9 | 18.4 |
+| 题干平均相似度 | 1.000 | 1.000 |
+| 单题耗时（均值） | **1147ms** | 3492ms |
+| 其中全屏 OCR | 1140ms | 2336ms |
+
+三轮区间：paddle 1139~1170ms、rapid 3492~3588ms——**单题慢 3.05 倍**，但加载快
+5.7 倍、金标多命中一条（多的是 overlay 页：paddle 报 ABC，rapid 报 ABCD）。
+
+### 9.2 逐行 diff 说明什么
+
+- **rapid 会把连写的行并成一条**：`SELECT100/4,100%4;`、`A.25,0` 在 paddle 里被切碎甚至
+  丢掉，rapid 整条读出——所以 rapid 行数更少，但信息更多（选项正文能拿到）。
+- **paddle 把状态栏噪声当文本**：`R1% 0 5%11 %11 78 +`、`4100`、`<` 这类图标与信号值
+  被当成行，rapid 没有。
+- 两边都能把题干读成 1.00 相似度，差距在选项区与代码片段（`public class A extends B`
+  只有 rapid 带空格读对）。
+
+### 9.3 det 短边档位曲线（`--rapid-limit`）
+
+`limit_side_len` 是 3.2 认定的唯一速度旋钮，现在可通过 `ocr_engine_options.limit_side_len`
+配置（`rapid_engine.impl_kwargs` 映射到 `det_limit_side_len`，默认不传即沿用包内 736）。
+
+| limit | 解析成功率 | 单题均值 | 单题中位 | 全屏 |
+|---|---|---|---|---|
+| 736（包内默认） | 8/8 | 3588ms | 2350ms | 2340ms |
+| 640 | 8/8 | 2483ms | 1732ms | 1591ms |
+| 512 | 8/8 | 4127ms¹ | 1906ms | 2140ms |
+| 448 | 8/8 | 2651ms | 1882ms | 1676ms |
+| 320 | 8/8 | 2530ms | 1824ms | 1559ms |
+
+¹ 这一档碰上机器抖动（同一页 1364ms → 4421ms），看中位不看均值。
+
+三条结论：
+
+1. **金标一条不掉**：320~736 全部 8/8、行数同为 18.4、题干同为 1.000——金标语料上降档
+   没有代价（但只有 9 条、全是四选一，不能当成普遍结论）。
+2. **对整页是空操作**：低到 448 全屏也只从 2340ms 到 1676ms，因为整页短边早就 > 736，
+   det 本来就没在缩放（§8.1）。
+3. **对竖带是实打实的**：补竖带页面 5343~6403ms → **3967~4538ms**（-1.3~1.9s），因为竖带
+   的 det 面积全靠这个档位撑起来（5.8M → 2.2M px）。
+
+因此 3.3 **不修改默认值**（仍 736），只把旋钮做出来并留下数字；要不要在 3.4 打包时设成
+448/640，等真机跑一轮再定（风险在五选一与更小的字）。
+
+### 9.4 纯净 venv（没有 paddle）
+
+```powershell
+$py = ".venv\Scripts\python.exe"
+& $py -m venv _build\venv_pure
+& _build\venv_pure\Scripts\python.exe -m pip install numpy==1.23.5 Pillow==11.3.0 `
+    opencv-python-headless==4.8.0.74 onnxruntime==1.19.2 pyclipper==1.3.0.post6 `
+    shapely==2.0.7 PyYAML==6.0.3 six==1.17.0 mss==10.1.0 pyautogui==0.9.54 `
+    pyperclip==1.11.0 keyboard==0.13.5 openpyxl==3.1.5
+& _build\venv_pure\Scripts\python.exe -m pip install --no-deps rapidocr-onnxruntime==1.4.4
+```
+
+`--no-deps` 是为了避开 pip 的依赖回溯（opencv-python 新版要 numpy≥2，会卡十几分钟）；
+`cv2` 由 headless 包顶替，rapidocr 只用到 imread/resize 那几个函数。
+
+| 验收 | 结果 |
+|---|---|
+| `import paddle` | **ModuleNotFoundError**；`pip list` 里也没有 paddle |
+| `python tools/ocr_smoke.py` | load=2.78s、ocr=4.05s、**lines=22**、`OK` |
+| `python main.py`（params 仍是 paddle） | 窗口 1.91s 建好、mainloop 正常；预热失败 `No module named 'paddleocr'` |
+| `python main.py`（强制 rapid） | 窗口 0.35s 建好、预热 **0.7s 完成**、`ocr_ready=True` |
+
+`main.py` 是无限 mainloop，自动化里判读不了，所以用 `_build/pure_app_check.py`：构造
+`OCRApp`（建 UI + 加载 params + 起预热线程）、跑 9 秒自毁，把预热结果打出来。不加 `--rapid`
+时它真的去读 params.json，结果就是上面第三行。
+
+### 9.5 对账
+
+| 验收项 | 结果 |
+|---|---|
+| 解析成功率 ≥ Paddle | ✅ 8/8 vs 7/8 |
+| 单题耗时不变差 | ❌ **3.05 倍**（1147 → 3492ms）；降档也只能到 2.2 倍。根因是 rec 固定 1.8~1.9s（§8.1），不是没调 |
+| 纯净 venv 冒烟 | ✅ paddle 真的可以不要 |
+| 卸载 paddle 后 main.py 仍启动 | ✅ 启动、可交互；但 **params 与代码默认值仍是 paddle，OCR 起不来** |
+
+最后一条是 3.4 的硬前置：翻默认值要翻两处——`params.json` 的 `ocr_engine` 与
+`core/ocr/__init__.py` 的 `DEFAULT_ENGINE`；只翻一处，纯净环境依旧拿不到 OCR。
+
+
+## 10. 仍待补
 
 | 待补 | 怎么补 | 判据 |
 |---|---|---|
-| 补竖带页面 ≤ 4s | 竖带 det 的输入面积由宽高比定（§8.1），只剩减少调用次数一条路：长题模式下先滚动再补字母 | 实测 5.0~8.6s（§8.4） |
-| 单图 ≤ 1200ms | 只能换更小的 det `limit_side_len`，代价是小字号召回 | 未达成：全屏固定 2.4~2.8s |
+| 补竖带页面 ≤ 4s | 3.3 已把 det 档位做出来：`limit_side_len` 448/640 实测 **3967~4538ms**、金标不掉（§9.3），只差真机确认 | 最接近的一条：默认档下仍 5.0~8.6s（§8.4） |
+| 单图 ≤ 1200ms | rapid 的 rec 单项就 1.8~1.9s（§8.1），只能换 rec 模型或改回 paddle | 未达成，且降 det 也救不了 |
 | 题干指标区分力 | 20 字已饱和，金标改存整段题干并按编辑距离算字符准确率 | 能区分 1 处错字 |
 | 五选一真图 | 金标 9 条全是四选一，末行探针目前只有单测覆盖；待找到 A-E 真图补入 | 探针命中 E 且选项集为 ABCDE |
 | 末行探针的降本 | 探针仍是 det+rec 全套（实测 475~807ms）；条带面积同样由宽高比定，rec-only 已否定 | 每页探针 ≤ 200ms 且不误报 |
 
-## 10. 复现
+## 11. 复现
 
 ```powershell
 $py = "d:\Code\Python\spring-cleaning-helper\.venv\Scripts\python.exe"
@@ -356,7 +467,7 @@ $py = "d:\Code\Python\spring-cleaning-helper\.venv\Scripts\python.exe"
 & $py tools\check_gold.py paddle --mode full
 
 # 3.1 切引擎验收（params.json 里改 ocr_engine，跑 _build\check_switch.py）
-& $py -m unittest discover -s tests -t .            # 160 tests
+& $py -m unittest discover -s tests -t .            # 180 tests
 
 # 3.2 降本：四条便宜路为什么不行（§8.1），以及产品路径的实测耗时（§8.4）
 & $py _build\probe_roi.py      # 整页上段比例扫描
@@ -364,6 +475,20 @@ $py = "d:\Code\Python\spring-cleaning-helper\.venv\Scripts\python.exe"
 & $py _build\probe_span.py     # 竖带纵向裁剪
 & $py _build\probe_fold.py     # 竖带折叠
 & $py _build\check_3_2.py      # 产品路径（已钉 rapid）+ 帧缓存收益
+
+# 3.3 bench 与纯净 venv（数字见 §9）
+& $py tools\bench_ocr.py --log _build\bench_base.txt --json _build\bench_base.json
+& $py tools\bench_ocr.py --engines rapid --rapid-limit 736,640,512,448,320 `
+    --no-diff --log _build\bench_curve2.txt --json _build\bench_curve2.json
+& $py _build\probe_split.py     # det / rec 拆开计时（§8.1 的表）
+& $py _build\probe_detshape.py  # det 实际吃到的形状（证明整页不缩放、竖带炸面积）
+
+# 纯净 venv（§9.4）：建环境 → 只装 rapid 三件 → 冒烟 → 起主程序
+& $py -m venv _build\venv_pure
+# …pip 两条见 §9.4，然后：
+& _build\venv_pure\Scripts\python.exe tools\ocr_smoke.py
+& _build\venv_pure\Scripts\python.exe _build\pure_app_check.py            # 默认 params（paddle）→ 预热失败但窗口起得来
+& _build\venv_pure\Scripts\python.exe _build\pure_app_check.py --rapid    # 强制 rapid → ocr_ready=True
 
 # 3.0c onefile 冒烟（构建 + 在干净目录跑一遍）
 & $py tools\build_smoke.py

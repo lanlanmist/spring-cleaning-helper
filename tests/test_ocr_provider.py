@@ -82,6 +82,28 @@ class PaddleEngineTest(unittest.TestCase):
             self.assertEqual(paddle_engine.PaddleEngine(self._Impl(raw)).ocr(FRAME), [])
 
 
+class RapidBuildOptionsTest(unittest.TestCase):
+    """ocr_engine_options -> RapidOCR 构造参数：前缀分发规则由包内决定，这里钉住映射。"""
+
+    def test_default_only_touches_cls(self):
+        self.assertEqual(rapid_engine.impl_kwargs({}), {"use_cls": False})
+        self.assertEqual(rapid_engine.impl_kwargs(None), {"use_cls": False})
+
+    def test_limit_side_len_maps_to_det_prefix(self):
+        self.assertEqual(rapid_engine.impl_kwargs({"limit_side_len": 640}),
+                         {"use_cls": False, "det_limit_side_len": 640})
+
+    def test_zero_or_absent_limit_keeps_package_default(self):
+        for value in (0, None, ""):
+            self.assertEqual(rapid_engine.impl_kwargs({"limit_side_len": value}),
+                             {"use_cls": False})
+
+    def test_upscale_stays_out_of_impl_kwargs(self):
+        # upscale 是适配器自己做的放大，不能漏给 RapidOCR
+        self.assertEqual(rapid_engine.impl_kwargs({"upscale": 2}),
+                         {"use_cls": False})
+
+
 class ModelPathTest(unittest.TestCase):
     def test_missing_dir_falls_back(self):
         self.assertEqual(rapid_engine.model_paths(MISSING_DIR), {})

@@ -70,11 +70,26 @@ def _resize(frame, scale):
     return np.asarray(image.resize(size, Image.LANCZOS))
 
 
-def build(options=None):
-    """加载 RapidOCR（模型 ~15MB，比 Paddle 快一个量级）。"""
+def impl_kwargs(options=None):
+    """把 ocr_engine_options 翻成 RapidOCR 的构造参数。
+
+    RapidOCR 按前缀把 kwargs 分发到 Det / Cls / Rec 配置段，`det_limit_side_len`
+    改的就是 det 的短边下限（包内 config.yaml 默认 736 + limit_type=min）。3.3 实测
+    表明 det 输入面积只由宽高比决定，这个下限是唯一能真正换速度的旋钮——所以做成
+    可传参，默认不动；`limit_side_len` 为 0/None 表示沿用包内默认。
+    """
     options = dict(options or {})
     # S3 结论：关掉方向分类省约 20% 时间，答案与结构判定无差异，故默认关。
     kwargs = {"use_cls": bool(options.get("use_cls", False))}
+    if options.get("limit_side_len"):
+        kwargs["det_limit_side_len"] = int(options["limit_side_len"])
+    return kwargs
+
+
+def build(options=None):
+    """加载 RapidOCR（模型 ~15MB，比 Paddle 快一个量级）。"""
+    options = dict(options or {})
+    kwargs = impl_kwargs(options)
     kwargs.update(model_paths(options.get("model_dir")))
     from rapidocr_onnxruntime import RapidOCR
     return RapidEngine(RapidOCR(**kwargs), upscale=options.get("upscale", 1))

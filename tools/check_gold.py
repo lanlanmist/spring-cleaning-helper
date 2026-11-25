@@ -128,14 +128,17 @@ def parse_like_vision(ocr, frame, frame_w, frame_h, band_rule="gate"):
     return question, options, "full", lines
 
 
-def make_ocr(name):
+def make_ocr(name, options=None):
     """按名字取引擎（走产品同一条 core.ocr 路径），返回 frame -> [(box, text)]。
 
     两个引擎都显式关掉方向分类（S3 结论：省约 20% 时间且结果无差异）；
-    模型路径留空→用随程序发布的本地模型。
+    模型路径留空→用随程序发布的本地模型。options 用来覆盖单个旋钮
+    （如 `limit_side_len`），bench 量速度/召回曲线时走这里。
     """
+    merged = {"use_cls": False}
+    merged.update(options or {})
     engine = ocr_pool.get_engine({"ocr_engine": name,
-                                  "ocr_engine_options": {"use_cls": False}})
+                                  "ocr_engine_options": merged})
 
     def run(frame):
         return text_lines(engine.ocr(remove_watermark(frame), cls=False))

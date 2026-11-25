@@ -290,12 +290,26 @@ screenshots/20261120_164612/
   产品路径补竖带页面 5.0~6.1s、超长题 8.6s；单图 ≤1200ms **未达成**（纯 rapid 的全屏
   det+rec 固定 2.4~2.8s，这是引擎成本，不是裁剪能省的）
 
-#### 3.3 bench 与纯净 venv 冒烟
+#### 3.3 bench 与纯净 venv 冒烟——已完成，结论：paddle 可以卸载，速度缺口在 rec 不在 det
 
-- `tools/bench_ocr.py`：双引擎跑金标语料，输出 `文本行数 / 选项数 / 解析成功率 / 耗时` + 逐行 diff
-- `tools/ocr_smoke.py`：**纯净 venv（只装 rapid 三件 + 现有 numpy/Pillow/opencv-headless，卸载 paddle）** 里
-  `python tools/ocr_smoke.py` 跑通夹具并打印文本 → 证明 paddle 真的可卸载
-- 验收：解析成功率 ≥ Paddle、单题耗时不变差、纯净 venv 冒烟通过、卸载 paddle 后 `main.py` 仍能启动
+- `tools/bench_ocr.py`（新增，16 单测）：双引擎同口径跑金标（直接复用 `check_gold.parse_like_vision`
+  与竖带补读，量到的就是产品路径），输出文本行数/选项数/解析成功率/耗时 + `difflib` 逐行 diff；
+  `--rapid-limit` 扫 det 档位、`--log/--json` 留档（中文不经 PowerShell 管道，避开 GBK 乱码）
+- `core/ocr/rapid_engine.impl_kwargs` 暴露 `use_cls` / `limit_side_len`（映射成 `det_limit_side_len`），
+  `tools/check_gold.make_ocr(name, options)` 可覆盖单个旋钮；**默认值不动**（仍 736）
+- 实测（`_snapshots/v4-s3-bench/`）：paddle 加载 3.34s、7/8、19.9 行、1147ms/题、全屏 1140ms；
+  rapid 加载 0.59s、**8/8**、18.4 行、3492ms/题、全屏 2336ms
+- 档位曲线（640/512/448/320 全部 8/8）：中位 2350 → 1732/1906/1882/1824ms；对整页近乎空操作，
+  对补竖带页面 **5343~6403 → 3967~4538ms**；要不要在打包时降到 448/640，等真机跑一轮再定
+- 原理更正（3.2 文档写错）：`Det.limit_side_len=736` 是 `limit_type=min`——**只放大不缩小**，
+  1440×3200 预处理成 1984×896 后 det 原样吃下；整页的钱花在 rec（1.8~1.9s，随行数涨），
+  竖带才是 det 放大（87px → 22816×736 = 16.8M px）
+- 纯净 venv（无 paddle）：`tools/ocr_smoke.py` 22 行 OK；`_build/pure_app_check.py` 默认 params
+  窗口 1.91s、预热失败（`No module named 'paddleocr'`）而 app 不崩；`--rapid` 窗口 0.35s、
+  预热 0.7s、`ocr_ready=True`
+- 验收：解析成功率 ✅ 8/8 vs 7/8；单题耗时 ❌ **3.05x**（rec 固定成本，降 det 救不了）；
+  纯净 venv ✅；`main.py` ✅ 能起——但默认值仍是 paddle，**下一步要先翻** `params.json` 的
+  `ocr_engine` 与 `core/ocr/__init__.py` 的 `DEFAULT_ENGINE` 两处，否则纯净包里 OCR 起不来
 
 #### 3.4 onefile 单文件打包实验（功能点 2 的硬验收）——已完成，结论：可以走
 
@@ -481,4 +495,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s3-ocr-provider` | 2026-11-25 | 63 文件（新增 `core/ocr/{base,paddle_engine,rapid_engine,__init__}.py`、`tests/test_ocr_provider.py`；`ocr_engine.py` 降为 25 行薄壳；`vision`/`ai_bridge`/`tools/{replay,check_gold,spike_ocr}` 改吃扁平协议；`params.json` 加 `ocr_engine`+`ocr_engine_options`；`ocr_app._write_params` 改 merge 原文件；`docs` 两处补 3.1） | `_snapshots/v4-s3-ocr-provider.zip`（182.6 KB，sha256 `7514772e…24dc5772`） | `v4-s3-ocr-provider` | 验收：**139 tests OK**（+19）；金标 `vision` rapid 8/8、paddle 7/8，`full` rapid 5/8（与补丁后逐条一致，连 band 分支一致）→ 抽 provider 不改识别质量；`params.ocr_engine` 切 rapid/paddle 双向实跑通（加载 0.5s / 20.2s）；证据 `_snapshots/v4-s3-ocr-provider/`（6 份日志 + report） |
 | `v4-s3-motion-cache` | 2026-11-25 | 65 文件（新增 `core/ocr/roi.py`、`tests/test_ocr_roi.py`；`core/band.pick_band_slots` 加 `known` 短路；`vision._ocr_frame` 加帧级缓存、新增 `_ocr_region` 并让 `_detect_slots` 走它；`tools/{check_gold,replay}` 补 `known`；`tests/{test_band,test_parse_page}` +6；`docs` 两处补 3.2 实测） | `_snapshots/v4-s3-motion-cache.zip`（190.6 KB，sha256 `466bfce2…9e0a99d`） | `v4-s3-motion-cache` | 验收：**160 tests OK**（+21）；金标 rapid 8/8、paddle 7/8、`full` 5/8 三条全不变；超长题 **17934 → 8716ms**（-51%）；帧缓存 1419 → **17ms**（82x）；补竖带页面 5.0~6.1s、单图 ≤1200ms **未达成**（det 面积由宽高比定，整页裁剪/竖带补白/纵裁/折叠四条路全部实测否证）；证据 `_snapshots/v4-s3-motion-cache/`（5 份探针日志 + report） |
 
+| `v4-s3-bench` | 2026-11-25 | 67 文件（新增 `tools/bench_ocr.py`、`tests/test_bench_ocr.py`；`core/ocr/rapid_engine` 拆出 `impl_kwargs` 并把 `limit_side_len` 映射到 `det_limit_side_len`；`tools/check_gold.make_ocr` 可覆盖旋钮；`tests/test_ocr_provider.py` +4；`docs` 两处补 3.3 并**纠正 3.2 的 det 预处理公式**） | `_snapshots/v4-s3-bench.zip`（202.7 KB，sha256 `7e86dad4…bf20c9ba`） | `v4-s3-bench` | 验收：**180 tests OK**（+20）；金标 rapid **8/8** vs paddle 7/8（行数 18.4 vs 19.9）；单题 1147 → 3492ms（**3.05x，未达成**，根因 rec 固定 1.8~1.9s）；档位曲线 320~736 全 8/8、中位 2350→1732/1906/1882/1824ms，补竖带页面 5343~6403 → 3967~4538ms；纯净 venv（无 paddle）`ocr_smoke` 22 行 OK、`main.py` 窗口起得来（默认 params 预热失败但 app 不崩，`--rapid` 则 0.7s 就绪）；证据 `_snapshots/v4-s3-bench/`（16 份日志/脚本 + report） |
+
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
+
