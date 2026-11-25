@@ -6,17 +6,18 @@
     letters  端到端（OCR + 竖带槽位）拿到的选项字母集合是否等于金标
     q_head   题干前 N 字与金标的字符相似度（difflib，去标点空格后比较）
 
-默认走 `--mode vision`，复刻 `VisionMixin._parse_page`：全屏解析后字母不连续
+默认走 `--mode vision`，复刻 `VisionMixin._parse_page`：全屏解析后选项不足
 就裁左竖带直读槽位再解析一次，取更优解——这才是 App 真实拿到的结果。
-三种对照口径：
-    full   只跑全屏解析（旧口径）
-    vision App 现状：字母连续且≥２个就提前返回，否则竖带补位
-    auto   全屏拿到少于 4 个字母才跑竖带（截断的 AB 也会补）——3.2 的候选方案
+两种对照口径：
+    full   只跑全屏解析（旧口径，不含竖带补位）
+    vision App 现状：按题型比选项数（判断题 2、其余 4），不够就补竖带
     band   无条件信任竖带槽位（过于激进，会丢掉全屏本来正确的字母）
+
+注：3.0b 归档时的 `auto` 口径（不足 4 个字母就补竖带）已于“竖带门槛补丁”
+后成为产品默认，故并入 `vision`。
 
 用法（项目根目录）：
     python tools/check_gold.py rapid
-    python tools/check_gold.py rapid --mode auto
     python tools/check_gold.py paddle --mode full --json _gold_paddle.json
 """
 
@@ -43,7 +44,8 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from core import state as page_state            # noqa: E402
-from core.band import pick_band_slots          # noqa: E402
+from core.band import (options_complete,  # noqa: E402
+                       pick_band_slots, prefer_new)
 from image_clean import remove_watermark       # noqa: E402
 from quiz_parser import parse_question_page    # noqa: E402
 
@@ -96,33 +98,20 @@ def head_ratio(gold_head, text):
     return best
 
 
-def letters_continuous(options):
-    """选项字母是否从 A 起连续（缺字母说明有选项没识别出来）。"""
-    letters = sorted(options)
-    return letters == [chr(ord("A") + i) for i in range(len(letters))]
-
-
-MAX_SLOTS = 4   # 四选一；判断题实际只有 2 个，多跑一次竖带只是多花一点时间
-
-
 def parse_like_vision(ocr, frame, frame_w, frame_h, band_rule="gate"):
     """复刻 `VisionMixin._parse_page`，返回 (题干, 选项, 分支, 全屏 OCR 行)。
 
     竖带槽位的宽度按 layout 各档自适应（core.band），和 App 完全一致；
-    直接比全屏解析会让结果偏悲观——“字母不连续就用竖带补位”本来就是
+    直接比全屏解析会让结果偏悲观——“选项不够就用竖带补位”本来就是
     产品路径的一部分，金标核对不能把它排除在外。
 
     band_rule:
-        gate   现状：全屏字母连续且≥２个就提前返回（截断的 AB 也算连续）
-        auto   全屏不足 4 个字母才跑竖带（补截断），仍取更优解
+        gate   产品规则：选项不足（按题型比）就补竖带，取更优解
         always 无条件信任竖带槽位
     """
     lines = ocr(frame)
     question, options = parse_question_page(lines, frame_w, frame_h)
-    enough = len(options) >= 2 and letters_continuous(options)
-    if band_rule == "gate" and enough:
-        return question, options, "full", lines
-    if band_rule == "auto" and len(options) >= MAX_SLOTS:
+    if band_rule == "gate" and options_complete(options, question):
         return question, options, "full", lines
     slots, band_w = pick_band_slots(
         lambda bw: ocr(np.ascontiguousarray(frame[:, :bw])), frame_w)
@@ -132,11 +121,7 @@ def parse_like_vision(ocr, frame, frame_w, frame_h, band_rule="gate"):
                                           slot_hint=slots)
     if band_rule == "always":
         return q_new or question, opts_new, f"band:{band_w}", lines
-    better = (len(opts_new) > len(options)
-              or (len(opts_new) == len(options)
-                  and not letters_continuous(options)
-                  and letters_continuous(opts_new)))
-    if better:
+    if prefer_new(options, opts_new):
         return q_new or question, opts_new, f"band:{band_w}", lines
     return question, options, "full", lines
 
@@ -171,10 +156,10 @@ def make_paddle():
 def main():
     parser = argparse.ArgumentParser(description="金标核对（letters + q_head）")
     parser.add_argument("engine", choices=("rapid", "paddle"))
-    parser.add_argument("--mode", choices=("vision", "full", "auto", "band"),
+    parser.add_argument("--mode", choices=("vision", "full", "band"),
                         default="vision",
                         help="vision=App 现状（默认） full=只看全屏 "
-                             "auto=不足 4 个字母就补竖带 band=无条件信任竖带")
+                             "band=无条件信任竖带")
     parser.add_argument("--json", help="把逐条结果另存为 json")
     args = parser.parse_args()
 
@@ -200,7 +185,7 @@ def main():
             question, options = parse_question_page(lines, w, h)
             branch = "full"
         else:
-            rule = {"vision": "gate", "auto": "auto", "band": "always"}
+            rule = {"vision": "gate", "band": "always"}
             question, options, branch, lines = parse_like_vision(
                 ocr, frame, w, h, band_rule=rule[args.mode])
         ms = (time.perf_counter() - start) * 1000

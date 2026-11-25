@@ -1,0 +1,108 @@
+# -*- coding: utf-8 -*-
+"""答题页解析的「要不要补竖带」门槛：不读图、不加载引擎。
+
+背景（S3 3.0b 金标）：竖带单独 OCR 在几张题上都能稳定读出 A,B,C,D，
+但 `_parse_page` 原来的门槛是「字母连续且≥2 就提前返回」——截断的 AB
+本身就是连续的，于是竖带压根没被调用，选项就永远少两个。这里用假 OCR
+结果把门槛钉死，防止以后又退回去。
+"""
+
+import unittest
+
+from vision import VisionMixin
+
+W, H = 1000, 2000
+MARKER_X = 20             # 选项前缀框：落在 0.20×W=200 的竖带内
+CONTENT_X = 260           # 选项正文：竖带外，否则会被当成前缀行
+
+
+def line(x0, y0, x1, y1, text):
+    return ([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], text)
+
+
+def page(letters, qtype="单选题"):
+    """造一页 OCR：题型标签 + 题目锚点 + 若干选项行 + 查看提示。"""
+    rows = [line(20, 100, 200, 130, qtype),
+            line(20, 200, 900, 230, "[题目：以下选项中哪一个是正确的]")]
+    y = 400
+    for ch in letters:
+        rows.append(line(MARKER_X, y, MARKER_X + 20, y + 30, ch + "."))
+        rows.append(line(CONTENT_X, y, 900, y + 30, "选项内容" + ch))
+        y += 100
+    rows.append(line(700, y + 60, 900, y + 90, "查看提示"))
+    return rows
+
+
+def slots(*letters, top=400, gap=100):
+    """竖带直读出的槽位 [(字母, 行中心 y), ...]。"""
+    return [(ch, top + i * gap) for i, ch in enumerate(letters)]
+
+
+class _Stub(VisionMixin):
+    """只提供 `_parse_page` 依赖的两个外部能力：竖带槽位与日志。"""
+
+    def __init__(self, band_slots=()):
+        self._slots = list(band_slots)
+        self.slot_calls = 0
+        self.logs = []
+
+    def _detect_slots(self, frame, frame_w):
+        self.slot_calls += 1
+        return list(self._slots)
+
+    def log(self, message):
+        self.logs.append(message)
+
+
+def parse(ocr_lines, band_slots=(), qtype="单选题"):
+    stub = _Stub(band_slots)
+    _q, options = stub._parse_page(None, ocr_lines, W, H)
+    return "".join(sorted(options)), stub
+
+
+class ParsePageGateTest(unittest.TestCase):
+
+    def test_four_letters_skip_band(self):
+        """全屏就拿齐四个字母：不应再付一次竖带 OCR。"""
+        got, stub = parse(page("ABCD"))
+        self.assertEqual("ABCD", got)
+        self.assertEqual(0, stub.slot_calls)
+
+    def test_truncated_two_still_asks_band(self):
+        """AB 连续但不是“齐了”：必须去问竖带（3.0b 的失手点）。"""
+        got, stub = parse(page("AB"), slots("A", "B", "C", "D"))
+        self.assertEqual("ABCD", got)
+        self.assertEqual(1, stub.slot_calls)
+
+    def test_true_false_page_skip_band(self):
+        """判断题本来就两个选项，不该为了凑四个多跑一次竖带。"""
+        got, stub = parse(page("AB", qtype="判断题"), slots("A", "B"))
+        self.assertEqual("AB", got)
+        self.assertEqual(0, stub.slot_calls)
+
+    def test_band_not_better_keeps_full_screen(self):
+        """竖带也只读到 AB：保持全屏结果（点击坐标沿用全屏的）。"""
+        got, stub = parse(page("AB"), slots("A", "B"))
+        self.assertEqual("AB", got)
+        self.assertEqual(1, stub.slot_calls)
+
+    def test_band_partial_improvement_adopted(self):
+        """竖带多读出一个 C 也算更好，先拿到再说。"""
+        got, _stub = parse(page("AB"), slots("A", "B", "C"))
+        self.assertEqual("ABC", got)
+
+    def test_no_slots_keeps_full_screen(self):
+        """竖带什么都没读出来：不能把结果清空。"""
+        got, stub = parse(page("AB"), slots())
+        self.assertEqual("AB", got)
+        self.assertEqual(1, stub.slot_calls)
+
+    def test_five_letters_is_complete(self):
+        """五选一页面上全屏已拿到 5 个字母，也算齐。"""
+        got, stub = parse(page("ABCDE"))
+        self.assertEqual("ABCDE", got)
+        self.assertEqual(0, stub.slot_calls)
+
+
+if __name__ == "__main__":
+    unittest.main()

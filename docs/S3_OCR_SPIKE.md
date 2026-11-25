@@ -136,14 +136,14 @@
 | 口径 | rapid | paddle | 说明 |
 |---|---|---|---|
 | `full` 只跑全屏解析 | 5/8 | 6/8 | 旧口径，不含竖带补位 |
-| `vision` App 现状 | 6/8 | 6/8 | 字母连续且≥2 个就提前返回，否则竖带补位 |
-| `auto` 不足 4 个字母就补竖带 | **8/8** | 7/8 | 3.2 的候选方案 |
+| `vision`（补丁前） | 6/8 | 6/8 | 字母连续且≥2 个就提前返回 |
+| `auto`（即补丁后的 `vision`） | **8/8** | 7/8 | 按题型比数量：不足 4 个就补竖带，取更优解 |
 | `band` 无条件信任竖带 | 7/8 | 7/8 | 过于激进，会丢掉全屏本来对的字母 |
 
 题干相似度四个口径、两个引擎**全部 1.000**——20 字指标在这批图上已饱和，
 能得到的唯一结论是「题干文本两边都识别正确，差异不在 OCR 文本上」。
 
-### 逐条 MISS
+### 逐条 MISS（补丁前）
 
 | 图 | 金标 | rapid | paddle | 根因 |
 |---|---|---|---|---|
@@ -157,10 +157,28 @@
 但 `VisionMixin._parse_page` 的全屏解析先返回了 `AB`——`AB` 满足「从 A 起连续」
 就提前 return，竖带根本没被调用。所以要改的是**何时调用竖带**，不是换引擎。
 
-3.2 采纳 `auto` 规则（全屏不足 4 个字母才跑竖带，取更优解）。性能代价要一起处理：
-需要补竖带的那几张，rapid 从 2.3~3.4s 涨到 7.7s（竖带单独 det 一遍并不便宜），
-`screen-5` 这种超长题 44s；paddle 同样场景只到 1.9s。**3.3 的耗时预算得按 rapid
-补竖带后的数字算，或给竖带单独降分辨率**。
+3.2 采纳 `auto` 规则（全屏不足 4 个字母才跑竖带，取更优解），已在 S3 尾段落地，
+见下节。
+
+### 门槛补丁（3.2 第一刀，已合入）
+
+`VisionMixin._parse_page` 的提前返回条件从「字母连续且 ≥2」改成「按题型比数量」：
+判断题 2 个、其余 4 个，不够就裁竖带重解一次再取更优。规则下沉到 `core.band`
+（`expected_slots` / `options_complete` / `prefer_new`），`tools/replay.py`、
+`tools/check_gold.py` 与 App 共用同一份，避免测量工具和产品再次脱钩。
+`check_gold.py` 的 `auto` 口径因此并入 `vision`（`--mode auto` 已移除）。
+
+补丁后实测（`--mode vision`，即 App 真实路径）：
+
+| 引擎 | 补丁前 | 补丁后 | 走竖带的图 |
+|---|---|---|---|
+| rapid | 6/8 | **8/8** | snipaste-class-4of5 / risk-1of5 / risk-1of5-overlay |
+| paddle | 6/8 | 7/8 | risk-1of5 / risk-1of5-overlay（后者仍只到 ABC） |
+
+判断题不会因此多跑一次竖带（`expected_slots` 判 2）；四选一页面上全屏拿齐 4 个
+就直接返回，正常页面零额外开销。剩下的只有一个问题：需要补竖带的页面 rapid
+7.4~8.5s、超长题 20s（paddle 同场景 0.9~4.5s），这是 3.2 剩下的一半工作 —— 给竖带
+直读降本（降分辨率 / 只跑字母区 / 复用全屏行的几何）。
 
 ## 6. 3.0c onefile 单文件打包（功能点 2 的硬验收）
 
@@ -208,9 +226,10 @@ $py = "d:\Code\Python\spring-cleaning-helper\.venv\Scripts\python.exe"
 # 两次输出的 _spike_paddle_x1.json / _spike_rapidnocl_x1.json 按 shot 名对齐比对
 
 # 3.0b 金标（带比对口径）
-& $py tools\check_gold.py rapid                 # App 现状
-& $py tools\check_gold.py rapid --mode auto     # 3.2 候选方案
-& $py tools\check_gold.py paddle --mode full    # 旧口径
+& $py tools\check_gold.py rapid                 # 产品路径（= 补丁后的 vision）
+& $py tools\check_gold.py rapid --mode full     # 旧口径：只看全屏
+& $py tools\check_gold.py rapid --mode band     # 激进对照：无条件信竖带
+& $py tools\check_gold.py paddle --mode full
 
 # 3.0c onefile 冒烟（构建 + 在干净目录跑一遍）
 & $py tools\build_smoke.py

@@ -110,10 +110,15 @@ class VisionMixin:
     # 答题页处理
     # ------------------------------------------------------------------
     def _parse_page(self, frame, ocr_lines, frame_w, frame_h):
-        """解析答题页；选项字母不足/不连续时改用左侧竖带 OCR 补齐槽位。"""
+        """解析答题页；选项不足/不连续时改用左侧竖带 OCR 补齐槽位。
+
+        “足不足”按题型算（判断题 2 个、其余 4 个），只看“字母连续”会放过
+        被截断的 AB——3.0b 金标里 rapid 有 3 张就卡在这里提前返回，而竖带
+        明明能读出 ABCD。取舍规则统一在 core.band，与 tools/replay.py 同源。
+        """
         question_text, options = parse_question_page(ocr_lines,
                                                      frame_w, frame_h)
-        if len(options) >= 2 and self._letters_continuous(options):
+        if page_band.options_complete(options, question_text):
             return question_text, options
         slots = self._detect_slots(frame, frame_w)
         if not slots:
@@ -121,20 +126,14 @@ class VisionMixin:
         self.log("左侧字母竖带检出槽位：" + ",".join(ch for ch, _ in slots))
         q_new, opts_new = parse_question_page(ocr_lines, frame_w, frame_h,
                                               slot_hint=slots)
-        better = (len(opts_new) > len(options)
-                  or (len(opts_new) == len(options)
-                      and not self._letters_continuous(options)
-                      and self._letters_continuous(opts_new)))
-        if better:
+        if page_band.prefer_new(options, opts_new):
             return q_new or question_text, opts_new
         return question_text, options
 
     @staticmethod
     def _letters_continuous(options):
         """选项字母是否从 A 起连续（缺字母说明有选项没识别出来）。"""
-        letters = sorted(options)
-        expect = [chr(ord("A") + i) for i in range(len(letters))]
-        return letters == expect
+        return page_band.letters_continuous(options)
 
     def _detect_slots(self, frame, frame_w):
         """裁出左侧选项字母竖带单独 OCR，读出 A./B./C. 的字母列。

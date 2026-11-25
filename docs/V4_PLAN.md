@@ -234,8 +234,9 @@ screenshots/20261120_164612/
 #### 3.0b 答题页金标对照（已完成）
 
 - 素材：`screenshots/` 110 张全是判分页，改从 `screenPNG/`（52 张）人工筛出 13 张答题页，再剔除遮挡/只露一项的，最终 **9 条金标**落 `tests/fixtures/gold/answers.json`（8 计分 + 1 `partial`；子目录不能放顶层，否则被 `load_fixtures()` 当 OCR 夹具校验）
-- 工具：`tools/check_gold.py <rapid|paddle> [--mode full|vision|auto|band]`，指标 `letters`（字母集合）+ `q_head`（题干滑窗相似度）
-- 结果（字母命中 /8）：`full` 5-6、`vision`（App 现状）6-6、`auto`（不足 4 字母补竖带）**rapid 8 / paddle 7**
+- 工具：`tools/check_gold.py <rapid|paddle> [--mode full|vision|band]`，指标 `letters`（字母集合）+ `q_head`（题干滑窗相似度）
+- 结果（字母命中 /8，补丁前）：`full` 5-6、`vision` 6-6、`auto`（不足 4 字母补竖带）**rapid 8 / paddle 7**
+- `auto` 口径已作为产品默认合入 `_parse_page`（见 3.2），故 `--mode auto` 移除，`vision` 即产品路径
 - 题干相似度两引擎全部 1.000 → 20 字指标已饱和，**差异不在 OCR 文本**
 - 关键发现：竖带单独 OCR 能稳定读出 ABCD，是 `_parse_page`「字母连续≥2 即提前返回」的**门槛**把竖带跳过了
 - 验收：已追加进 `docs/S3_OCR_SPIKE.md` §5
@@ -246,19 +247,22 @@ screenshots/20261120_164612/
 - `rapid_engine` 负责归一 `[[box, text, score]]` → `[[box, (text, score)]]`；`use_cls` / `upscale` / `model_dir` 全走 params
 - 顶层 `ocr_engine.py` 降为薄壳转发 `core.ocr.get_engine`，`ocr_app` / `vision` 的 import 不改
 - 单测用假结果 JSON，不加载真模型：`tests/test_ocr_provider.py`
-- 验收：88 tests 不退；`params.json.ocr_engine` 切 `paddle` / `rapid` 双向可跑；默认值仍留 `paddle`
+- 验收：现有 107 tests 不退；`params.json.ocr_engine` 切 `paddle` / `rapid` 双向可跑；默认值仍留 `paddle`
 
 #### 3.2 区域裁剪提速（关键）
 
 - 整页识别是 3.4 倍慢的主因；答题页的底栏/水印区、判分页的选项区都不必识别
-- **先改竖带调用门槛**（3.0b 实测的现成收益）：把 `VisionMixin._parse_page` 的
-  「字母连续≥2 即提前返回」改成「全屏字母满 4 个才提前返回」，否则跑竖带并取更优解。
-  金标上 rapid 6/8 → **8/8**；不改这里，后面裁 ROI 也补不回被截断的字母
-- 竖带直读本身要降本：现在竖带单独 det 一遁，rapid 补竖带页面 2.3s→7.7s、超长题 44s；
+- **竖带调用门槛——已完成**（3.0b 实测的现成收益）：`VisionMixin._parse_page` 的提前
+  返回条件从「字母连续≥2」改成「按题型比数量」（判断题 2、其余 4），不够就跑竖带
+  取更优解；规则下沉到 `core.band`（`expected_slots` / `options_complete` / `prefer_new`），
+  `tools/replay.py`、`tools/check_gold.py` 与 App 共用同一份。金标 rapid 6/8 → **8/8**、
+  paddle 6/8 → 7/8；判断题不多跑竖带，齐 4 个就直接返回，正常页面零额外开销。
+  不改这里，后面裁 ROI 也补不回被截断的字母
+- 竖带直读降本（未做）：现在竖带单独 det 一遁，rapid 补竖带页面 7.4~8.5s、超长题 20s；
   竖带只跑 det 或缩图后再识别，对齐 3.3 bench 的预算
 - `core/ocr/roi.py`：按页面状态定 ROI——答题页取题干+选项区（复用 `core/band.py` 的竖带信息），判分页只取结果条
 - 裁剪后按偏移还原 box 坐标，`quiz_parser` 与 `core.state` 零改动
-- 验收：金标 `auto` 口径字母命中 ≥ 8/8（rapid）、补竖带页面 ≤ 4s、单图 ≤ 1200ms（对齐 paddle）
+- 验收：金标 `vision` 口径字母命中 ≥ 8/8（rapid）、补竖带页面 ≤ 4s、单图 ≤ 1200ms（对齐 paddle）
 
 #### 3.3 bench 与纯净 venv 冒烟
 
@@ -446,5 +450,6 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s2-export-e` | 2026-11-24 | 53 文件（列序对调：`答案内容` 换到第 5 列、字母列改名「正确选项」；`core/exporter.py` 表头/列宽/行序 + 测试列号） | `_snapshots/v4-s2-export-e.zip`（141.9 KB，sha256 `c13b67e7…e25156d`） | `v4-s2-export-e` | 验收：88 tests OK；存量批次重写后末两列为「错误 / B」这类组合 |
 | `v4-s3-spike` | 2026-11-24 | 54 文件（新增 `tools/spike_ocr.py`、`docs/S3_OCR_SPIKE.md`；**删** `tools/__init__.py` 修复 paddleocr 遮蔽；`docs/V4_PLAN.md` 补 S3 0 步实测 + 3.0b~3.3 细分） | `_snapshots/v4-s3-spike.zip`（149.5 KB，sha256 `36db82fb…47920d`） | `v4-s3-spike` | 验收：88 tests OK；`import paddleocr` 恢复（2.6.1.2）；44 张真图对比完成：加载 0.4s vs 3.3s、同分辨率慢 2.7 倍、判分页 9/10 一致（差异题 rapid 更好） |
 | `v4-s3-gold` | 2026-11-24 | 57 文件（新增 `tools/check_gold.py`、`tests/fixtures/gold/answers.json`、`tools/ocr_smoke.py`、`tools/build_smoke.py`；`tools/snapshot.py` 排除 `models/_build`；`tests/__init__.py` 注明不递归；`docs` 两处补 3.0b/3.0c） | `_snapshots/v4-s3-gold.zip`（165.3 KB，sha256 `0c54a40f…48b63f`） | `v4-s3-gold` | 验收：88 tests OK；金标 9 条四口径：`full` 5/8·6/8 → `vision`（现状）6/8·6/8 → `auto`（3.2 候选）**8/8·7/8**；onefile 85.9MB / `rc=0` / 冷启 7.2s / 无残留 = **通过**；证据在 `_snapshots/v4-s3-gold/`（8 份 gold 日志 + onefile 日志 + report.txt）；`models/rapid/*.onnx` 不进 zip（15MB，可由 wheel 重建） |
+| `v4-s3-band-gate` | 2026-11-25 | 58 文件（`core/band.py` 新增 `expected_slots`/`options_complete`/`prefer_new`/`letters_continuous`；`vision._parse_page` 改门槛；`tools/replay.py`、`tools/check_gold.py` 共用同一份并删本地副本；新增 `tests/test_parse_page.py`、`tests/test_band.py` +12；`docs` 两处补 3.2 第一刀） | `_snapshots/v4-s3-band-gate.zip`（168.9 KB，sha256 `106e7171…53a655`） | `v4-s3-band-gate` | 验收：**107 tests OK**（+19）；金标产品路径（`--mode vision`）rapid 6/8 → **8/8**、paddle 6/8 → 7/8；判断题不多跑竖带、齐 4 个直接返回；残留：补竖带页面 rapid 7.4~8.5s、超长题 20s（留给 3.2 降本） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。

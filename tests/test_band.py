@@ -7,7 +7,9 @@
 
 import unittest
 
-from core.band import band_widths, pick_band_slots, slots_complete
+from core.band import (band_widths, expected_slots, letters_continuous,
+                       options_complete, pick_band_slots, prefer_new,
+                       slots_complete)
 from layout_profile import DEFAULT_LAYOUT
 
 W = 1000
@@ -55,6 +57,70 @@ class SlotsCompleteTest(unittest.TestCase):
         self.assertFalse(slots_complete([("A", 100)]), "只有一个不算完整")
         self.assertFalse(slots_complete([("A", 100), ("C", 220)]), "缺 B 不算完整")
         self.assertFalse(slots_complete([("B", 100), ("C", 160)]), "不从 A 起不算完整")
+
+
+class ExpectedSlotsTest(unittest.TestCase):
+
+    def test_true_false_page_wants_two(self):
+        """判断题只有正确/错误两个槽位，多跑一次竖带纯属浪费。"""
+        self.assertEqual(2, expected_slots("[判断题] 以下说法是否正确 A. 正确 B. 错误"))
+
+    def test_others_want_four(self):
+        self.assertEqual(4, expected_slots("[单选题] 以下哪个正确"))
+        self.assertEqual(4, expected_slots("[多选题] 以下哪些正确"))
+        self.assertEqual(4, expected_slots(None))
+
+
+class OptionsCompleteTest(unittest.TestCase):
+
+    def test_four_continuous_is_complete(self):
+        self.assertTrue(options_complete({"A": 1, "B": 2, "C": 3, "D": 4},
+                                         "[单选题] 题干"))
+
+    def test_truncated_two_is_not_complete(self):
+        """3.0b 金标的失手场景：AB 本身连续，但题干是四选一。"""
+        self.assertFalse(options_complete({"A": 1, "B": 2}, "[单选题] 题干"))
+
+    def test_gap_is_not_complete(self):
+        self.assertFalse(options_complete(
+            {"A": 1, "B": 2, "C": 3, "E": 4}, "[单选题] 题干"))
+
+    def test_true_false_two_is_complete(self):
+        self.assertTrue(options_complete({"A": 1, "B": 2}, "[判断题] 题干"))
+
+    def test_empty_is_not_complete(self):
+        self.assertFalse(options_complete({}, "[单选题] 题干"))
+
+
+class PreferNewTest(unittest.TestCase):
+
+    def test_more_letters_wins(self):
+        self.assertTrue(prefer_new({"A": 1, "B": 2},
+                                   {"A": 1, "B": 2, "C": 3, "D": 4}))
+        self.assertFalse(prefer_new({"A": 1, "B": 2, "C": 3, "D": 4},
+                                    {"A": 1, "B": 2}))
+
+    def test_same_count_prefers_continuous(self):
+        self.assertTrue(prefer_new({"A": 1, "B": 2, "D": 3},
+                                   {"A": 1, "B": 2, "C": 3}))
+        self.assertFalse(prefer_new({"A": 1, "B": 2, "C": 3},
+                                    {"A": 1, "B": 2, "D": 3}))
+
+    def test_same_letters_keeps_old(self):
+        """完全一样时不要白换（保留全屏的点击坐标）。"""
+        self.assertFalse(prefer_new({"A": 1, "B": 2}, {"A": 9, "B": 8}))
+
+
+class LettersContinuousTest(unittest.TestCase):
+
+    def test_from_a(self):
+        self.assertTrue(letters_continuous("ABCD"))
+        self.assertTrue(letters_continuous("AB"))
+
+    def test_not_from_a_or_gap(self):
+        self.assertFalse(letters_continuous("BC"))
+        self.assertFalse(letters_continuous("ABD"))
+        self.assertFalse(letters_continuous("A"))
 
 
 class PickBandSlotsTest(unittest.TestCase):

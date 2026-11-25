@@ -21,14 +21,46 @@ from layout_profile import DEFAULT_LAYOUT
 from quiz_parser import extract_slots_from_band
 
 MIN_SLOTS = 2
+DEFAULT_SLOTS = 4      # 四选一；判断题只有 2 个，见 expected_slots
+
+
+def letters_continuous(letters, minimum=MIN_SLOTS):
+    """字母是否从 A 起连续（缺字母说明有选项没识别出来）。"""
+    ordered = sorted(letters)
+    if len(ordered) < minimum:
+        return False
+    return ordered == [chr(ord("A") + i) for i in range(len(ordered))]
 
 
 def slots_complete(slots, minimum=MIN_SLOTS):
     """槽位是否从 A 起连续（缺字母说明该档把某个选项切丢了）。"""
-    letters = sorted(ch for ch, _ in slots)
-    if len(letters) < minimum:
-        return False
-    return letters == [chr(ord("A") + i) for i in range(len(letters))]
+    return letters_continuous([ch for ch, _ in slots], minimum)
+
+
+def expected_slots(question_text, default=DEFAULT_SLOTS):
+    """本题应有几个选项槽位：判断题 2 个（正确/错误），其余按四选一。
+
+    只用来决定「要不要再跑一次竖带」，不参与选项组装。
+    """
+    return 2 if "判断题" in (question_text or "") else default
+
+
+def options_complete(options, question_text, default=DEFAULT_SLOTS):
+    """全屏解析出的选项是否已齐：数量达标且从 A 起连续。
+
+    单看「连续」会放过被截断的 AB（A、B 本身就是连续的）：3.0b 金标里
+    rapid 有 3 张就卡在此处提前返回，而竖带明明能读出 ABCD。所以数量
+    必须按题型比，不能只看到两个就收。
+    """
+    return (len(options) >= expected_slots(question_text, default)
+            and letters_continuous(options))
+
+
+def prefer_new(old, new):
+    """竖带重解出的 new 是否优于全屏解出的 old：先比数量，再比连续性。"""
+    if len(new) != len(old):
+        return len(new) > len(old)
+    return not letters_continuous(old) and letters_continuous(new)
 
 
 def band_widths(frame_w, layout=DEFAULT_LAYOUT):

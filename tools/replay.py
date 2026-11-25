@@ -69,12 +69,6 @@ def ocr_lines_of(frame):
     return [(line[0], line[1][0]) for line in result[0]]
 
 
-def letters_continuous(options):
-    """选项字母是否从 A 起连续（缺字母说明有选项没识别出来）。"""
-    letters = sorted(options)
-    return letters == [chr(ord("A") + i) for i in range(len(letters))]
-
-
 def serialize_lines(lines):
     """把 OCR 结果转成可 JSON 序列化的纯 Python 结构。"""
     return [[[[float(p[0]), float(p[1])] for p in box], str(text)]
@@ -106,9 +100,9 @@ def analyze(path):
     if state == STATE_QUESTION:
         question, options = parse_question_page(lines, frame_w, frame_h)
         slots = []
-        # 字母缺失/不连续：按左侧竖带补齐槽位重解一次。宽度自适应与
+        # 选项不足/不连续：按左侧竖带补齐槽位重解一次。宽度自适应与
         # 取舍规则完全复用产品的 core.band，不在这里另写一份。
-        if not (len(options) >= 2 and letters_continuous(options)):
+        if not page_band.options_complete(options, question):
             slots, band_w = page_band.pick_band_slots(
                 lambda w: ocr_lines_of(np.ascontiguousarray(frame[:, :w])),
                 frame_w)
@@ -117,11 +111,7 @@ def analyze(path):
             if slots:
                 q_new, opts_new = parse_question_page(lines, frame_w, frame_h,
                                                       slot_hint=slots)
-                better = (len(opts_new) > len(options)
-                          or (len(opts_new) == len(options)
-                              and not letters_continuous(options)
-                              and letters_continuous(opts_new)))
-                if better:
+                if page_band.prefer_new(options, opts_new):
                     question, options = q_new or question, opts_new
         debug["slots"] = slots
         info.update(question=question, slots=slots,
