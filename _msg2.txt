@@ -1,6 +1,0 @@
-docs(s3): 补齐全存档审计数字（248 tests / 11 批 176 张）
-
-- 3.5：去掉落笔时的“232 tests / 最近三批 30 张”，改成全存档口径——11 批 176 张里
-  EMPTY/JUNK/DOT/DUP/GAP 全 0，只剩 2 处 NOCORRECT（130850/133121 的 006 判分页，
-  答案行被切在屏幕外；真机由 _reveal_correct_answer 下滚兜底，后 5 批 md 0 处）
-- §8：补 v4-s3-closeout 与 v4-s3-closeout-b 两行台账，并清掉误提交的临时 _msg.txt
