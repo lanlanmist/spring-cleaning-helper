@@ -3,6 +3,7 @@
 全部走剪贴板 + pyautogui + 屏幕截图 OCR，与手机无关，因此与状态机分离。
 """
 
+import os
 import re
 import time
 
@@ -10,6 +11,7 @@ import mss
 import numpy as np
 import pyautogui
 import pyperclip
+from PIL import Image
 
 from app_state import (AI_PAGE_ANSWER_WORD_RE, AI_PAGE_LETTER_RE,
                        AI_PAGE_OPTION_RE)
@@ -22,15 +24,24 @@ from ocr_engine import get_ocr
 class AiBridgeMixin:
     """通过屏幕坐标操作外部 AI 网页：发题、滚动、读答案。"""
 
-    def _send_question_to_ai(self, question_text):
+    def _send_question_to_ai(self, question_text, tip=None):
+        """把 Prompt + 题干贴进外部 AI 的输入框并发送。
+
+        `tip` 只在“上一轮没读到答案”时传：同一句话原样重发只会让对话变长、
+        更难认出答案，换一种说法（要求 AI 回“答案：C”）才可能被 OCR 检出。
+        """
         prompt = self.cfg.prompt
-        pyperclip.copy(f"{prompt}\n{question_text}")
+        text = f"{prompt}\n{question_text}"
+        if tip:
+            text = f"{text}\n{tip}"
+        pyperclip.copy(text)
         pyautogui.click(*self.ai_input_pos)
         time.sleep(0.3)
         pyautogui.hotkey("ctrl", "v")
         time.sleep(0.3)
         pyautogui.click(*self.ai_send_pos)
-        self.log("题目已发送给外部 AI。")
+        self.log("题目已发送给外部 AI" + ("（换问法：附加强制输出格式）。"
+                                        if tip else "。"))
 
     def _scroll_ai_to_bottom(self):
         """鼠标移到 AI 对话区滚动位置，滚轮向下滚动到页末。
@@ -51,6 +62,19 @@ class AiBridgeMixin:
         self.log(f"已滚动 AI 对话区到页末，等待 {settle_ms}ms 后识别答案 ...")
         return self._interruptible_sleep(settle_ms / 1000.0)
 
+    def _grab_ai_page(self):
+        """截 AI 页面 ROI，返回 BGR 帧；未标定页面区域时返回 None。
+
+        单独抽成方法，回放脚本可以拿存档截图冒充屏幕，不用真起 mss。
+        """
+        if not self.ai_page_roi:
+            return None
+        x1, y1, x2, y2 = (int(v) for v in self.ai_page_roi)
+        with mss.mss() as sct:
+            shot = sct.grab({"left": x1, "top": y1,
+                             "width": x2 - x1, "height": y2 - y1})
+        return np.array(shot)[:, :, :3]
+
     def _read_ai_answer(self, valid_letters=None, dump=False):
         """截图整个 AI 页面并 OCR，从干扰中提纯答案字母。
 
@@ -65,17 +89,20 @@ class AiBridgeMixin:
            排除孤立英文单词类误识别；
         4. 页面过长气泡已滚出屏幕时（找不到 Prompt），改取页面最下方
            一条独立答案字母行（即最近一次回答）。
+
+        整页放大没能救回孤立单字母（实测 1.25~2 倍都会把 "C" 读丢），
+        所以这里不做缩放；读不到就交给上层换问法重发。
         """
-        if not self.ai_page_roi:
+        shot = self._grab_ai_page()
+        if shot is None:
             return None
-        x1, y1, x2, y2 = (int(v) for v in self.ai_page_roi)
-        with mss.mss() as sct:
-            shot = np.array(sct.grab({"left": x1, "top": y1,
-                                      "width": x2 - x1, "height": y2 - y1}))[:, :, :3]
         lines = [(self._box_center(box)[1], text)
                  for box, text in text_lines(get_ocr().ocr(shot, cls=False))]
                                                  # [(行中心 y, 文本), ...]
         if not lines:
+            if dump:      # 整页一个字都没认出来：最需要看现场的一类失败
+                self._save_ai_page_shot(shot)
+                self.log("AI 页面未识别到任何文本，已存图待查。")
             return None
 
         prompt_head = self.cfg.prompt[:8]
@@ -135,10 +162,28 @@ class AiBridgeMixin:
             else:
                 self.log(f"AI 页面答案行原文：{t}")
             return letters
-        if dump:   # 最终失败时转储页面识别文本，便于排查
+        if dump:   # 最终失败时存图 + 转储页面识别文本，便于排查
+            self._save_ai_page_shot(shot)
             self.log("AI 页面 OCR 行转储：" +
                      " | ".join(t for _, t in ordered)[:300])
         return None
+
+    def _save_ai_page_shot(self, frame):
+        """读不到答案时把 AI 页面存下来（排错用，只在失败时写一张）。
+
+        真机 11-25 那道题只能靠用户手动截图才看清页面结构，而 AI 页面不在
+        手机截图里；这里复用“保存每题题目截图”那个开关与目录。
+        """
+        shot_dir = getattr(self, "_shot_dir", None)
+        if frame is None or not shot_dir:
+            return
+        name = f"ai{self.stats['answered'] + 1:03d}_{time.strftime('%H%M%S')}.png"
+        try:
+            Image.fromarray(frame).save(os.path.join(shot_dir, name))
+        except (OSError, ValueError) as e:
+            self.log(f"AI 页面截图保存失败：{e}")
+            return
+        self.log(f"AI 页面截图已保存：{name}")
 
     def _wait_ai_answer(self, valid_letters):
         """轮询读取 AI 答案：固定等待期满时页面可能仍未生成完答案
@@ -161,5 +206,7 @@ class AiBridgeMixin:
                 return None
             if self.cfg.auto_scroll and self.scroll_pos:
                 self._scroll_ai_to_bottom()
+        if self.stop_event.is_set():      # 已要求停止：不再补一次识别
+            return None
         self.log(f"重试 {retries} 次仍未读到答案，转储页面文本辅助排查。")
         return self._read_ai_answer(valid_letters, dump=True)

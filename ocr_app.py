@@ -423,7 +423,8 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
                     if self.cfg.save_shots:
                         self.log(f"判分截图将保存到：{shot_dir}/")
                     if self.cfg.save_questions:
-                        self.log(f"题目截图将保存到：{shot_dir}/（q 开头）")
+                        self.log(f"题目截图将保存到：{shot_dir}/"
+                                 "（q 开头；读不到答案时另存 ai 开头的 AI 页面图）")
                 except OSError as e:
                     self.log(f"截图目录创建失败，已禁用截图：{e}")
         # 把引擎与旋钮写进日志：换 limit_side_len 做真机 A/B 时靠这行对齐口径

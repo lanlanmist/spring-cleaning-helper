@@ -10,8 +10,9 @@ import time
 from adb_service import AdbError
 from app_state import (STATE_GROUP_END, STATE_QUESTION, STATE_RESULT,
                        STATE_SUBMITTED, STATE_UNKNOWN)
-from config import (ADB_TIMEOUT, MAX_CONSECUTIVE_FAILURES,
-                    MAX_LONG_Q_SCROLLS, SCROLL_SETTLE_S, WORD_FINISH)
+from config import (ADB_TIMEOUT, AI_ANSWER_MAX_MISS, AI_RETRY_TIP,
+                    MAX_CONSECUTIVE_FAILURES, MAX_LONG_Q_SCROLLS,
+                    SCROLL_SETTLE_S, WORD_FINISH)
 from core.exporter import split_question
 from layout_profile import DEFAULT_LAYOUT
 
@@ -189,6 +190,23 @@ class AutomationMixin:
         self.log(f"已点击“{name}” ({int(pos[0])}, {int(pos[1])})")
         return not self._interruptible_sleep(self.cfg.click_response_ms / 1000.0)
 
+    def _note_answer_miss(self, ctx):
+        """记一次“这道题读不到答案”，返回 True 表示已决定停止自动化。
+
+        真机 11-25：AI 只回了一个裸字母 C，整页 OCR 连漏四轮，而每轮都会
+        把同一道题再发一遍，对话越堆越长、越难认出答案。连续几次仍读不到
+        就停手交给人看，比无声空转更省时间（每次重发还要再等一轮 AI）。
+        """
+        ctx["miss"] = ctx.get("miss", 0) + 1
+        if ctx["miss"] >= AI_ANSWER_MAX_MISS:
+            self.log(f"同一题连续 {ctx['miss']} 次未读到答案，已自动停止；"
+                     "请检查 AI 页面能否正常给出答案。")
+            self.stop_event.set()
+            return True
+        self.log(f"未读取到有效答案，本轮跳过（同一题第 {ctx['miss']} 次），"
+                 "下一轮将换问法重发。")
+        return False
+
     def _reveal_correct_answer(self, frame, ocr_lines, correct):
         """判分页答案在屏外时下滚一屏再读，返回 (frame, ocr_lines, correct)。
 
@@ -261,7 +279,7 @@ class AutomationMixin:
         ctx = self._answer_ctx
         q_key = self._question_key(question_text, option_pos)
         if ctx is None or ctx["key"] != q_key:
-            ctx = {"key": q_key, "answer": None, "clicked": set()}
+            ctx = {"key": q_key, "answer": None, "clicked": set(), "miss": 0}
             self._answer_ctx = ctx
             # 新题第一次看清时存一张：后面的滚动与判分页都看不到这张画面
             if self.cfg.save_questions:
@@ -273,8 +291,9 @@ class AutomationMixin:
             self.log(f"同一题再次进入，复用上次答案：{answer}，"
                      f"已点击：{','.join(sorted(clicked)) or '无'}")
         else:
-            # 1. 发给外部 AI
-            self._send_question_to_ai(full_question)
+            # 1. 发给外部 AI（上一轮没读到答案时换问法：要求带“答案：”词头）
+            self._send_question_to_ai(full_question,
+                                      AI_RETRY_TIP if ctx["miss"] else None)
 
             # 2. 等待 AI 作答
             wait_ms = self.cfg.ai_wait_ms
@@ -290,7 +309,7 @@ class AutomationMixin:
             # 3. 读取 AI 回答（带轮询重试，应对答案生成慢的 AI）
             answer = self._wait_ai_answer(set(option_pos))
             if not answer:
-                self.log("未读取到有效答案，本轮跳过。")
+                self._note_answer_miss(ctx)
                 return False
             self.log(f"解析后答案：{answer}")
             ctx["answer"] = answer

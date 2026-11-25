@@ -331,6 +331,19 @@ screenshots/20261120_164612/
   - 验收：真机 10 页回放（`_build/replay_q.txt`）**10/10 页选项文本全部齐全**
     （修复前 q003 A 空、q006 A/C 缺、D 行全带残渣）；金标 rapid 仍 **8/8**、题干相似度 1.000；
     单测 **196 tests OK**（+9）
+- **AI 侧：裸字母答案读不出（11-25 真机「信创/达梦」）**：AI 只回了一个 `C`，整页 OCR
+  连续四轮都没检出（页面明明写着 C），而每轮都把同一题原样重发，对话越堆越长。
+  - 定死：不是尺度问题——同一张 AI 页面截图 1x/1.25x/1.5x 都能读出 `C`，**2x 反而读丢**；
+    也不是几何问题（选项行、追问气泡都在，只少那一个孤立单字符）。结论：det 对孤立
+    单字符召回不稳，靠调参救不回来
+  - 修法（`ai_bridge` / `automation`）：① 本轮读不到就不再原样重发，改为**换问法**——
+    追加 `AI_RETRY_TIP`（“请只回复一行，格式如：答案：C”），让答案带上词头，稳定命中
+    `AI_PAGE_ANSWER_WORD_RE`；② 同一题连续 `AI_ANSWER_MAX_MISS`(3) 次仍失败就**自动停止**，
+    免得把对话堆到无法收拾；③ 失败时把 AI 页面存成 `ai###_HHMMSS.png`（复用题目截图开关），
+    下次真机再失败就有现场可查——这次就是靠用户手动截图才看清
+  - 顺手修：已按 Esc 停止后不再补做一次失败识别（`_wait_ai_answer` 末尾加 stop 判断）
+  - 验收：真机页面截图回放（`_build/replay_ai.txt`）——原图 1x 读到 `C`、改成「答案：C」
+    读到 `C`、空页面存图成功；金标 **8/8** 无退化；单测 **205 tests OK**（+9）
 - 原理更正（3.2 文档写错）：`Det.limit_side_len=736` 是 `limit_type=min`——**只放大不缩小**，
   1440×3200 预处理成 1984×896 后 det 原样吃下；整页的钱花在 rec（1.8~1.9s，随行数涨），
   竖带才是 det 放大（87px → 22816×736 = 16.8M px）
@@ -534,6 +547,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s3-default-rapid` | 2026-11-25 | 67 文件（**默认引擎翻到 rapid**：`core/ocr/__init__.py` 的 `DEFAULT_ENGINE`、`params.json` 的 `ocr_engine`；`tests/test_ocr_provider.py` 的 EngineNameTest 改新口径；`ocr_app.py` 头注释纠正；`docs` 两处补去默认值 + onefile 复验） | `_snapshots/v4-s3-default-rapid.zip`（203.4 KB，sha256 `990ebf64…05366f3c`） | `v4-s3-default-rapid` | 验收：**180 tests OK**；默认参数下窗口 0.46s、预热 0.5s、实例 `RapidEngine`、`screen-1` 15 行；未知引擎名回落 rapid，写 `paddle` 仍能回退；onefile 复验 **85.9MB / rc=0 / 墙钟 7.9s / 22 行 / 无残留**（与翻默认值前一致）；证据 `_snapshots/v4-s3-default-rapid/` |
 | `v4-s3-evidence-switch` | 2026-11-25 | 68 文件（**真机 det 档位 A/B + 取证开关**：`vision.py` 记 `_last_ocr` 并加 `_ocr_note`/`_save_question_shot`；`automation.py` 状态日志带耗时、新题存 `q###` 截图；`ocr_app.py` 启动打引擎与旋钮、`save_questions` 进 RunConfig；`ui_panels.py` 加「保存每题题目截图（排错用）」；`app_state.py` 补字段；`docs` 两处「接受现状」定稿 + 3.3 补真机 A/B 与取证开关） | `_snapshots/v4-s3-evidence-switch.zip`（206.0 KB，sha256 `5664527c…c9f1b16c1`） | `v4-s3-evidence-switch` | 验收：**187 tests OK**；真机 10 张判分页 736/640/448 中位 **1578/1484/1491ms**、文本 0/10 页有差异 → **默认仍 736**；UI 自检窗口 0.42s、三开关与回写正常；证据 `_snapshots/v4-s3-evidence-switch/` |
 | `v4-s3-real-run2-fix` | 2026-11-25 | 69 文件（**真机第二轮三类丢字 + 判分页补读**：`quiz_parser` 新增 `_fill_orphans`、`_clean_option_text` 反复剥前缀 + 削孤立点号、窄框带前缀保留文本；`automation` 新增 `_reveal_correct_answer`；`tests` +9（新 `test_parse_option_recovery.py` + `test_records.RevealAnswerTest`）；`docs` 3.3 补真机 A/B 补正与本轮修复） | `_snapshots/v4-s3-real-run2-fix.zip`（210.9 KB，sha256 `622582d9…26b6140e`） | `v4-s3-real-run2-fix` | 验收：真机 10 页回放 **10/10 页选项文本齐全**（修复前 q003 A 空、q006 A/C 缺、D 行全带残渣）；金标 rapid **8/8**、题干相似度 1.000；**196 tests OK**；det 档位 RGB 重跑 20 页：题目页 1323/1497/1324ms、判分页 1724/1833/1914ms、文本 0/20 页差异 → 默认仍 736；证据 `_snapshots/v4-s3-real-run2-fix/` |
+| `v4-s3-ai-answer-miss` | 2026-11-25 | 70 文件（**AI 侧裸字母答案读不出**：`config` 加 `AI_RETRY_TIP`/`AI_ANSWER_MAX_MISS`；`ai_bridge` 抽 `_grab_ai_page`、`_send_question_to_ai` 支持换问法、新增 `_save_ai_page_shot`、`_wait_ai_answer` 补 stop 判断；`automation` 新增 `_note_answer_miss` 并接进答题分支；`ocr_app` 题目截图日志补 ai 开头；新增 `tests/test_ai_bridge.py` 9 条；`docs` 3.3 补本轮回放与否定结论） | `_snapshots/v4-s3-ai-answer-miss.zip`（216.2 KB，sha256 `e4bca2c9…e97a1bea`） | `v4-s3-ai-answer-miss` | 验收：真机页面截图回放——原图 1x 读到 `C`、`答案：C` 改写读到 `C`、空页存图成功；放大 1.25/1.5 无益、2x 反而丢 C（故不走放大）；金标 rapid **8/8**、相似度 1.000；**205 tests OK**（+9）；证据 `_snapshots/v4-s3-ai-answer-miss/`（report + 4 份探针/回放日志 + 测试与金标输出） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 
