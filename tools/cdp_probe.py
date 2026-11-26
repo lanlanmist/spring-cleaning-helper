@@ -10,7 +10,7 @@ WebView 开着 CDP 调试端口，可以经由
 用 Chrome DevTools Protocol 直接读取 DOM：题干、选项文字、每个选项的设备像素
 坐标一次拿全，单次约 10ms（OCR 通道约 1300ms）。
 
-本脚本只是诊断工具，不参与生产流程（automation.py 仍走 OCR）。
+本脚本只是诊断工具，不参与生产流程（生产答题仍走 OCR）。
 
 用法：
     python tools/cdp_probe.py                # 读当前页文本叶子（默认 text 模式）

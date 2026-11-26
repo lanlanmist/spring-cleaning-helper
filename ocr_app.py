@@ -9,7 +9,8 @@
   device.py        adb 设备管理与手机实时预览
   vision.py        截图 OCR、页面状态判定、题干/选项解析
   ai_bridge.py     外部 AI 窗口交互（发题 / 滚动 / 提纯答案）
-  automation.py    状态机主循环、长题滚动、提交
+  core/app.py      一次运行的组装与落盘现场（任务目录、导出器、截图命名）
+  ocr_app_tk.py    过渡期 Tk 适配器（外壳现场 ←→ core，S5 之后删除）
   calibration.py   AI 窗口标定
   ui_panels.py     三列 UI 与四个设置面板
 
@@ -32,15 +33,15 @@ import tkinter as tk
 from adb_service import AdbService
 from ai_bridge import AiBridgeMixin
 from app_state import PARAMS_SAVE_DEBOUNCE_MS, RunConfig
-from automation import AutomationMixin
 from calibration import CalibrationMixin
 from config import (APP_VERSION, DEFAULT_AI_WAIT_MS, DEFAULT_CLICK_RESPONSE_MS,
                     DEFAULT_PROMPT, DEFAULT_QUESTION_LIMIT,
                     DEFAULT_SCRCPY_OPTIONS, DEFAULT_SCROLL_SETTLE_MS,
                     DEFAULT_STEP_MS, LOG_DIR, PARAMS_FILE, SCRCPY_OPTIONS,
                     SHOT_DIR)
-from core.exporter import SessionExporter
+from core.app import RunWorkspace
 from device import DeviceMixin
+from ocr_app_tk import TkShell
 from ocr_engine import (is_ocr_ready, ocr_error, wait_ocr_ready, warm_up_ocr)
 from ui_panels import (PREVIEW_COL_WIDTH, WINDOW_HEIGHT, WINDOW_WIDTH,
                        UIPanelsMixin)
@@ -75,7 +76,7 @@ def _setup_file_logging():
     return _logger
 
 
-class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
+class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin,
              CalibrationMixin, UIPanelsMixin):
     """程序外壳：窗口生命周期、日志、参数持久化、启停。"""
 
@@ -117,10 +118,9 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
         self.stats = {"answered": 0}
         self._worker = None          # 当前自动化线程，用于识别停止/启动竞态
         self._session = None         # 本轮 core.session.Session（S4.4 起流程都在那边）
+        self._shell = TkShell(self)  # 装配层：外壳现场 → Session（S4.5）
         self.cfg = None              # 本次运行的参数快照（RunConfig，工作线程只读）
-        self._run_dir = None         # 本次任务目录（题目与答案、截图共用）
-        self._exporter = None        # 题目与答案导出器（None 表示不记录）
-        self._shot_dir = None        # 本次运行的判分截图目录（None 表示不截图）
+        self._workspace = None       # 任务目录/导出器/截图目录（S4.5 起归 core.app）
         self._last_state = None      # 上一次页面状态（Session 的 on_state 回写）
         self._save_job = None        # 参数延迟写入的 after 句柄（去抖用）
         self._ocr_warm_thread = None  # OCR 模型预热线程（后台加载，不阻塞窗口）
@@ -388,46 +388,21 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
         self.stop_event = threading.Event()  # 每次运行独立的停止信号
         self.stats = {"answered": 0}
         # 答案缓存 / 判分指纹 / 长题屏号从 S4.4 起由 Session 持有（每次
-        # _main_loop 新建），不再在这里重置
+        # 启动新建），不再在这里重置
         # 任务目录：以「点击开始」那一刻命名，暂停/继续/断线重连都写同一个；
-        # 题目记录与截图共用，任一开关打开都要建目录。
-        self._run_dir = None
-        self._shot_dir = None
-        self._exporter = None
-        if self.cfg.save_records or self.cfg.save_shots or self.cfg.save_questions:
-            run_dir = os.path.join(SHOT_DIR, time.strftime("%Y%m%d_%H%M%S"))
-            try:
-                os.makedirs(run_dir, exist_ok=True)
-                self._run_dir = run_dir
-            except OSError as e:
-                self.log(f"任务目录创建失败，本次不记录题目也不截图：{e}")
-        if self._run_dir:
-            if self.cfg.save_records:
-                self._exporter = SessionExporter(self._run_dir, on_warn=self.log)
-                self.log(f"题目与答案将保存到：{self._run_dir}/")
-            if self.cfg.save_shots or self.cfg.save_questions:
-                shot_dir = os.path.join(self._run_dir, "截图")
-                try:
-                    os.makedirs(shot_dir, exist_ok=True)
-                    self._shot_dir = shot_dir
-                    if self.cfg.save_shots:
-                        self.log(f"判分截图将保存到：{shot_dir}/")
-                    if self.cfg.save_questions:
-                        self.log(f"题目截图将保存到：{shot_dir}/"
-                                 "（q 开头；读不到答案时另存 ai 开头的 AI 页面图）")
-                except OSError as e:
-                    self.log(f"截图目录创建失败，已禁用截图：{e}")
+        # 题目记录与截图共用，任一开关打开都要建目录（S4.5 起归 core.app）。
+        self._workspace = RunWorkspace.open(SHOT_DIR, self.cfg, self.log)
         # 把引擎与旋钮写进日志：换 limit_side_len 做真机 A/B 时靠这行对齐口径
         from core import ocr as ocr_pool
         options = ocr_pool.engine_options() or {}
         self.log(f">>> OCR 引擎：{ocr_pool.engine_name()}"
                  + (" " + str(options) if options else ""))
-        self._worker = threading.Thread(target=self._main_loop, daemon=True)
+        self._worker = threading.Thread(target=self._shell.run, daemon=True)
         self._worker.start()
         self.log(">>> 自动化任务已启动。")
 
     def stop_task(self):
-        # 只发停止信号，不复位 is_running：改由 _main_loop 的 finally 复位，
+        # 只发停止信号，不复位 is_running：改由工作线程的 finally 复位，
         # 否则线程还在跑时界面就判为“已停止”，会放行第二次启动。
         if self.is_running:
             self.log("收到停止指令，正在安全退出…")

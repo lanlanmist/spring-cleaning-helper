@@ -3,7 +3,8 @@
 
 V4 S4.3 起真正的逻辑在 `core.aibridge.AiBridge`，S4.4 起“一题问一次 AI”
 的编排在 `core.aibridge.AiAnswerSource`。这里只剩一层壳：把外壳的标定坐标 /
-日志 / 停止信号传给 core，以及失败存图这个必须知道 `stats` 的入口。
+日志 / 停止信号传给 core；失败存图的口径（ai 前缀 + 正在答的那题）自 S4.5
+起也在 `core.app.RunWorkspace` 里。
 """
 
 from core.aibridge import AiBridge
@@ -15,6 +16,7 @@ class AiBridgeMixin:
 
     def _ai_bridge(self):
         core = getattr(self, "_ai", None)
+        workspace = getattr(self, "_workspace", None)
         # 每次启动都换一份参数快照（RunConfig）：cfg 变了就重建 bridge，
         # 别让上一轮的 ai_wait_ms / auto_scroll 混进本轮
         if core is None or getattr(core, "cfg", None) is not self.cfg:
@@ -24,7 +26,8 @@ class AiBridgeMixin:
                 driver=getattr(self, "_desktop", None),
                 waiter=self._interruptible_sleep,
                 should_stop=self.stop_event.is_set,
-                shot_saver=self._save_ai_page_shot)
+                shot_saver=(workspace.ai_shot_saver(self.stats)
+                            if workspace is not None else None))
         return core
 
     def _send_question_to_ai(self, question_text, tip=None):
@@ -49,12 +52,3 @@ class AiBridgeMixin:
         """轮询读取 AI 答案（重试间隔、超时与滚动细节见 core.aibridge）。"""
         return self._ai_bridge().wait_answer(valid_letters, self.ai_page_roi,
                                              self.scroll_pos)
-
-    def _save_ai_page_shot(self, frame):
-        """读不到答案时把 AI 页面存下来（排错用，只在失败时写一张）。
-
-        真机 11-25 那道题只能靠用户手动截图才看清页面结构，而 AI 页面不在
-        手机截图里；这里复用“保存每题题目截图”那个开关与目录。命名与落盘
-        与题图同一口径（ai 前缀 + answered+1），实现在 `_save_shot`。
-        """
-        self._save_shot("ai", frame, self.stats["answered"] + 1)

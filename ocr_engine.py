@@ -2,7 +2,7 @@
 
 历史上这里直接懒加载 PaddleOCR 单例；3.1 之后引擎可按 params.json 在
 Paddle / Rapid 之间切换，单例、预热与就绪状态都搬到了 core/ocr/__init__.py，
-本模块只保留旧的函数名，让 ocr_app / automation / vision 的 import 不用改。
+本模块只保留旧的函数名，让 ocr_app / ocr_app_tk / vision 的 import 不用改。
 
 返回值形态变了：`get_ocr()` 现在返回 core.ocr.base.OcrEngine 适配器，
 `.ocr(frame, cls=False)` 给的是扁平的 [(box, (text, score)), ...]，

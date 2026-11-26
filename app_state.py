@@ -1,6 +1,6 @@
 """运行期共享的状态常量与参数快照。
 
-这些定义原先写在 ocr_app.py 模块级，拆分后 vision / ai_bridge / automation
+这些定义原先写在 ocr_app.py 模块级，拆分后 vision / ai_bridge / ocr_app_tk
 等多个模块都要引用它们。放在独立模块可避免各 mixin 之间互相 import 造成
 循环依赖（各模块只依赖本模块，不依赖 ocr_app）。
 """

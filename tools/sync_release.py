@@ -41,7 +41,7 @@ SOURCE_FILES = (
     "device.py",
     "vision.py",
     "ai_bridge.py",
-    "automation.py",
+    "ocr_app_tk.py",
     "calibration.py",
     "ui_panels.py",
     "ui_widgets.py",

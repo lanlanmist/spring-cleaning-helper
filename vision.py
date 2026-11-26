@@ -10,7 +10,8 @@ S4.2 起，识别与解析本身住在 `core/vision.py`（只吃 `ocr` 回调与
 `VisionMixin` 与 `core.vision.Vision` 的对应关系是“同一份逻辑、两个入口”：
 本项目只允许 `core/vision.py` 里有一份实现，这里出现任何解析规则都算回归。
 原先留在本文件的“现截现找”与三类取证截图在 S4.4 已随会话搬走：截图由
-`core.session.Session` 发起，命名与落盘归 `automation.py` 的 `_save_shot`。
+`core.session.Session` 发起，命名与落盘归 `core/app.py` 的
+`RunWorkspace.save_shot`（S4.5）。
 """
 
 from core import band as page_band

@@ -6,8 +6,8 @@ S4.3 起“发题 / 滚动 / 提纯”全在 `core.aibridge.AiBridge`，S4.4 起
 这里只钉外壳委托这一件事：标定坐标与 AI 页面 ROI 是否传对、AiBridge 实例
 是否只建一个、未标定时是否直接放弃。
 
-截图命名与 `_note_answer_miss` 已随 S4.4 搬到 core 与 automation：前者见
-`test_question_shot.py`，后者见 `test_session_flow.py`。
+截图命名与 `_note_answer_miss` 已随 S4.4 / S4.5 搬到 core：前者见
+`test_question_shot.py`（`core.app.RunWorkspace`），后者见 `test_session_flow.py`。
 """
 
 import threading

@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """状态机门面：截图 → 判态 → 答题 / 提交 / 翻页（V4 S4.1）。
 
-和 V3.4 的 `automation.AutomationMixin` 做的是同一件事，区别只在依赖：
+和 V3.4 的 `automation.AutomationMixin`（S4.5 已删除）做的是同一件事，
+区别只在依赖：
 
 - 手机：只认注入进来的 `Device`（`.screencap() / .tap() / .swipe()`），
   不认识 adb、锁与 `AdbError`；
 - 界面：只认 `hooks` 的四个回调（`core/hooks.py`），不认识 Tk；
-- 答案来源：只认注入的 `answerer(question, options) -> "B"` 函数，
+- 答案来源：只认注入的 `answerer(question, options, miss) -> "B"` 函数，
   S4.3 再把它接到剪贴板 + pyautogui 上；
 - OCR：只认注入的 `ocr(frame) -> [(box, text)]`；不注入时走真实引擎。
 
@@ -15,7 +16,7 @@
 
 S4.4 把 V3.4 留在 `AutomationMixin` 里的最后一截也搬了进来：长题滚动采集、
 判分页下滚补读、提交轮询（`_wait_and_submit`）、题目导出与三类截图。
-外壳（`automation.AutomationMixin`）如今只剩“把现场装进 Session 再 run”。
+外壳（S4.5 起是 `ocr_app_tk.TkShell`）如今只剩“把现场装进 Session 再 run”。
 
 依赖在 S4.1 的四样之外又多了三样，都是可选的：
 

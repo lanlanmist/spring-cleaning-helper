@@ -669,6 +669,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s4-aibridge-b` | 2026-11-26 | 107 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行） | `_snapshots/v4-s4-aibridge-b.zip`（3155.7 KB，sha256 `3b85d32a…db7fc59`） | `v4-s4-aibridge-b` | 同上 |
 | `v4-s4-automation` | 2026-11-26 | 108 文件（S4.4：`core/session.py` 补长题滚动 / 判分下滚 / 提交轮询 / 导出 / 截图（353 → 701 行）；`core/aibridge.py` 加 `AiAnswerSource`；`core/vision.py` 加 `find_option`；`automation.py` 降为 107 行薄壳、`ocr_app` 切到 Session；`vision.py` / `ai_bridge.py` 清掉已搬走的实现；新增 `tests/test_session_flow.py`，`test_records` / `test_question_shot` / `test_option_warning` 重写） | `_snapshots/v4-s4-automation.zip`（3159.7 KB，sha256 `1a891702…f662c99`） | `v4-s4-automation` | 验收：**363 tests OK**（+27）；离线冒烟 39 项全过（15 帧 / 动作 18 次与夹具推算逐项一致、md 答案与金标全等、截图 q+判分各 5 张）；金标 rapid 8/8、相似度 1.000；审计 30 张七项全 0；证据 `_snapshots/v4-s4-automation/`（report + t/gold/audit/smoke 四份） |
 | `v4-s4-automation-b` | 2026-11-26 | 108 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；临时冒烟脚本已删） | `_snapshots/v4-s4-automation-b.zip`（3159.9 KB，sha256 `7f5ad3c5…1f1d73bd8`） | `v4-s4-automation-b` | 同上 |
+| `v4-s4-tk-adapter` | 2026-11-26 | 111 文件（S4.5：`core/app.py` 新建（`RunWorkspace` 三开关建目录 + q/无前缀/ai 存图 + `build_session` 显式组装）；`ocr_app_tk.py` 新建（`TkHooks` / `TkShell` / `build_app` / `run`，顶层不 import Tk）；`automation.py` 删除（107 行，`OCRApp` 基类 6 → 5）；`ocr_app` 删 `_run_dir`/`_shot_dir`/`_exporter` 与 20 行目录搭建、线程 target 改 `self._shell.run`；`ai_bridge` 的 `shot_saver` 改指 `workspace.ai_shot_saver(stats)` 并删 `_save_ai_page_shot`；`main.py` 6 → 10 只调 `ocr_app_tk.run()`；`sync_release` 清单 `automation.py` → `ocr_app_tk.py`；新增 `tests/test_app_core.py` / `tests/test_tk_shell.py`，`test_question_shot` 改测 `RunWorkspace`） | `_snapshots/v4-s4-tk-adapter.zip`（3166.3 KB，sha256 `87aa689a…a466d1b4`） | `v4-s4-tk-adapter` | 验收：**383 tests OK**（+20）；离线 Tk 冒烟 25 项全过（真窗口 0.18s、Session 与外壳共用 cfg/stop_event/adb_lock、001_ 落盘、主循环进出、on_close 正常）；S3 真机 5 题 27 类日志行 **27/27 有出处**（回放 68 行与真机 111 行的差额全部是 AI 侧/存图开关/提交打桩）；金标 rapid 8/8、相似度 1.000；审计 30 张七项全 0；证据 `_snapshots/v4-s4-tk-adapter/`（report + t/gold/audit/smoke/fields/replay/s3_log/newlines 九份） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -826,8 +827,34 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
     py 文件全部 CRLF
   - 与计划不同：没有新建 `core/automation.py`——S4.1 已把状态机放在
     `core/session.py`，再开一份只会造成双实现；截图拆成“决定在 core、命名在外壳”
-- [ ] **S4.5 Tk 适配器**：`ocr_app_tk.py`（~50 行）让旧 UI 仍可启动，真机 5 题日志字段与 S3
-  逐项对照
+- [x] **S4.5 Tk 适配器**（2026-11-26，`v4-s4-tk-adapter`）：外壳现场与 core 之间只留一层
+  适配器，`automation.py` 退场
+  - `core/app.py`（新建 123 行）：`RunWorkspace.open()` 按三个开关建任务目录（日志四句与
+    V3.4 逐字一致）、`save_shot()` 的 q / 无前缀 / ai 命名、`ai_shot_saver()` 的单帧入口、
+    `build_session()` 显式组装（device / lock / stop_event / ready / workspace 全从参数来）
+  - `ocr_app_tk.py`（新建 79 行）：`TkHooks`（四回调 → `app.log` / `app.stats` /
+    `_last_state`）、`TkShell.build_session()` / `run()`、`build_app()` / `run()`；顶层
+    不 import Tk，OCRApp 的 import 放进函数里躲开循环依赖
+  - `automation.py` 107 → 删除；`OCRApp` 基类 6 → 5（去 `AutomationMixin`）
+  - `ocr_app.py` 477 → 451：删 `_run_dir` / `_shot_dir` / `_exporter`，20 行目录搭建换
+    `RunWorkspace.open(SHOT_DIR, self.cfg, self.log)`，线程 target 改 `self._shell.run`
+  - `ai_bridge.py` 61 → 54：`shot_saver` 改指 `workspace.ai_shot_saver(stats)`，删
+    `_save_ai_page_shot`；`main.py` 6 → 10 只调 `ocr_app_tk.run()`
+  - `tools/sync_release.py`：清单 `automation.py` → `ocr_app_tk.py`
+  - 测试 **383 tests OK**（+20）：`test_app_core.py` 12 条（开关组合 / 目录名 / 日志顺序 /
+    两级失败降级 / build_session 六种接线）、`test_tk_shell.py` 8 条（hooks 回写 /
+    标定快照 / run 的正常与异常收尾）；`test_question_shot` 改测 `RunWorkspace`
+  - 离线 Tk 冒烟 25 项全过（`_build/tk_smoke_s45.py`，用后即删）：真窗口 0.18s（冷启
+    1.72s）、Session 与外壳共用 cfg / stop_event / adb_lock、hooks 回写、`001_` 落盘、
+    主循环进出、on_close 正常
+  - 日志字段对照：S3 真机 5 题 27 类行 → 当前代码 **27/27 有出处**；回放 68 行与真机
+    111 行的差额全部是 AI 侧日志 / 存图开关 / 提交打桩，不是缺字段；唯一措辞变化是
+    S4.1 起 tap 行加中文引号（`已点击“选项 A” (540, 823)`）
+  - 验收：383 tests OK；compileall 73 文件；金标 rapid 8/8、相似度 1.000；审计 30 张
+    七项全 0；改动/新增 15 个 py 全部 CRLF
+  - 与计划不同：适配器 79 行而非 ~50 行（hooks 回写与组装也在里面，S5 删 Tk 时不必
+    重写）；`automation.py` 整份删除而非留空壳；真机 5 题留到 S5 首轮真机一起跑
+    （本拍是离屏验收）
 
 每拍固定验收：全量 tests + 金标 rapid 8/8 + `python tools/audit_screens.py`（最近 3 批）。
 
