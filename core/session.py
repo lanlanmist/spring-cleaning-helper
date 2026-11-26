@@ -29,14 +29,14 @@ import time
 from app_state import (STATE_GROUP_END, STATE_QUESTION, STATE_RESULT,
                        STATE_SUBMITTED, STATE_UNKNOWN)
 from config import (MAX_CONSECUTIVE_FAILURES, SAME_ROW_X, SAME_ROW_Y,
-                    WORD_FINISH, WORD_LOADING)
-from core import band as page_band
+                    WORD_FINISH)
 from core import state as page_state
 from core.device import Device
 from core.hooks import (FRAME_OTHER, FRAME_QUESTION, FRAME_RESULT,
                         NULL_HOOKS, emit)
+from core.vision import (Vision, normalize_answer, question_key,
+                         result_fingerprint)
 from layout_profile import DEFAULT_LAYOUT
-from quiz_parser import parse_question_page
 
 IDLE_S = 0.5            # 两轮之间的间隔（与 V3.4 的 _main_loop 一致）
 GROUP_END_BTN = "再来一组"
@@ -52,45 +52,15 @@ ROLE_OF_STATE = {
 }
 
 
-def _engine_ocr(frame):
-    """默认 OCR：真实引擎 + 抹水印（导入放在函数里，测试不必加载模型）。"""
-    from core.ocr.base import text_lines
-    from image_clean import remove_watermark
-    from ocr_engine import get_ocr
-
-    return text_lines(get_ocr().ocr(remove_watermark(frame), cls=False))
-
-
 def _no_answerer(question, options):
     """未注入答案来源时的占位：说明原因并当作“读不到答案”。"""
     return None
-
-
-def _normalize(text):
-    """答案归一化：只保留 A-H 去重排序，用于比较两个答案。"""
-    return "".join(sorted(set(re.sub(r"[^A-H]", "", (text or "").upper()))))
 
 
 def _clean_answer(text):
     """AI 回的原样字母串 → 去噪、去重保序（“A,C” 与 “AC” 等价）。"""
     letters = re.sub(r"[^A-H]", "", (text or "").upper())
     return "".join(dict.fromkeys(letters))
-
-
-def _question_key(question_text, options):
-    """同一题的识别指纹：归一化题干 + 选项字母集合。"""
-    norm = re.sub(r"[\s\W_]+", "", (question_text or "").upper())[:60]
-    return f"{norm}|{''.join(sorted(options))}"
-
-
-def _result_fingerprint(ocr_lines, correct):
-    """判分页指纹：正确答案 + 最长文本行（题干代表），用于识别未翻页。"""
-    texts = [t.strip() for _, t in ocr_lines
-             if t.strip() and WORD_LOADING not in t]
-    main_line = max(texts, key=len) if texts else ""
-    if len(main_line) < 8:
-        return None
-    return f"{correct or ''}::{main_line}"
 
 
 def _same_row(pos1, pos2):
@@ -114,7 +84,7 @@ class Session:
                  device=None, clock=None, waiter=None):
         self.cfg = config
         self.hooks = hooks if hooks is not None else NULL_HOOKS
-        self._ocr_fn = ocr if ocr is not None else _engine_ocr
+        self.vision = Vision(hooks=self.hooks, ocr=ocr)
         self.answerer = answerer if answerer is not None else _no_answerer
         self.device = device if device is not None else Device(adb, self.hooks)
         self._clock = clock if clock is not None else time.monotonic
@@ -131,7 +101,6 @@ class Session:
         self.last_tapped = {}       # 真正点下去的字母 → 坐标
         self.pending_record = None  # 答题页暂存，等判分页补上正确答案
         self.last_result_fp = None  # 上一张判分页指纹
-        self.last_ocr_ms = None
 
     # ==================================================================
     # 对外
@@ -213,8 +182,8 @@ class Session:
     # ==================================================================
     def _handle_result(self, frame, lines, target):
         """判分页：读答案、记账、与作答对比，然后点“下一题 / 完成”。"""
-        correct = page_state.extract_correct_answer(lines)
-        fingerprint = _result_fingerprint(lines, correct)
+        correct = self.vision.correct_answer(frame, lines)
+        fingerprint = result_fingerprint(lines, correct)
         repeated = (fingerprint is not None
                     and fingerprint == self.last_result_fp)
         if fingerprint is not None:
@@ -237,13 +206,12 @@ class Session:
 
     def _handle_question(self, frame, lines):
         """答题页：解析 → 取答案（注入）→ 逐个点击选项。"""
-        frame_h, frame_w = frame.shape[:2]
-        question_text, option_pos = self._parse_page(lines, frame_w, frame_h)
+        question_text, option_pos = self._parse_page(frame, lines)
         if not question_text and not option_pos:
             self._log("未能解析出题干或选项，本轮跳过。")
             return False
 
-        if len(option_pos) < 2 or not page_band.letters_continuous(option_pos):
+        if len(option_pos) < 2 or not self.vision.letters_continuous(option_pos):
             self._log(f"仅检出 {len(option_pos)} 个选项（"
                       f"{','.join(sorted(option_pos)) or '无'}），"
                       "长题滚动采集在 S4.4 接入，本轮按已识别选项继续。")
@@ -256,7 +224,7 @@ class Session:
              for k, v in sorted(option_pos.items())}))
 
         ctx = self.answer_ctx
-        key = _question_key(question_text, option_pos)
+        key = question_key(question_text, option_pos)
         if ctx is None or ctx["key"] != key:
             ctx = {"key": key, "answer": None, "clicked": set(), "tapped": {}}
             self.answer_ctx = ctx
@@ -309,26 +277,20 @@ class Session:
         return True
 
     # ==================================================================
-    # 视觉（S4.2 搬到 core/vision.py）
+    # 视觉（S4.2 起住在 core/vision.py，这里只负责转交与兜底）
     # ==================================================================
-    def _parse_page(self, ocr_lines, frame_w, frame_h):
-        """解析答题页。竖带补槽位与末行探针随 S4.2 的 core/vision.py 接入。"""
-        question_text, options = parse_question_page(ocr_lines,
-                                                     frame_w, frame_h)
-        if not page_band.options_complete(options, question_text):
-            self._log("选项不齐，竖带补槽位在 S4.2 接入，本轮按已识别选项继续。")
-        return question_text, options
+    def _parse_page(self, frame, ocr_lines):
+        """解析答题页：全屏结果 → 竖带补槽位 → 末行探针，均见 core.vision。"""
+        frame_h, frame_w = frame.shape[:2]
+        return self.vision.parse_page(frame, ocr_lines, frame_w, frame_h)
 
     def _ocr(self, frame):
-        """跑一次 OCR 并记下耗时（日志里“页面状态”那行要用）。"""
-        started = self._clock()
+        """跑一次 OCR（带帧缓存）；引擎内部异常只记一条日志，不炸线程。"""
         try:
-            lines = self._ocr_fn(frame)
-        except Exception as e:                 # OCR 引擎内部异常也不该炸线程
+            return self.vision.ocr_frame(frame) or None
+        except Exception as e:
             self._log(f"OCR 调用异常：{e}")
             return None
-        self.last_ocr_ms = (self._clock() - started) * 1000.0
-        return lines or None
 
     # ==================================================================
     # 内部小工具
@@ -362,8 +324,7 @@ class Session:
             return False
         prev, self.state = self.state, state
         emit(self.hooks, "on_state", state, prev)
-        note = (f"，耗时 {self.last_ocr_ms:.0f}ms"
-                if self.last_ocr_ms is not None else "")
+        note = self.vision.ocr_note()
         where = (f"，按钮中心 ({int(target[0])}, {int(target[1])})"
                  if target else "")
         self._log(f"页面状态：{state}（本页 OCR {line_count} 行{note}）{where}")
@@ -373,8 +334,8 @@ class Session:
         """把本题判分结果与我方作答对一下，只打日志。"""
         if not self.last_answer:
             return
-        mine = _normalize(self.last_answer)
-        theirs = _normalize(correct)
+        mine = normalize_answer(self.last_answer)
+        theirs = normalize_answer(correct)
         self._log(f"作答对比：我方 {mine} / 正确答案 {theirs}"
                   + ("，一致。" if mine == theirs else "，不一致。"))
         tapped = "".join(sorted(self.last_tapped or {}))

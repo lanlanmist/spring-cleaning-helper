@@ -12,6 +12,7 @@ import unittest
 
 import numpy as np
 
+from core.vision import Vision
 from vision import VisionMixin
 
 
@@ -60,18 +61,20 @@ class QuestionShotTest(unittest.TestCase):
 
 
 class OcrNoteTest(unittest.TestCase):
+    """「本页 OCR 耗时」后缀（S4.2 起归 core.vision.Vision 管）。"""
+
     def test_cold_run(self):
-        app = FakeVision(None)
-        app._last_ocr = (1234.6, False)
-        self.assertEqual("，耗时 1235ms", app._ocr_note())
+        view = Vision()
+        view.last = (1234.6, False)
+        self.assertEqual("，耗时 1235ms", view.ocr_note())
 
     def test_cache_hit(self):
-        app = FakeVision(None)
-        app._last_ocr = (0.0, True)
-        self.assertEqual("，耗时 0ms（帧缓存）", app._ocr_note())
+        view = Vision()
+        view.last = (0.0, True)
+        self.assertEqual("，耗时 0ms（帧缓存）", view.ocr_note())
 
     def test_never_ocr(self):
-        self.assertEqual("", FakeVision(None)._ocr_note())
+        self.assertEqual("", Vision().ocr_note())
 
 
 if __name__ == "__main__":

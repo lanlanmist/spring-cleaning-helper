@@ -663,6 +663,8 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s4-preflight-b` | 2026-11-25 | 99 文件（**只补台账行**：自身 sha 只能写在自身之外，所以这一行的数字由 git 提交携带；代码与夹具同上行） | `_snapshots/v4-s4-preflight-b.zip`（3127.9 KB，sha256 `7cf06057…72a9fe`） | `v4-s4-preflight-b` | 验收：277 tests OK；金标 rapid 8/8；审计 30 张七项全 0；证据目录 `_snapshots/v4-s4-preflight/`（report.txt + t_close / gold_close / audit_close） |
 | `v4-s4-session` | 2026-11-25 | 103 文件（S4.1：`core/device.py` + `core/session.py` + `test_device.py` / `test_session_fsm.py`，`tests/fakes.py` 加 `FakeClock`） | `_snapshots/v4-s4-session.zip`（3142.4 KB，sha256 `3b9225fd…c5f7a8d`） | `v4-s4-session` | 验收：304 tests OK；金标 rapid 8/8 相似度 1.000；审计 30 张七项全 0；FSM 10 轮 5 题点击 13 次全一致；真引擎冒烟 5/5（见 `_snapshots/v4-s4-session/`） |
 | `v4-s4-session-b` | 2026-11-25 | 103 文件（**只补台账行与表格修正**：自己这一行的 sha 由 git 提交携带；代码同上行） | `_snapshots/v4-s4-session-b.zip`（3142.5 KB，sha256 `493fa076…831dbecd`） | `v4-s4-session-b` | 同上；另修掉 S3 尾部起把台账表拆成几十段的空行 |
+| `v4-s4-vision` | 2026-11-26 | 105 文件（S4.2：新增 `core/vision.py` + `tests/test_vision.py`；`vision.py` 降为 189 行薄壳；`core/session.py` 切到 `self.vision`；`test_parse_page` / `test_ocr_roi` / `test_question_shot` / `test_session_fsm` 被测对象迁到 `core.vision`） | `_snapshots/v4-s4-vision.zip`（3148.1 KB，sha256 `9fa017a4…3f2dc9`） | `v4-s4-vision` | 验收：**315 tests OK**（+11）；金标 rapid 8/8、相似度 1.000（整页 OCR 1629–5418ms，未变慢）；审计 30 张七项全 0（见 `_snapshots/v4-s4-vision/`） |
+| `v4-s4-vision-b` | 2026-11-26 | 105 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行） | `_snapshots/v4-s4-vision-b.zip`（3148.2 KB，sha256 `1cc19054…aa967969`） | `v4-s4-vision-b` | 同上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -716,8 +718,35 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   - 离线冒烟（真实 rapid 引擎、10 帧真机图，脚本用后即删）：5/5 题、点击序列一致、
     判分页读到的答案 `['B','B','A','A,B,C,D','B']` 与同批 `题目与答案.md` 全等；整页 OCR
     1828–3406ms/帧，即 S3 已记录的“单图 ≤1200ms 未达成”，按既定口径接受现状
-- [ ] **S4.2 Vision 去化**：`VisionMixin` → `core/vision.py`，只吃 `ocr` 引擎与 `hooks.on_log`，
-  彻底不碰 `self.ui`
+- [x] **S4.2 Vision 去化**（2026-11-26，`v4-s4-vision`）：`VisionMixin` → `core/vision.py`，
+  只吃 `ocr` 引擎与 `hooks.on_log`，彻底不碰 `self.ui`
+  - `core/vision.py`：`Vision(hooks=None, ocr=None, cache_size=4)`，外部依赖只剩两个——
+    `ocr(frame) -> [(box, text)]`（缺省走 `core.ocr` 的 `get_ocr()`）与 `hooks.on_log`。
+    整页识别带 MRU 帧缓存（`np.array_equal` 判同帧，命中记 0ms 并打“帧缓存”），
+    `ocr_note()` 出“，耗时 1235ms”，`ocr_region()` 走 `core.ocr.roi` 并把坐标移回整页
+  - 解析链整条搬入：`parse_page`（竖带补槽位 → 末行探针 `options_complete` /
+    `needs_tail_probe`）、`detect_slots`（`pick_band_slots` 宽度自适应 + `prefer_new`）、
+    `correct_answer`（整页读不到才按 1/2/3/6 倍裁标签行重认，命中打“取回：C（3x）”）；
+    `detect_state / box_center / extract_correct_answer` 静态委托 `core.state`
+  - 三个纯文本函数从 Session 私有实现收敛到本模块（与计划不同，理由见下）：
+    `normalize_answer / question_key / result_fingerprint`。它们只处理文本、与设备无关，
+    放在“看图”旁边比放在“跑流程”里更容易复用
+  - `vision.py` 变薄壳（298 → 189 行）：每个方法一行委托 `self._vision_core()`，
+    `_LogHooks` 把 `self.log` 适配成 `hooks.on_log`，老外壳的调用点一行都不用改；
+    `_screenshot_ocr / _save_question_shot / _save_result_shot / _find_option_on_screen`
+    仍留在 mixin（要么要 UI 的帧、要么要 Tk 的 log），归 S4.5
+  - `core/session.py` 切到 `self.vision`（391 → 352 行）：删掉 S4.1 的 `_engine_ocr` /
+    `_normalize` / `_question_key` / `_result_fingerprint` 与 `last_ocr_ms`，同一份逻辑
+    不再有两处实现；`_enter_state` 的耗时后缀改由 `vision.ocr_note()` 提供
+  - 测试：新增 `test_vision.py` 11 条（真机 5 张答题页字母与 manifest 全等、判分页
+    state/答案、整页读到不重认、1x/2x 失败 3x 成功、四档全失败、无标签行不裁图、
+    `frame=None`、三个纯文本函数）；`test_parse_page.py` / `test_ocr_roi.py` /
+    `test_question_shot.py` / `test_session_fsm.py` 的被测对象随之从 mixin 迁到 `core.vision`，
+    **全量 315 tests OK**（上一拍 304，+11）
+  - 接口兼容：`VisionMixin` 方法名与签名不变，`_detect_state` 仍是实例方法
+    （`test_state.py` 以 `VisionMixin._detect_state(stub, ...)` 调用）
+  - 验收：金标 rapid 8/8、相似度 1.000（整页 OCR 1629–5418ms，与 S4.1 同量级未变慢）；
+    审计最近 3 批 30 张七项全 0
 - [ ] **S4.3 AiBridge 去化**：剪贴板 / pyautogui / 截图抽 `DesktopDriver` 协议 + `FakeDesktop`，
   `_send_question_to_ai` / `_grab_ai_page` / `_wait_ai_answer` 才能单测
 - [ ] **S4.4 Automation 去化**：`AutomationMixin` → `core/automation.py` 状态机，只依赖 Session

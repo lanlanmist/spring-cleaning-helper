@@ -2,6 +2,7 @@
 """区域识别与帧级 OCR 缓存：都是"少跑一次就少付两秒"的机械活儿。
 
 不读图、不加载模型：引擎是假的，只记录被调用了几次。
+S4.2 起缓存在 `core.vision.Vision` 里（旧的 `VisionMixin` 只做转交）。
 """
 
 import unittest
@@ -9,9 +10,9 @@ from unittest import mock
 
 import numpy as np
 
-import vision as vision_module
+import core.vision as vision_module
 from core.ocr import roi
-from vision import FRAME_CACHE_SIZE, VisionMixin
+from core.vision import FRAME_CACHE_SIZE, Vision
 
 FRAME = np.zeros((200, 100, 3), dtype=np.uint8)
 BOX = [[0, 0], [10, 0], [10, 10], [0, 10]]
@@ -113,27 +114,27 @@ class FrameCacheTest(unittest.TestCase):
                                     lambda frame: frame)
         cleaner.start()
         self.addCleanup(cleaner.stop)
-        self.view = VisionMixin()
+        self.view = Vision()
 
     def test_same_frame_recognised_once(self):
-        first = self.view._ocr_frame(FRAME)
-        second = self.view._ocr_frame(FRAME.copy())
+        first = self.view.ocr_frame(FRAME)
+        second = self.view.ocr_frame(FRAME.copy())
         self.assertEqual(1, self.engine.calls)
         self.assertIs(first, second)
 
     def test_changed_frame_is_recognised_again(self):
-        self.view._ocr_frame(FRAME)
+        self.view.ocr_frame(FRAME)
         changed = FRAME.copy()
         changed[0, 0, 0] = 1
-        self.view._ocr_frame(changed)
+        self.view.ocr_frame(changed)
         self.assertEqual(2, self.engine.calls)
 
     def test_band_regions_do_not_evict_full_frame(self):
         """竖带/标签行是局部识别，不能把全屏那份挤出去。"""
-        self.view._ocr_frame(FRAME)
+        self.view.ocr_frame(FRAME)
         for width in (20, 30, 40):
-            self.view._ocr_frame(FRAME[:, :width])
-        self.view._ocr_frame(FRAME)
+            self.view.ocr_frame(FRAME[:, :width])
+        self.view.ocr_frame(FRAME)
         self.assertEqual(4, self.engine.calls, "全屏命中，三次局部各算一次")
 
     def test_cache_is_bounded(self):
@@ -142,10 +143,10 @@ class FrameCacheTest(unittest.TestCase):
             frame = FRAME.copy()
             frame[0, 0, 0] = value + 1
             frames.append(frame)
-            self.view._ocr_frame(frame)
-        self.assertEqual(len(self.view._ocr_cache), FRAME_CACHE_SIZE)
+            self.view.ocr_frame(frame)
+        self.assertEqual(FRAME_CACHE_SIZE, len(self.view._cache))
         # 最早那帧已被淘汰，再识别要重新跑
-        self.view._ocr_frame(frames[0])
+        self.view.ocr_frame(frames[0])
         self.assertEqual(FRAME_CACHE_SIZE + 2, self.engine.calls)
 
     def test_empty_result_also_cached(self):
@@ -161,8 +162,8 @@ class FrameCacheTest(unittest.TestCase):
 
         silent = Silent()
         with mock.patch.object(vision_module, "get_ocr", lambda: silent):
-            self.assertIsNone(self.view._ocr_frame(FRAME))
-            self.assertIsNone(self.view._ocr_frame(FRAME))
+            self.assertIsNone(self.view.ocr_frame(FRAME))
+            self.assertIsNone(self.view.ocr_frame(FRAME))
         self.assertEqual(1, silent.calls)
 
 
@@ -176,8 +177,8 @@ class OcrRegionViaViewTest(unittest.TestCase):
         with mock.patch.object(vision_module, "get_ocr", lambda: Engine()), \
                 mock.patch.object(vision_module, "remove_watermark",
                                   lambda frame: frame):
-            view = VisionMixin()
-            got = view._ocr_region(FRAME, (10, 20, 50, 80))
+            view = Vision()
+            got = view.ocr_region(FRAME, (10, 20, 50, 80))
         self.assertEqual([[10, 20], [20, 20], [20, 30], [10, 30]], got[0][0])
 
 

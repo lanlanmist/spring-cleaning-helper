@@ -2,9 +2,12 @@
 """答题页解析的「要不要补竖带」门槛：不读图、不加载引擎。
 
 背景（S3 3.0b 金标）：竖带单独 OCR 在几张题上都能稳定读出 A,B,C,D，
-但 `_parse_page` 原来的门槛是「字母连续且≥2 就提前返回」——截断的 AB
+但 `parse_page` 原来的门槛是「字母连续且≥2 就提前返回」——截断的 AB
 本身就是连续的，于是竖带压根没被调用，选项就永远少两个。这里用假 OCR
 结果把门槛钉死，防止以后又退回去。
+
+S4.2 起被测对象是 `core.vision.Vision`（旧 `VisionMixin` 只是转交），
+用例语义一字未改。
 
 第二道门槛（末行探针）：凑满 4 个也只当下限——题库以后可能出五选一，
 所以还要裁一条一行高的条带确认末行下方真的没了。
@@ -14,7 +17,7 @@ import unittest
 
 import numpy as np
 
-from vision import VisionMixin
+from core.vision import Vision
 
 W, H = 1000, 2000
 MARKER_X = 20             # 选项前缀框：落在 0.20×W=200 的竖带内
@@ -44,34 +47,31 @@ def slots(*letters, top=400, gap=100):
     return [(ch, top + i * gap) for i, ch in enumerate(letters)]
 
 
-class _Stub(VisionMixin):
-    """只提供 `_parse_page` 依赖的两个外部能力：竖带槽位与条带探针。"""
+class _Stub(Vision):
+    """只提供 `parse_page` 依赖的两个外部能力：竖带槽位与条带探针。"""
 
     def __init__(self, band_slots=(), tail_texts=()):
+        super().__init__()
         self._slots = list(band_slots)
         self._tail = list(tail_texts)
         self.slot_calls = 0
         self.tail_calls = 0
         self.known = []
-        self.logs = []
 
-    def _detect_slots(self, frame, frame_w, known=None):
+    def detect_slots(self, frame, frame_w, known=0):
         self.slot_calls += 1
         self.known.append(known)
         return list(self._slots)
 
-    def _ocr_frame(self, frame):
+    def ocr_frame(self, frame):
         """末行探针的假 OCR：返回预设文本（忽略传入的条带图）。"""
         self.tail_calls += 1
         return [([[0, 0], [10, 0], [10, 10], [0, 10]], t) for t in self._tail]
 
-    def log(self, message):
-        self.logs.append(message)
-
 
 def parse(ocr_lines, band_slots=(), tail_texts=(), qtype="单选题"):
     stub = _Stub(band_slots, tail_texts)
-    _q, options = stub._parse_page(FRAME, ocr_lines, W, H)
+    _q, options = stub.parse_page(FRAME, ocr_lines, W, H)
     return "".join(sorted(options)), stub
 
 

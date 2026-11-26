@@ -188,8 +188,8 @@ class GuardTest(unittest.TestCase):
 
     def test_unknown_page_reported(self):
         session = self.build([self.questions[0]])
-        session._ocr_fn = lambda frame: [([[0, 0], [10, 0], [10, 10], [0, 10]],
-                                          "欢迎使用本系统")]
+        session.vision.ocr = lambda frame: [([[0, 0], [10, 0], [10, 10], [0, 10]],
+                                             "欢迎使用本系统")]
         self.assertFalse(session.run_once())
         self.assertIn("当前页面无法识别", self.hooks.texts())
 
