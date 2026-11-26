@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Qt 外壳引导（V4 S5.1 起，S5.2 加主题）。
+"""Qt 外壳引导（V4 S5.1 起，S5.2 加主题，S5.3 加预览画布）。
 
-当前做五件事，页面内容留给 5.4：
+当前做六件事，页面内容留给 5.4：
 
 1. 起 `QGuiApplication`（不是 QApplication：目前没有 QtWidgets 控件，
    QGuiApplication 更轻，冷启少一截）；
@@ -12,7 +12,9 @@
    Python 侧不抄一份色值；
 4. 套窗口状态：`params.json` 的 `ui_window`（上次关在哪、多大）与
    `window_topmost`（Tk 时代就有的置顶键，两个外壳共用）；
-5. 退出时把几何写回 `params.json`，与 Tk 的原子写同口径。
+5. 启动真机预览：`ui/preview_source.py` 的后台线程截帧 → QML 里
+   `PreviewItem` 画（画布没接上、设备没连都只是少一块画面，不影响外壳）；
+6. 退出时把几何写回 `params.json`，与 Tk 的原子写同口径。
 
 打印的 `[qt] QML 载入 …s` 是给 S5 的「冷启首帧 < 1.5s」验收留的数。
 """
@@ -25,16 +27,21 @@ import time
 # 必须在 import config 之前——config 在导入时就调 SetProcessDPIAware。
 os.environ.setdefault("CLEANHELPER_QT_SHELL", "1")
 
-from PySide6.QtCore import QCoreApplication, Qt, QUrl      # noqa: E402
+from PySide6.QtCore import QCoreApplication, QObject, Qt, QUrl   # noqa: E402
 from PySide6.QtGui import QGuiApplication, QWindow         # noqa: E402
-from PySide6.QtQml import QQmlApplicationEngine            # noqa: E402
+from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType  # noqa: E402
 
 import config                                              # noqa: E402
-from ui import settings, theme                             # noqa: E402
+from ui import preview_source, settings, theme             # noqa: E402
+from ui.preview_item import PreviewItem                    # noqa: E402
 
 APP_TITLE = "大扫除小助手"
 # QML 入口文件名；窗口默认尺寸写在 QML 里，与 ui/settings.py 的 DEFAULT_W/H 对齐
 QML_MAIN = "Main.qml"
+
+# 预览画布给 QML 用的类型。模块注册必须在 engine.load 之前——测试里直接
+# 载 Main.qml 也吃这一行，所以放在模块级而不是在 run() 里。
+qmlRegisterType(PreviewItem, "CleanHelper", 1, 0, "PreviewItem")
 
 
 def _qml_dir():
@@ -85,6 +92,28 @@ def _load_theme(params_path):
     return theme.from_params(settings.read_params(params_path))
 
 
+def _preview_item(window):
+    """QML 里 objectName 为 previewCanvas 的画布；没找到返回 None。"""
+    return window.findChild(QObject, "previewCanvas")
+
+
+def _start_preview(window, app):
+    """把真机画面接到预览画布上。
+
+    没有画布（QML 改了结构）或没有设备都只是少一块画面，不能影响外壳启动：
+    预览线程自己会在状态回调里说一句为什么没起来。
+    """
+    item = _preview_item(window)
+    if item is None:
+        return None
+    source = preview_source.PreviewSource(
+        on_frame=lambda frame: item.setFrame(frame, {}, "other"),
+        on_status=lambda message: print("[qt] " + message))
+    app.aboutToQuit.connect(source.stop)
+    source.start()
+    return source
+
+
 def run(argv=None):
     """进程入口（`main.py --qt` 调这里）。返回进程退出码。"""
     argv = list(sys.argv if argv is None else argv)
@@ -107,5 +136,6 @@ def run(argv=None):
 
     window = engine.rootObjects()[0]
     _apply_state(window, config.PARAMS_FILE)
+    _start_preview(window, app)
     app.aboutToQuit.connect(lambda: _remember_state(window, config.PARAMS_FILE))
     return app.exec()
