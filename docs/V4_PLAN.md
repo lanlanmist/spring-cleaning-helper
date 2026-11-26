@@ -665,6 +665,8 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s4-session-b` | 2026-11-25 | 103 文件（**只补台账行与表格修正**：自己这一行的 sha 由 git 提交携带；代码同上行） | `_snapshots/v4-s4-session-b.zip`（3142.5 KB，sha256 `493fa076…831dbecd`） | `v4-s4-session-b` | 同上；另修掉 S3 尾部起把台账表拆成几十段的空行 |
 | `v4-s4-vision` | 2026-11-26 | 105 文件（S4.2：新增 `core/vision.py` + `tests/test_vision.py`；`vision.py` 降为 189 行薄壳；`core/session.py` 切到 `self.vision`；`test_parse_page` / `test_ocr_roi` / `test_question_shot` / `test_session_fsm` 被测对象迁到 `core.vision`） | `_snapshots/v4-s4-vision.zip`（3148.1 KB，sha256 `9fa017a4…3f2dc9`） | `v4-s4-vision` | 验收：**315 tests OK**（+11）；金标 rapid 8/8、相似度 1.000（整页 OCR 1629–5418ms，未变慢）；审计 30 张七项全 0（见 `_snapshots/v4-s4-vision/`） |
 | `v4-s4-vision-b` | 2026-11-26 | 105 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行） | `_snapshots/v4-s4-vision-b.zip`（3148.2 KB，sha256 `1cc19054…aa967969`） | `v4-s4-vision-b` | 同上 |
+| `v4-s4-aibridge` | 2026-11-26 | 107 文件（S4.3：新增 `core/aibridge.py` + `tests/test_aibridge_core.py`；`ai_bridge.py` 降为 71 行薄壳；`core/hooks.py` 加 `LogHooks`；`tests/fakes.py` 加 `FakeDesktop`；`vision.py` 改用共用适配器） | `_snapshots/v4-s4-aibridge.zip`（3155.6 KB，sha256 `f7143342…9a47b3e`） | `v4-s4-aibridge` | 验收：**336 tests OK**（+21）；金标 rapid 8/8、相似度 1.000；审计 30 张七项全 0；真引擎冒烟 17 行 / 取到答案 A（见 `_snapshots/v4-s4-aibridge/`） |
+| `v4-s4-aibridge-b` | 2026-11-26 | 107 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行） | `_snapshots/v4-s4-aibridge-b.zip`（3155.7 KB，sha256 `3b85d32a…db7fc59`） | `v4-s4-aibridge-b` | 同上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -747,8 +749,36 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
     （`test_state.py` 以 `VisionMixin._detect_state(stub, ...)` 调用）
   - 验收：金标 rapid 8/8、相似度 1.000（整页 OCR 1629–5418ms，与 S4.1 同量级未变慢）；
     审计最近 3 批 30 张七项全 0
-- [ ] **S4.3 AiBridge 去化**：剪贴板 / pyautogui / 截图抽 `DesktopDriver` 协议 + `FakeDesktop`，
-  `_send_question_to_ai` / `_grab_ai_page` / `_wait_ai_answer` 才能单测
+- [x] **S4.3 AiBridge 去化**（2026-11-26，`v4-s4-aibridge`）：剪贴板 / pyautogui / 截图抽
+  `DesktopDriver` 协议 + `FakeDesktop`，`_send_question_to_ai` / `_grab_ai_page` /
+  `_wait_ai_answer` 才能单测
+  - `core/aibridge.py`：`DesktopDriver` 六个动作（copy / click / hotkey /
+    move_to / scroll / grab）+ `PyAutoGuiDesktop`（pyperclip + pyautogui + mss，
+    三个库推迟到实例化才 import）+ `AiBridge(config, hooks, driver, ocr, waiter,
+    should_stop, shot_saver, clock)`
+  - 四个动作整条搬入：`send_question`（剪贴板 → 点输入框 → Ctrl+V → 点发送，
+    换问法时追 tip）、`scroll_to_bottom`（滚 `AI_SCROLL_CLICKS` 格后等页面稳定）、
+    `grab_page`（ROI 取整；未标定直接 None，不碰屏幕）、`read_answer`（Prompt
+    头定位气泡 → 最低选项行定气泡底 → 其下取答案行 → 严格轮过滤非选项字母 →
+    宽松轮取交集 → 气泡离屏取最下行 → 失败转储）、`wait_answer`（超时内轮询，
+    auto_scroll 时每次重试前重滚，停止后不再补识别）
+  - `ai_bridge.py` 降为薄壳（213 → 71 行）：每个方法一行委托单例 `_ai_bridge()`，
+    标定坐标 / ROI / stop_event / `_interruptible_sleep` 全部作为参数传入；
+    `_save_ai_page_shot` 留在外壳（要 `stats` 与 `_shot_dir` 才能命名），
+    core 只提供 `shot_saver` 钩子
+  - `core/hooks.py` 新增 `LogHooks`（把单个 `self.log` 适配成 `on_log`）：
+    S4.2 时 `vision.py` 里的私有 `_LogHooks` 一并改用它，适配器只留一份
+  - `tests/fakes.py` 新增 `FakeDesktop`：五个动作全记录，`frames` 按序吐帧
+    （用尽重复末帧），`frames=None` 时始终 None（未标定 / 截不到屏）
+  - 测试：新增 `test_aibridge_core.py` 22 条（发题 3 / 滚动 2 / 截屏 2 /
+    提纯 8 / 轮询 5 / 驱动契约 2）；`test_ai_bridge.py` 从 9 条改为 8 条，
+    只留外壳接口（坐标与 ROI 传对、单例复用、存图命名、无目录静默）与
+    `_note_answer_miss` 两条，**全量 336 tests OK**（上一拍 315，+21）
+  - 验收：金标 rapid 8/8、相似度 1.000；审计 30 张七项全 0；真引擎冒烟用
+    `screenPNG/AI全页面图/PixPin_2026-10-15_10-24-27.png`（549×675）读出 17 行、
+    定位气泡后取到答案行「A」，与旧实现一致（脚本用后即删）
+  - 与计划不同：`_save_ai_page_shot` 未搬（命名字段在外壳，归 S4.5）；
+    Session 暂未接 AI——真正接入答题分支要等 S4.4 把 Automation 搬过来
 - [ ] **S4.4 Automation 去化**：`AutomationMixin` → `core/automation.py` 状态机，只依赖 Session
   暴露的方法；`_answer_ctx` / `_last_tapped` 这类跨状态现场搬进 Session 的显式字段
 - [ ] **S4.5 Tk 适配器**：`ocr_app_tk.py`（~50 行）让旧 UI 仍可启动，真机 5 题日志字段与 S3

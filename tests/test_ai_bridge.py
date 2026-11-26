@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
-"""外部 AI 侧的三处补正：换问法重发、失败时存图取证、连续失败早停。
+"""外部 AI 侧的外壳接口：薄壳委托 + 连续失败早停。
 
-真机 11-25 那道“信创/达梦”：AI 只回了一个裸字母 C，整页 OCR 四轮都没检出
-（页面明明写着 C），而每轮都把同一题原样重发，对话越堆越长。这里用假 App
-把新逻辑钉住，不启动线程、不碰屏幕。
+S4.3 起“发题 / 滚动 / 提纯”全在 `core.aibridge.AiBridge`（测试见
+`test_aibridge_core.py`）。这里只钉两件留在外壳里的事：
+
+- `AiBridgeMixin` 委托时把标定坐标与 AI 页面 ROI 传对，且只建一个实例；
+- `_save_ai_page_shot` 按 `answered+1` 命名、目录未配置时静默。
+
+以及不属于本拍的 `_note_answer_miss`（AutomationMixin，S4.4 再搬）。
 """
 
 import os
@@ -16,19 +20,25 @@ from unittest import mock
 
 import numpy as np
 
-import ai_bridge
+import core.aibridge as ai_module
 from ai_bridge import AiBridgeMixin
 from automation import AutomationMixin
-from config import AI_ANSWER_MAX_MISS, AI_RETRY_TIP
+from config import AI_ANSWER_MAX_MISS
+from tests.fakes import FakeDesktop
 
-# 一行既不是选项行、也不是答案行的普通文字（用于触发“读不到答案”的路径）
-FAKE_LINES = [([[0, 0], [10, 0], [10, 10], [0, 10]], "今天的天气")]
+PROMPT = "请给出答案。单选给出一个大写字母选项"
+
+
+def line(y, text):
+    return ([[0, y], [200, y], [200, y + 20], [0, y + 20]], text)
 
 
 class FakeAi(AiBridgeMixin):
-    def __init__(self, prompt="请给出答案。单选给出一个大写字母选项"):
+
+    def __init__(self):
         self.logs = []
-        self.cfg = types.SimpleNamespace(prompt=prompt, auto_scroll=False)
+        self.cfg = types.SimpleNamespace(prompt=PROMPT, scroll_settle_ms=0,
+                                         auto_scroll=False)
         self.stop_event = threading.Event()
         self.ai_page_roi = (0, 0, 100, 100)
         self.ai_input_pos = (10, 10)
@@ -36,113 +46,71 @@ class FakeAi(AiBridgeMixin):
         self.scroll_pos = None
         self.stats = {"answered": 0}
         self._shot_dir = None
-        self.frame = None
+        self._desktop = FakeDesktop()
 
     def log(self, msg):
         self.logs.append(msg)
-
-    def _grab_ai_page(self):
-        return self.frame
-
-    @staticmethod
-    def _box_center(box):
-        xs = [p[0] for p in box]
-        ys = [p[1] for p in box]
-        return sum(xs) / len(xs), sum(ys) / len(ys)
 
     def _interruptible_sleep(self, seconds):
         return self.stop_event.is_set()
 
 
-class SendQuestionTest(unittest.TestCase):
-    def setUp(self):
-        self.app = FakeAi()
+class ShellDelegateTest(unittest.TestCase):
 
-    def send(self, tip=None):
-        copied = {}
-        stubs = mock.Mock()
-        stubs.copy = copied.update
-        with mock.patch.object(ai_bridge, "pyperclip", types.SimpleNamespace(
-                copy=lambda text: copied.update(text=text))), \
-             mock.patch.object(ai_bridge, "pyautogui", stubs), \
-             mock.patch.object(ai_bridge.time, "sleep", lambda s: None):
-            self.app._send_question_to_ai("题干正文", tip)
-        return copied["text"]
-
-    def test_plain_send_has_no_tip(self):
-        text = self.send()
-        self.assertEqual(text, "请给出答案。单选给出一个大写字母选项\n题干正文")
-        self.assertNotIn(AI_RETRY_TIP, text)
-        self.assertIn("题目已发送给外部 AI。", self.app.logs)
-
-    def test_retry_send_appends_tip(self):
-        text = self.send(AI_RETRY_TIP)
-        self.assertTrue(text.endswith(AI_RETRY_TIP))
-        self.assertIn("换问法", self.app.logs[-1])
-
-
-class WaitAnswerTest(unittest.TestCase):
-    def test_stop_event_skips_extra_scan(self):
+    def test_send_uses_calibrated_positions(self):
         app = FakeAi()
-        app.stop_event.set()
-        app._read_ai_answer = lambda *a, **kw: None
-        self.assertIsNone(app._wait_ai_answer({"A"}))
-        self.assertEqual(app.logs, [])                   # 已要求停止就不再多话
+        app._send_question_to_ai("题干正文")
+        self.assertEqual([f"{PROMPT}\n题干正文"], app._desktop.copied)
+        self.assertEqual([(10, 10), (20, 20)], app._desktop.clicks)
+        self.assertIn("题目已发送给外部 AI。", app.logs)
 
-    def test_gives_up_after_retries(self):
+    def test_read_answer_passes_page_roi(self):
         app = FakeAi()
-        calls = []
+        app._desktop = FakeDesktop(np.full((20, 30, 3), 255, dtype=np.uint8))
+        with mock.patch.object(ai_module, "page_ocr",
+                               lambda frame: [line(100, "C")]):
+            self.assertEqual("C", app._read_ai_answer({"A", "B", "C", "D"}))
+        self.assertEqual([(0, 0, 100, 100)], app._desktop.grabs)
 
-        def fake_read(valid_letters=None, dump=False):
-            calls.append(dump)
-            return None
+    def test_single_bridge_instance_is_reused(self):
+        app = FakeAi()
+        first = app._ai_bridge()
+        self.assertIs(first, app._ai_bridge())
 
-        app._read_ai_answer = fake_read
-        with mock.patch.object(ai_bridge, "AI_ANSWER_RETRY_S", 0):
-            self.assertIsNone(app._wait_ai_answer({"A", "B", "C", "D"}))
-        self.assertEqual(calls, [False, True])           # 失败后补一次带转储的识别
-        self.assertTrue(any("转储" in line for line in app.logs))
+    def test_uncalibrated_page_returns_none(self):
+        app = FakeAi()
+        app.ai_page_roi = None
+        self.assertIsNone(app._grab_ai_page())
 
 
 class SaveAiPageShotTest(unittest.TestCase):
+
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="ai_page_")
 
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def test_dump_saves_ai_page(self):
+    def test_names_by_answered_plus_one(self):
         app = FakeAi()
         app._shot_dir = self.dir
         app.stats["answered"] = 2
-        app.frame = np.full((20, 30, 3), 255, dtype=np.uint8)
-        with mock.patch.object(ai_bridge, "text_lines", lambda _lines: FAKE_LINES):
-            app._read_ai_answer({"A"}, dump=True)
+        app._save_ai_page_shot(np.full((20, 30, 3), 255, dtype=np.uint8))
         names = os.listdir(self.dir)
-        self.assertEqual(len(names), 1)
-        self.assertTrue(names[0].startswith("ai003_"))
-        self.assertTrue(any("AI 页面截图已保存" in line for line in app.logs))
+        self.assertEqual(1, len(names))
+        self.assertTrue(names[0].startswith("ai003_"), names[0])
+        self.assertTrue(any("AI 页面截图已保存" in msg for msg in app.logs))
 
     def test_no_shot_dir_keeps_silent(self):
         app = FakeAi()
         app.stats["answered"] = 1
-        app.frame = np.full((20, 30, 3), 255, dtype=np.uint8)
-        with mock.patch.object(ai_bridge, "text_lines", lambda _lines: FAKE_LINES):
-            app._read_ai_answer({"A"}, dump=True)
-        self.assertFalse(any("截图" in line for line in app.logs))
-
-    def test_empty_page_still_saves_shot(self):
-        """整页一个字都没认出时也要存图——那才是最需要现场的一类失败。"""
-        app = FakeAi()
-        app._shot_dir = self.dir
-        app.frame = np.full((20, 30, 3), 255, dtype=np.uint8)
-        with mock.patch.object(ai_bridge, "text_lines", lambda _lines: []):
-            self.assertIsNone(app._read_ai_answer({"A"}, dump=True))
-        self.assertEqual(len(os.listdir(self.dir)), 1)
-        self.assertIn("未识别到任何文本", app.logs[-1])
+        app._save_ai_page_shot(np.full((20, 30, 3), 255, dtype=np.uint8))
+        self.assertFalse(any("截图" in msg for msg in app.logs))
 
 
 class NoteAnswerMissTest(unittest.TestCase):
+    """同一题连续读不到答案就早停（S4.4 搬进 core，这里先钉住现状）。"""
+
     def make(self):
         app = AutomationMixin()
         app.logs = []

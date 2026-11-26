@@ -24,20 +24,11 @@ from adb_service import AdbError
 from config import ADB_TIMEOUT, WORD_LOADING
 from core import band as page_band
 from core import state as page_state
+from core.hooks import LogHooks
 from core.vision import (ANSWER_BAND_SCALE_TRIES, FRAME_CACHE_SIZE,  # noqa: F401
                          Vision, normalize_answer, question_key,
                          result_fingerprint)
 from layout_profile import DEFAULT_LAYOUT
-
-
-class _LogHooks:
-    """把 mixin 的 `log()` 包成 hooks 协议（vision 只需要 on_log）。"""
-
-    def __init__(self, log):
-        self._log = log
-
-    def on_log(self, message):
-        self._log(message)
 
 
 class VisionMixin:
@@ -47,7 +38,7 @@ class VisionMixin:
         """本次运行共用的 `Vision`；首次访问时绑定 `self.log` 建起来。"""
         core = getattr(self, "_vision", None)
         if core is None:
-            core = self._vision = Vision(hooks=_LogHooks(self.log))
+            core = self._vision = Vision(hooks=LogHooks(self.log))
         return core
 
     # ------------------------------------------------------------------

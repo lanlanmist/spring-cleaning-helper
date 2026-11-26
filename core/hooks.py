@@ -66,6 +66,20 @@ class SessionHooks:
 NULL_HOOKS = SessionHooks()
 
 
+class LogHooks(SessionHooks):
+    """把单个 log 函数适配成 hooks。
+
+    旧外壳（`vision.py` / `ai_bridge.py` 的 mixin）只有 `self.log` 一个出口，
+    搬进 core 的实现要的是 `on_log`；这一层适配让两边都不用改调用点。
+    """
+
+    def __init__(self, log):
+        self._log = log
+
+    def on_log(self, message):
+        self._log(message)
+
+
 def emit(hooks, name, *args):
     """调用 `hooks.<name>(*args)`，吞掉异常并返回是否调用成功。
 

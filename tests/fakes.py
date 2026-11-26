@@ -148,3 +148,50 @@ class RecordingHooks(SessionHooks):
     # 常用断言的小工具（不作为契约的一部分）
     def texts(self):
         return "\n".join(self.logs)
+
+
+class FakeDesktop:
+    """PC 侧桌面的替身：把剪贴板 / 鼠标 / 截屏换成可断言的记录。
+
+    S4.3 起 `core.aibridge.AiBridge` 只认 `DesktopDriver` 的六个动作，
+    于是“发题给了什么文本、点在哪、滚了几格”全都能在内存里核对，
+    不必启动 pyautogui，也不会真的动鼠标。
+
+    `frames` 按序吐帧（用尽后重复最后一帧），对应“AI 页面越答越长”；
+    传 `frames=None` 则每次 grab 都返回 None（模拟未标定 / 截不到屏）。
+    """
+
+    def __init__(self, frames=None):
+        if frames is not None and not isinstance(frames, (list, tuple)):
+            frames = [frames]
+        self.frames = list(frames) if frames else []
+        self.copied = []          # [str, ...]
+        self.clicks = []          # [(x, y), ...]
+        self.hotkeys = []         # [("ctrl", "v"), ...]
+        self.moves = []           # [(x, y, duration), ...]
+        self.scrolls = []         # [(units, x, y), ...]
+        self.grabs = []           # [roi, ...]
+        self._grab_count = 0
+
+    def copy(self, text):
+        self.copied.append(text)
+
+    def click(self, x, y):
+        self.clicks.append((x, y))
+
+    def hotkey(self, *keys):
+        self.hotkeys.append(tuple(keys))
+
+    def move_to(self, x, y, duration=0.2):
+        self.moves.append((x, y, duration))
+
+    def scroll(self, units, x, y):
+        self.scrolls.append((units, x, y))
+
+    def grab(self, roi):
+        self.grabs.append(roi)
+        if not self.frames:
+            return None
+        index = min(self._grab_count, len(self.frames) - 1)
+        self._grab_count += 1
+        return self.frames[index]
