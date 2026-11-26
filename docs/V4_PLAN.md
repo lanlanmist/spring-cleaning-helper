@@ -673,6 +673,8 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s4-tk-adapter-b` | 2026-11-26 | 111 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；取证用临时脚本已删） | `_snapshots/v4-s4-tk-adapter-b.zip`（3166.6 KB，sha256 `716830cb…66c05fc8`） | `v4-s4-tk-adapter-b` | 同上 |
 | `v4-s4-option-bottom` | 2026-11-26 | 112 文件（**S4.5 真机首轮暴露的解析缺陷**：无“查看提示”时选项区按 `option_zone_end_ratio=0.75` 截断，代码填空题的 A/B/C（屏高 81%~99%）被整段切掉、选项文本全空；修法是有竖带槽位时以最后槽位 + `row_tol_ratio` 放宽、仍空再退化为不截断；新增 `tests/test_option_bottom.py` 4 条；`docs` §9.1 补真机 10 题结果与两处错题定因） | `_snapshots/v4-s4-option-bottom.zip`（3169.3 KB，sha256 `54511654…cd077e18`） | `v4-s4-option-bottom` | 验收：真机 10 题 **8 对 2 错**（Q4 选项全空→已修；Q10 选项被 App 渲染吞成同一个 `List。`）→ 定因后修 Q4；**387 tests OK**（+4）；金标 rapid 8/8、相似度 1.000；审计最近 4 批 **50 张**（含本次 20 张）七项全 0；日志 27 类字段逐项对上、`q001..q010`/`001..010` 按新口径落盘、Q4 判分页下滚兜底真机首次生效；证据 `_snapshots/v4-s4-option-bottom/`（report + t/gold/audit/real_run/probe_before/probe_after/newlines + 两张现场图） |
 | `v4-s4-option-bottom-b` | 2026-11-26 | 112 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；取证用临时脚本已删） | `_snapshots/v4-s4-option-bottom-b.zip`（3169.6 KB，sha256 `2d2d7fd7…3a8516ea`） | `v4-s4-option-bottom-b` | 同上 |
+| `v4-s4-two-fixes` | 2026-11-26 | 113 文件（**S4.7 两个小改进**：`core/session.py` 的 `_note_option_texts` 改按去噪文本分组（部分重复也告警，空选项不参与）、新增 `_mark_edge_cuts` 并把 `ai_text` 送 answerer（导出/去重仍用干净 `question_text`）；`quiz_parser.py` 新增 `edge_cut_lines` + `_ascii_ratio` + `_tail_open` + `CODE_OPEN_TAIL_CHARS`/`CODE_PAIRS`；`layout_profile.py` 加 `code_edge_ratio=0.85` / `code_ascii_ratio=0.85`；新增 `tests/test_edge_cut.py` 6 条，`test_option_warning.py` +2） | `_snapshots/v4-s4-two-fixes.zip`（3175.1 KB，sha256 `b04daa5b…b0de6a3`） | `v4-s4-two-fixes` | 验收：真机第二轮 10 题 8 对 2 错（Q5 代码横裁、Q8 选项同名，均为题面残缺）→ 两处“日志没吭声”已补；**395 tests OK**（+8）；金标 rapid 8/8、相似度 1.000；审计最近 2 批 **40 张**七项全 0；20 张题图截断检测命中 2 张、其余 18 张 0 行且命中行 `in_q` 全 True；证据 `_snapshots/v4-s4-two-fixes/`（report + t/gold/audit/probe_cuts/probe_channel/newlines） |
+| `v4-s4-two-fixes-b` | 2026-11-26 | 113 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；取证用临时脚本已删） | `_snapshots/v4-s4-two-fixes-b.zip`（sha256 见台账同步报告） | `v4-s4-two-fixes-b` | 同上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -868,6 +870,19 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
     槽位 + `row_tol_ratio` 放宽，仍为空再退化为不截断；`tests/test_option_bottom.py` +4
   - Q10 定因（题面，无解）：被考 App 把选项里的 `List<T>` 当 HTML 标签吃掉，屏幕上
     四个选项都是 `List。`；程序已按“选项文本全部相同”告警，属题面残缺，工具链不追
+  - 真机第二轮（2026-11-26 10:26 开跑，10 题 → `screenshots/20261126_102601`）：**8 对 2 错**，
+    错题 Q5（代码片段）与 Q8（二维数组多选）都是题面在手机上就残缺（Q5 代码行被屏幕右缘
+    裁断、Q8 的 A/B 渲染后同为 `length是2`），日志与截图逐字对上，解析侧无缺陷
+  - S4.7 两个小改进（`v4-s4-two-fixes`，真机第二轮暴露的两处“工具链没吭声”）：
+    - 选项文本“部分重复”也告警：按去噪文本分组，全部相同说原话、部分重复说
+      「选项文本重复（A/B 都是“…”）」；空选项不参与比对
+    - 代码行右缘截断标注：新增 `quiz_parser.edge_cut_lines`（右边界 ≥0.85 屏宽 +
+      行内 ASCII 占比 ≥0.85 + 行尾未闭合，三条同时成立）与 `Session._mark_edge_cuts`，
+      只在**发给 AI 的文本**里标 `…（屏幕右缘截断）`，导出与去重仍用干净题干；
+      子串对不上时退回末尾整体说明
+    - 顺带定案：`adb.screencap()` 与工具链都是 RGB，`cv2.imdecode` 是 BGR；用 BGR 喂
+      `engine_ocr` 会把深蓝正文当水印抹掉（q005 28→19 行、选项 4→1，q004 选项 0→27），
+      临时探针一律先用 PIL
 
 每拍固定验收：全量 tests + 金标 rapid 8/8 + `python tools/audit_screens.py`（最近 3 批）。
 

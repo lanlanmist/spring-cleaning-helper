@@ -39,6 +39,25 @@ class DegenerateOptionsTest(unittest.TestCase):
         session._note_option_texts(opts("txt", "txt", "‘txt", "txt"))
         self.assertTrue(any("选项文本全部相同" in m for m in hooks.logs),
                         hooks.logs)
+        # 全部相同时只说一句，不再额外报“部分重复”
+        self.assertFalse(any("选项文本重复" in m for m in hooks.logs),
+                         hooks.logs)
+
+    def test_partial_dup_warns(self):
+        """真机 11-26 q008：A 与 B 渲染后都是 `length是2`，只有这一对重复。"""
+        session, hooks = make_session()
+        session._note_option_texts(opts("length是2", "length是2",
+                                        "length是1", "arr[0][1]是2"))
+        text = "\n".join(hooks.logs)
+        self.assertIn("选项文本重复", text)
+        self.assertIn("A/B 都是“length是2”", text)
+        self.assertNotIn("选项文本全部相同", text)
+
+    def test_single_dup_pair_ignores_empty(self):
+        """未识别到文本的空选项不参与比对（否则空串会被当成一对）。"""
+        session, hooks = make_session()
+        session._note_option_texts(opts("尾", "", "头", ""))
+        self.assertEqual([], hooks.logs)
 
     def test_distinct_silent(self):
         session, hooks = make_session()

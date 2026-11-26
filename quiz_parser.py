@@ -214,6 +214,75 @@ def _clean_qline(text):
     return t or None
 
 
+# 被屏幕右缘切断的代码行，行尾常挂在这些“还没写完”的符号上：真机 q005 的
+# `static void clear() { System.out.` 就断在点号。“;”与“,”不在此列——以
+# 分号结尾的代码行通常是写完了的（"cache.clear();"），列进来只会误报。
+CODE_OPEN_TAIL_CHARS = ".,=+-*/<>|&(（[［{【"
+# 成对符号：截断会让其中一边落进屏幕外面
+CODE_PAIRS = (("(", ")"), ("（", "）"), ("[", "]"),
+              ("［", "］"), ("{", "}"), ("【", "】"))
+
+
+def _ascii_ratio(text):
+    """文本里 ASCII 字符的占比；中文自动换行行很低，代码行接近 1。"""
+    return sum(1 for ch in text if ord(ch) < 128) / len(text) if text else 0.0
+
+
+def _tail_open(text):
+    """行尾是不是“话没说完”：挂在开放符号上，或括号/引号没配对。"""
+    t = text.rstrip()
+    if not t:
+        return False
+    if t[-1] in CODE_OPEN_TAIL_CHARS:
+        return True
+    if any(t.count(a) != t.count(b) for a, b in CODE_PAIRS):
+        return True
+    return t.count('"') % 2 == 1 or t.count("'") % 2 == 1
+
+
+def edge_cut_lines(ocr_lines, frame_w, frame_h, layout=DEFAULT_LAYOUT):
+    """疑似被屏幕右缘切断的代码行（文本按 y 升序）。
+
+    代码块不自动换行，超出屏幕右缘的部分会被裁掉，行尾于是挂在开放符号上
+    （`System.out.`），或括号没配对（`main(String[]`）。中文题干自动换行后
+    右边界同样贴着页边（实测 0.89~0.93 屏宽），所以必须再要一个 ASCII 占比
+    条件把它们排除——代码行是 1.00，中文行 ≤0.67。
+
+    返回的文本与 `question_text` 里的行串同源（同一套视觉行重排 + 清洗），
+    调用方可以直接做子串定位。
+    """
+    clean = [(box, t) for box, t in ocr_lines if not is_noise(t)]
+    band_right = frame_w * layout.option_band_ratio
+    rows = group_rows(clean, frame_h * layout.row_tol_ratio, band_right)
+    if not rows:
+        return []
+    tol = frame_h * layout.merge_tol_ratio
+    groups, cur = [], []
+    for r in sorted(rows, key=lambda r: r["y"]):
+        # 与簇首行比、不是与簇内末行比——与 _merge_visual_lines 完全一致，
+        # 否则行距密集的代码块会聚类不同，拼出的行串就位不到题干里
+        if cur and abs(r["y"] - cur[0]["y"]) > tol:
+            groups.append(cur)
+            cur = []
+        cur.append(r)
+    if cur:
+        groups.append(cur)
+
+    hints = []
+    for group in groups:
+        text = _clean_qline(" ".join(r["text"] for r in
+                                     sorted(group, key=lambda r: r["x0"])))
+        if not text:
+            continue
+        if max(r["x1"] for r in group) < frame_w * layout.code_edge_ratio:
+            continue
+        if _ascii_ratio(text) < layout.code_ascii_ratio:
+            continue
+        if _tail_open(text):
+            hints.append(text)
+    return hints
+
+
 def _is_option_like(r, band_right):
     """竖带内且形如 "X." 前缀的行（选项起点）。"""
     text = r["text"].strip()

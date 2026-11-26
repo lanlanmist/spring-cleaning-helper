@@ -44,7 +44,7 @@ from core.hooks import (FRAME_OTHER, FRAME_QUESTION, FRAME_RESULT,
 from core.vision import (Vision, normalize_answer, question_key,
                          result_fingerprint)
 from layout_profile import DEFAULT_LAYOUT
-from quiz_parser import OPTION_NOISE
+from quiz_parser import OPTION_NOISE, edge_cut_lines
 
 IDLE_S = 0.5            # 两轮之间的间隔（与 V3.4 的 _main_loop 一致）
 SUBMIT_POLL_S = 0.5     # 提交轮询间隔（与 V3.4 的 _wait_and_submit 一致）
@@ -53,6 +53,11 @@ SUBMIT_BTN = "确定"
 SHOT_QUESTION = "question"
 SHOT_RESULT = "result"
 SHOT_AI = "ai"
+# 发给 AI 的题干里，被屏幕右缘切断的代码行后补一句，告诉模型“这是缺信息”，
+# 而不是“代码本身就写成这样”（真机 q005 因此被答成“无输出”）
+EDGE_CUT_TIP = " …（屏幕右缘截断）"
+EDGE_CUT_NOTE = ("（说明：本题代码块在手机上不换行，右侧超出屏幕的部分"
+                 "已被裁掉，上面有代码行可能不完整。）")
 
 # 页面状态 → on_frame 的 role（未知状态归 other）
 ROLE_OF_STATE = {
@@ -291,7 +296,11 @@ class Session:
             if self.answerer is _no_answerer:
                 self._log("尚未接入答案来源，无法作答。")
                 return False
-            answer = _clean_answer(self.answerer(question_text, option_pos,
+            # 发给 AI 的题干额外标注“哪几行代码被屏幕右缘切断”；
+            # question_text 本身保持干净，导出与去重都用原文本
+            ai_text = self._mark_edge_cuts(question_text, lines,
+                                           frame_w, frame_h)
+            answer = _clean_answer(self.answerer(ai_text, option_pos,
                                                  ctx["miss"]))
             if not answer:
                 self._note_answer_miss(ctx)
@@ -422,14 +431,52 @@ class Session:
     # 排查提示（纯日志，不影响流程）
     # ==================================================================
     def _note_option_texts(self, option_pos):
-        """选项文本去重后只剩一种时提醒一句：这题只能靠 AI 猜。"""
-        texts = [info["text"] for info in option_pos.values() if info["text"]]
+        """选项文本有重复时提醒一句：这题只能靠 AI 猜。"""
+        texts = [(letter, info["text"])
+                 for letter, info in sorted(option_pos.items())
+                 if info["text"]]
+        if len(texts) < 2:
+            return
         # 比较前削掉行首尾的噪声符号：q015 四个选项里有一个是 “‘txt”，
         # 去噪后的 “txt” 才是真实文本，不能因多一个引号就当成不同选项
-        bare = {t.strip(OPTION_NOISE) or t for t in texts}
-        if len(texts) >= 2 and len(bare) == 1:
-            self._log(f"选项文本全部相同（{texts[0]}，疑似题面残缺），"
+        bare = [(letter, t.strip(OPTION_NOISE) or t) for letter, t in texts]
+        groups = {}
+        for letter, t in bare:
+            groups.setdefault(t, []).append(letter)
+        if len(groups) == 1:
+            self._log(f"选项文本全部相同（{texts[0][1]}，疑似题面残缺），"
                       "本题只能靠 AI 推断，可能会答错。")
+            return
+        # 真机 11-26 q008：A 与 B 渲染后都是 “length是2”，只有这一对重复，
+        # 旧口径（“全部相同”）不响，AI 漏选的那个正好落在重复的一对上
+        dup = {t: ls for t, ls in groups.items() if len(ls) >= 2}
+        if not dup:
+            return
+        parts = [f"{'/'.join(ls)} 都是“{t}”" for t, ls in dup.items()]
+        self._log("选项文本重复（" + "；".join(parts)
+                  + "，疑似题面残缺），本题只能靠 AI 推断，可能会答错。")
+
+    def _mark_edge_cuts(self, question_text, lines, frame_w, frame_h):
+        """给被屏幕右缘切断的代码行补一句说明，只改发给 AI 的那份文本。
+
+        真机 11-26 q005：`static void clear() { System.out.` 右半截在屏幕
+        外面，AI 看到“没有输出语句”就答“无输出”，而标答是 Cleared。行内
+        标注让模型知道这是缺信息；导出的题干仍用原文本，不污染题库记录。
+        """
+        hints = edge_cut_lines(lines, frame_w, frame_h)
+        if not hints:
+            return question_text
+        marked, hit = question_text, 0
+        for frag in hints:
+            if frag in marked:
+                marked = marked.replace(frag, frag + EDGE_CUT_TIP, 1)
+                hit += 1
+        if hit:
+            self._log(f"题干有 {hit} 行代码贴屏幕右缘被切断，已在发题文本里标注。")
+            return marked
+        # 长题滚动后题干是多屏拼接的，子串可能对不上——退回末尾整体说明
+        self._log("题干含被屏幕右缘切断的代码行，已在发题文本末尾加说明。")
+        return f"{question_text}\n{EDGE_CUT_NOTE}"
 
     def _note_option_rows(self, option_pos):
         """两个选项的点击坐标几乎重合时喊一声：同一行点两下会被反选。"""
