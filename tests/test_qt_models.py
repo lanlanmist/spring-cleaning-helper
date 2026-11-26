@@ -1,0 +1,310 @@
+# -*- coding: utf-8 -*-
+"""Qt 侧的三个模型（V4 S5.4）：ParamsModel / LogModel / DeviceModel。
+
+模型是"真相住在 Python"这句设计的落点：QML 四页会被 Loader 销毁重建，
+控件里的值留不住，所以参数、日志、设备状态都在这三个 QObject 里。
+本文件只测模型本身，QML 四页在 tests/test_qt_pages.py。
+
+`offscreen` 平台插件：QTimer 要有事件循环，本文件照样建 QGuiApplication
+（不是 QCoreApplication——两个测试模块共用一个进程，先建了 QCoreApplication
+后面 test_qt_shell 的 QGuiApplication 会直接 abort）。
+"""
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+try:
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtTest import QTest
+
+    from adb_service import AdbError
+    from app_state import PARAMS_SAVE_DEBOUNCE_MS
+    from config import (DEFAULT_QUESTION_LIMIT, DEFAULT_SCRCPY_OPTIONS,
+                        SCRCPY_OPTIONS)
+    from tests.fakes import FakeAdb
+    from ui import params_model, theme
+    from ui.device_model import DeviceModel
+    from ui.log_model import MAX_LINES, LogModel
+
+    HAVE_QT = True
+except ImportError:          # pragma: no cover - 只在没装 PySide6 时走
+    HAVE_QT = False
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _rmdir(path):
+    for name in os.listdir(path):
+        os.remove(os.path.join(path, name))
+    os.rmdir(path)
+
+
+def _read(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+@unittest.skipUnless(HAVE_QT, "未安装 PySide6")
+class ModelTestCase(unittest.TestCase):
+    """公用：一个临时目录 + params.json 副本 + 全局 QGuiApplication。"""
+
+    BASELINE = {
+        "prompt": "请给出答案。",
+        "delay_ai_wait_ms": 15000,
+        "delay_click_response_ms": 2000,
+        "delay_step_ms": 300,
+        "delay_scroll_settle_ms": 2000,
+        "question_limit": 10,
+        "save_session_records": True,
+        "save_result_screens": False,
+        "save_question_screens": False,
+        "auto_scroll_bottom": True,
+        "ui_theme": "ink",
+        "window_topmost": True,
+        # 下面两个是"手调键"：模型不许动
+        "ocr_engine": "rapid",
+        "ui_window": {"x": 1, "y": 2, "w": 1180, "h": 800},
+        "scrcpy_options": ["stay_awake", "high_fps"],
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QGuiApplication.instance() or QGuiApplication([])
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(_rmdir, self.tmp)
+        self.path = os.path.join(self.tmp, "params.json")
+        self.write(self.BASELINE)
+
+    def write(self, data):
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=4)
+
+    def make(self, **kwargs):
+        kwargs.setdefault("interval", 60)     # 默认 800ms 太长，测试里缩到 60
+        model = params_model.ParamsModel(self.path, **kwargs)
+        self.addCleanup(model.deleteLater)
+        return model
+
+
+@unittest.skipUnless(HAVE_QT, "未安装 PySide6")
+class ParamsModelTest(ModelTestCase):
+    def test_loads_file_values(self):
+        model = self.make()
+        self.assertEqual(model.aiWait, 15000)
+        self.assertEqual(model.step, 300)
+        self.assertEqual(model.questionLimit, 10)
+        self.assertTrue(model.saveRecords)
+        self.assertFalse(model.saveResultScreens)
+        self.assertEqual(model.prompt, "请给出答案。")
+        self.assertEqual(model.themeKey, "ink")
+        self.assertEqual(model.scrcpyOptions, ["stay_awake", "high_fps"])
+
+    def test_missing_keys_fall_back_to_defaults(self):
+        self.write({"prompt": "只写了 prompt"})
+        model = self.make()
+        self.assertEqual(model.questionLimit, DEFAULT_QUESTION_LIMIT)
+        self.assertEqual(model.scrcpyOptions, list(DEFAULT_SCRCPY_OPTIONS))
+        self.assertEqual(model.themeKey, theme.DEFAULT_THEME)
+
+    def test_bad_value_is_not_written_back(self):
+        """认不出的值只影响显示，写回时跳过——手改的 abc 不该被抹成默认值。"""
+        self.write(dict(self.BASELINE, question_limit="abc"))
+        model = self.make()
+        self.assertEqual(model.questionLimit, DEFAULT_QUESTION_LIMIT)
+        self.assertNotIn("question_limit", model.updates())
+        model.flush()
+        self.assertEqual(_read(self.path)["question_limit"], "abc")
+
+    def test_out_of_range_kept_on_disk(self):
+        """越界值（999）不夹、不回写：载入原样记着，落盘还是 999。"""
+        self.write(dict(self.BASELINE, question_limit=999))
+        model = self.make()
+        self.assertEqual(model.questionLimit, 999)
+        model.flush()
+        self.assertEqual(_read(self.path)["question_limit"], 999)
+
+    def test_setter_clamps(self):
+        model = self.make()
+        model.aiWait = 999999
+        self.assertEqual(model.aiWait, 60000)
+        model.step = 1
+        self.assertEqual(model.step, 50)
+
+    def test_debounce_writes_once(self):
+        """连改三次只落盘一次（单发 QTimer 重启），且默认防抖就是 800ms。"""
+        self.assertEqual(PARAMS_SAVE_DEBOUNCE_MS, 800)
+        default = params_model.ParamsModel(self.path)
+        self.addCleanup(default.deleteLater)
+        self.assertEqual(default._timer.interval(), PARAMS_SAVE_DEBOUNCE_MS)
+
+        model = self.make()
+        saved = []
+        model.saved.connect(lambda: saved.append(1))
+        model.step = 400
+        model.step = 500
+        model.step = 600
+        self.assertEqual(_read(self.path)["delay_step_ms"], 300)   # 还没落盘
+        QTest.qWait(200)
+        self.assertEqual(saved, [1])
+        self.assertEqual(_read(self.path)["delay_step_ms"], 600)
+
+    def test_flush_keeps_unmanaged_keys(self):
+        model = self.make()
+        model.step = 700
+        model.flush()
+        data = _read(self.path)
+        self.assertEqual(data["delay_step_ms"], 700)
+        self.assertEqual(data["ocr_engine"], "rapid")
+        self.assertEqual(data["ui_window"], self.BASELINE["ui_window"])
+
+    def test_theme_and_scrcpy_write_back(self):
+        model = self.make()
+        model.themeKey = "light"
+        model.setScrcpyOption("low_brightness", True)
+        model.setScrcpyOption("stay_awake", False)
+        model.flush()
+        data = _read(self.path)
+        self.assertEqual(data["ui_theme"], "light")
+        # 顺序按 config.SCRCPY_OPTIONS，与勾选先后无关
+        self.assertEqual(data["scrcpy_options"], ["low_brightness", "high_fps"])
+
+    def test_unknown_theme_and_option_fall_back(self):
+        self.write(dict(self.BASELINE, ui_theme="bogus",
+                        scrcpy_options=["nope", "high_fps"]))
+        model = self.make()
+        self.assertEqual(model.themeKey, theme.DEFAULT_THEME)
+        self.assertEqual(model.scrcpyOptions, ["high_fps"])
+        model.setScrcpyOption("nope", True)      # 不认识的键不该进模型
+        self.assertEqual(model.scrcpyOptions, ["high_fps"])
+
+    def test_scrcpy_flags_translate(self):
+        model = self.make()
+        flags, steps, labels = model.scrcpyFlags()
+        self.assertEqual(flags, ("--stay-awake", "--max-fps", "60"))
+        self.assertEqual([desc for desc, _args in steps],
+                         ["保持屏幕常亮(USB 连接期间不自动锁屏)"])
+        self.assertEqual(labels, ["禁用锁屏", "高帧率 60fps"])
+        self.assertEqual(len(model.scrcpyChoices), len(SCRCPY_OPTIONS))
+
+    def test_reload_picks_up_hand_edits(self):
+        model = self.make()
+        self.write(dict(self.BASELINE, delay_step_ms=1234, prompt="改过了"))
+        model.reload()
+        self.assertEqual(model.step, 1234)
+        self.assertEqual(model.prompt, "改过了")
+
+
+@unittest.skipUnless(HAVE_QT, "未安装 PySide6")
+class LogModelTest(ModelTestCase):
+    def test_append_trim_and_clear(self):
+        model = LogModel(max_lines=3)
+        hints = []
+        model.appended.connect(hints.append)
+        for i in range(5):
+            model.append("行%d" % i)
+        self.assertEqual(model.count, 3)
+        self.assertEqual(model.lines, ["行2", "行3", "行4"])
+        self.assertEqual(model.dump(), "行2\n行3\n行4")
+        self.assertEqual(hints[-1], "行4")
+        cleared = []
+        model.cleared.connect(lambda: cleared.append(1))
+        model.clear()
+        self.assertEqual((model.count, cleared), (0, [1]))
+        model.clear()                    # 空表再清不重复发信号
+        self.assertEqual(cleared, [1])
+
+    def test_default_limit_matches_panel(self):
+        model = LogModel()
+        self.assertEqual(model.maxLines, MAX_LINES)
+        qml = os.path.join(ROOT, "ui", "qml", "components", "LogPanel.qml")
+        with open(qml, encoding="utf-8") as f:
+            self.assertIn("maxLines: %d" % MAX_LINES, f.read())
+
+
+@unittest.skipUnless(HAVE_QT, "未安装 PySide6")
+class DeviceModelTest(ModelTestCase):
+    def make_model(self, adb=None, params=None):
+        model = DeviceModel(log=self.logs.append, adb=adb, params=params,
+                            threaded=False)
+        self.addCleanup(model.deleteLater)
+        return model
+
+    def setUp(self):
+        super().setUp()
+        self.logs = []
+        self.adb = FakeAdb()
+        self.params = self.make()
+
+    def test_refresh_fills_list(self):
+        model = self.make_model(self.adb, self.params)
+        self.assertEqual(model.devices, [])
+        model.refresh()
+        self.assertEqual(len(model.devices), 1)
+        item = model.devices[0]
+        self.assertEqual(item["serial"], "fake-serial")
+        self.assertEqual(item["label"], "fake-serial - FakePhone")
+        self.assertEqual(model.currentIndex, 0)
+        self.assertFalse(model.busy)
+        self.assertEqual(model.status, "发现 1 台设备")
+        self.assertTrue(any("发现 1 台设备" in line for line in self.logs))
+
+    def test_connect_applies_shell_steps_and_scrcpy(self):
+        model = self.make_model(self.adb, self.params)
+        picked = []
+        model.serialSelected.connect(picked.append)
+        model.refresh()
+        model.connectTo()
+
+        self.assertTrue(model.connected)
+        self.assertEqual(model.serial, "fake-serial")
+        self.assertEqual(self.adb.serial, "fake-serial")
+        self.assertEqual([desc for desc, _ in self.adb.shell_steps],
+                         ["保持屏幕常亮(USB 连接期间不自动锁屏)"])
+        self.assertEqual(self.adb.scrcpy_args, ["--stay-awake", "--max-fps",
+                                                "60"])
+        self.assertEqual(picked, ["fake-serial"])
+        self.assertIn("已连接", model.status)
+        self.assertIn("1080x2310", model.status)
+        joined = "\n".join(self.logs)
+        self.assertIn("分辨率 1080x2310", joined)
+        self.assertIn("scrcpy 镜像已启动", joined)
+
+    def test_connect_without_device_just_logs(self):
+        model = self.make_model(self.adb, self.params)
+        model.connectTo()
+        self.assertFalse(model.connected)
+        self.assertIn("请先刷新并选择设备。", self.logs)
+
+    def test_refresh_while_busy_is_ignored(self):
+        model = self.make_model(self.adb, self.params)
+        model.refresh()
+        model._set_busy(True)            # 假装第一轮还没回来
+        model.refresh()
+        self.assertTrue(model.busy)
+        model._set_busy(False)
+
+    def test_error_keeps_device_unselected(self):
+        """取分辨率失败要清掉 adb.serial，否则后续点击会打到上一台设备。"""
+        adb = FakeAdb()
+
+        def boom():
+            raise AdbError("设备掉线")
+
+        adb.get_resolution = boom
+        model = self.make_model(adb, self.params)
+        model.refresh()
+        model.connectTo()
+        self.assertFalse(model.connected)
+        self.assertIsNone(adb.serial)
+        self.assertIn("连接设备失败", model.status)
+
+
+if __name__ == "__main__":
+    unittest.main()

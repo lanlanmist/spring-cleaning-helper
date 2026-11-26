@@ -40,6 +40,7 @@ class FakeAdb:
         self.swipes = []          # [(x1, y1, x2, y2, duration_ms), ...]
         self.screencaps = 0       # 截图调用次数（含重复读同一帧）
         self.shell_steps = []     # apply_shell_steps 收到的参数表
+        self.scrcpy_args = []     # launch_scrcpy 收到的参数表（S5.4 设备页用）
         self.fail_screencaps = 0  # 接下来 N 次截图抛 AdbError（模拟掉线）
 
     # ------------------------------------------------------------------
@@ -59,6 +60,9 @@ class FakeAdb:
     # ------------------------------------------------------------------
     def list_devices(self):
         return [(self.serial, "FakePhone")]
+
+    def ensure_adb(self):
+        """与 AdbService 对齐："adb 找不到"抛 AdbError，这里永远找得到。"""
 
     def get_resolution(self):
         return self.resolution
@@ -89,6 +93,10 @@ class FakeAdb:
     def apply_shell_steps(self, steps):
         self.shell_steps.extend((desc, list(args)) for desc, args in steps)
         return [(desc, None) for desc, _ in steps]
+
+    def launch_scrcpy(self, extra_args=()):
+        self.scrcpy_args = list(extra_args)
+        return "fake-scrcpy"
 
     # ------------------------------------------------------------------
     # 给测试用的辅助

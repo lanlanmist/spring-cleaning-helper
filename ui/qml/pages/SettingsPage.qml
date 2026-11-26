@@ -1,0 +1,280 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import ".."
+import "../components"
+
+// 设置页（V4 S5.4）：延时参数 + 保存选项 + 配色。
+//
+// 绑定方向是**单向拉取 + 单向写回**，不是 `value: Params.xxx` 那种双向绑定：
+// QML 控件的属性一旦被用户拖动/点击就会打断绑定，之后再从 Python 改值
+// 界面不再跟着变。所以这里统一用 pull() 把 Params 的值压回控件，
+// `onMoved` / `onToggled` 只负责写 Params。真相始终只有一份（Python 侧），
+// 页面被 Loader 销毁重建时 pull() 一次就还原。
+//
+// 写盘不在这里做：ParamsModel 自己攒 800ms 防抖后原子写 params.json。
+ColumnLayout {
+    id: page
+
+    spacing: Theme.gap
+
+    function pull() {
+        if (Math.round(aiWaitSlider.value) !== Params.aiWait)
+            aiWaitSlider.value = Params.aiWait;
+        if (Math.round(clickSlider.value) !== Params.clickResponse)
+            clickSlider.value = Params.clickResponse;
+        if (Math.round(stepSlider.value) !== Params.step)
+            stepSlider.value = Params.step;
+        if (Math.round(settleSlider.value) !== Params.scrollSettle)
+            settleSlider.value = Params.scrollSettle;
+        if (Math.round(limitSlider.value) !== Params.questionLimit)
+            limitSlider.value = Params.questionLimit;
+
+        if (recToggle.checked !== Params.saveRecords)
+            recToggle.checked = Params.saveRecords;
+        if (resultToggle.checked !== Params.saveResultScreens)
+            resultToggle.checked = Params.saveResultScreens;
+        if (questionToggle.checked !== Params.saveQuestionScreens)
+            questionToggle.checked = Params.saveQuestionScreens;
+        if (scrollToggle.checked !== Params.autoScroll)
+            scrollToggle.checked = Params.autoScroll;
+        if (topmostToggle.checked !== Params.topmost)
+            topmostToggle.checked = Params.topmost;
+    }
+
+    Component.onCompleted: pull()
+
+    Connections {
+        target: Params
+        function onChanged(key) { page.pull() }
+    }
+
+    Column {
+        spacing: 2
+
+        Text {
+            text: "设置"
+            color: Theme.text
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontTitle
+            font.bold: true
+        }
+
+        Text {
+            text: "改动后 800ms 自动写入 params.json；只写界面管得到的键，ocr_engine、窗口位置这类手调项原样保留。"
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+        }
+    }
+
+    ScrollView {
+        id: scroller
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        clip: true
+        contentWidth: availableWidth
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+        Column {
+            width: scroller.availableWidth
+            spacing: Theme.gap
+
+            // ---------- 延时参数 ----------
+            Card {
+                width: parent.width
+                spacing: 8
+
+                Text {
+                    text: "延时参数"
+                    color: Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                }
+
+                SlimSlider {
+                    id: aiWaitSlider
+                    width: parent.width
+                    label: "AI 回答等待"
+                    from: 3000
+                    to: 60000
+                    stepSize: 500
+                    suffix: "ms"
+                    onMoved: Params.aiWait = Math.round(value)
+                }
+
+                SlimSlider {
+                    id: clickSlider
+                    width: parent.width
+                    label: "点击后响应等待"
+                    from: 200
+                    to: 10000
+                    stepSize: 100
+                    suffix: "ms"
+                    onMoved: Params.clickResponse = Math.round(value)
+                }
+
+                SlimSlider {
+                    id: stepSlider
+                    width: parent.width
+                    label: "操作间微延迟"
+                    from: 50
+                    to: 3000
+                    stepSize: 50
+                    suffix: "ms"
+                    onMoved: Params.step = Math.round(value)
+                }
+
+                SlimSlider {
+                    id: settleSlider
+                    width: parent.width
+                    label: "滚动后延时"
+                    from: 200
+                    to: 10000
+                    stepSize: 100
+                    suffix: "ms"
+                    onMoved: Params.scrollSettle = Math.round(value)
+                }
+
+                SlimSlider {
+                    id: limitSlider
+                    width: parent.width
+                    label: "答题数量上限"
+                    from: 1
+                    to: 200
+                    stepSize: 1
+                    suffix: " 题"
+                    onMoved: Params.questionLimit = Math.round(value)
+                }
+            }
+
+            // ---------- 保存选项 ----------
+            Card {
+                width: parent.width
+                spacing: 4
+
+                Text {
+                    text: "保存选项"
+                    color: Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                }
+
+                ToggleRow {
+                    id: recToggle
+                    width: parent.width
+                    text: "保存题目与答案（md + xlsx）"
+                    description: "每点一次开始建一个 screenshots/时间戳/ 目录"
+                    onToggled: function (on) { Params.saveRecords = on }
+                }
+
+                ToggleRow {
+                    id: resultToggle
+                    width: parent.width
+                    text: "保存每题判分截图"
+                    onToggled: function (on) { Params.saveResultScreens = on }
+                }
+
+                ToggleRow {
+                    id: questionToggle
+                    width: parent.width
+                    text: "保存每题题目截图（排错用）"
+                    description: "识别漏字时只能靠它定位，判分页布局不同对不上"
+                    onToggled: function (on) { Params.saveQuestionScreens = on }
+                }
+
+                ToggleRow {
+                    id: scrollToggle
+                    width: parent.width
+                    text: "自动滚动到页末"
+                    description: "等 AI 作答完毕再往下滚，读回完整答案"
+                    onToggled: function (on) { Params.autoScroll = on }
+                }
+
+                ToggleRow {
+                    id: topmostToggle
+                    width: parent.width
+                    text: "窗口置顶"
+                    description: "外壳压在其他窗口之上（立即生效）"
+                    onToggled: function (on) { Params.topmost = on }
+                }
+            }
+
+            // ---------- 配色 ----------
+            Card {
+                width: parent.width
+                spacing: 8
+
+                Text {
+                    text: "配色（写入 params.json 的 ui_theme）"
+                    color: Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                }
+
+                // 用 RowLayout 而不是 Row：色点宽度交给布局均分，五套时代
+                // 手算 `(parent.width - 间距) / n` 只要差几像素，第五个就会被
+                // 卡片右缘切掉（真机截图里真被切了）。
+                RowLayout {
+                    width: parent.width
+                    spacing: 8
+
+                    Repeater {
+                        model: Theme.keys
+
+                        delegate: Rectangle {
+                            readonly property bool selected: Params.themeKey === modelData
+
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 0
+                            height: 52
+                            radius: Theme.radiusSmall
+                            color: "transparent"
+                            border.width: selected ? 2 : 1
+                            border.color: selected ? Theme.accent : Theme.border
+
+                            Column {
+                                anchors.centerIn: parent
+                                spacing: 5
+
+                                // 双层色点：外圈主题底色、内圈强调色（light 与 ink
+                                // 的强调色都是 #4A9EFF，单层分不出哪套是浅色）
+                                Rectangle {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    width: 16
+                                    height: 16
+                                    radius: 8
+                                    color: Theme.palette[modelData].bg
+                                    border.width: 1
+                                    border.color: Theme.palette[modelData].border
+
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: 7
+                                        height: 7
+                                        radius: 3.5
+                                        color: Theme.palette[modelData].accent
+                                    }
+                                }
+
+                                Text {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: Theme.labels[modelData]
+                                    color: selected ? Theme.text : Theme.muted
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontSmall
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: Params.themeKey = modelData
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

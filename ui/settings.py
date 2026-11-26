@@ -92,14 +92,14 @@ def read_params(path):
     return data if isinstance(data, dict) else {}
 
 
-def save_window_state(path, bounds):
-    """只更新 `ui_window` 一个键，其余键原样保留后原子替换。
+def write_params(path, updates):
+    """把 `updates` 合并进 params.json 后原子替换，其余键原样保留。
 
-    失败不抛：窗口几何存不上下次回中即可，不值得为它挡启动或关窗。
-    返回错误描述，成功返回 None。
+    读-改-写 + 临时文件替换，与 Tk 的 `_write_params` 同一口径；失败不抛，
+    返回错误描述（成功返回 None）——参数存不下不值得挡启动或关窗。
     """
     data = read_params(path)
-    data[PARAM_KEY] = dict(bounds)
+    data.update(updates)
     tmp = path + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
@@ -112,6 +112,15 @@ def save_window_state(path, bounds):
             pass
         return str(e)
     return None
+
+
+def save_window_state(path, bounds):
+    """只更新 `ui_window` 一个键，其余键原样保留后原子替换。
+
+    失败不抛：窗口几何存不上下次回中即可，不值得为它挡启动或关窗。
+    返回错误描述，成功返回 None。
+    """
+    return write_params(path, {PARAM_KEY: dict(bounds)})
 
 
 def load_window_state(path, screen):

@@ -1,20 +1,24 @@
 # -*- coding: utf-8 -*-
-"""Qt 外壳引导（V4 S5.1 起，S5.2 加主题，S5.3 加预览画布）。
+"""Qt 外壳引导（V4 S5.1 起，S5.2 加主题，S5.3 加预览画布，S5.4 加四页）。
 
-当前做六件事，页面内容留给 5.4：
+当前做七件事：
 
 1. 起 `QGuiApplication`（不是 QApplication：目前没有 QtWidgets 控件，
    QGuiApplication 更轻，冷启少一截）；
-2. 从 `ui/qml/Main.qml` 载入窗口——路径按 `__file__` 定位，PyInstaller
+2. 建三个模型（`ParamsModel` / `LogModel` / `DeviceModel`）挂到根上下文，
+   QML 四页只读它们、只调它们的槽——状态不在控件里，切页（Loader 销毁
+   控件）也不会丢；
+3. 从 `ui/qml/Main.qml` 载入窗口——路径按 `__file__` 定位，PyInstaller
    onedir 打包后 QML 跟着 `ui/qml` 一起进包，S9 不用再改；
-3. 把 `params.json` 的 `ui_theme` 归一化后注入 QML（`initialThemeKey`），
+4. 把 `params.json` 的 `ui_theme` 归一化后注入 QML（`initialThemeKey`），
    由 `Main.qml` 写进 `Theme.current`——颜色本体只存在于 Theme.qml，
    Python 侧不抄一份色值；
-4. 套窗口状态：`params.json` 的 `ui_window`（上次关在哪、多大）与
-   `window_topmost`（Tk 时代就有的置顶键，两个外壳共用）；
-5. 启动真机预览：`ui/preview_source.py` 的后台线程截帧 → QML 里
-   `PreviewItem` 画（画布没接上、设备没连都只是少一块画面，不影响外壳）；
-6. 退出时把几何写回 `params.json`，与 Tk 的原子写同口径。
+5. 套窗口状态：`params.json` 的 `ui_window`（上次关在哪、多大）与
+   `window_topmost`（Tk 时代就有的置顶键，两个外壳共用）；设置页的置顶
+   开关改动时即时套上去；
+6. 启动真机预览：`ui/preview_source.py` 的后台线程截帧 → QML 里
+   `PreviewItem` 画；设备页连上哪台就把预览切到哪台；
+7. 退出时把几何与挂起的参数写回 `params.json`，与 Tk 的原子写同口径。
 
 打印的 `[qt] QML 载入 …s` 是给 S5 的「冷启首帧 < 1.5s」验收留的数。
 """
@@ -32,7 +36,8 @@ from PySide6.QtGui import QGuiApplication, QWindow         # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType  # noqa: E402
 
 import config                                              # noqa: E402
-from ui import preview_source, settings, theme             # noqa: E402
+from ui import (device_model, log_model, params_model,    # noqa: E402
+                preview_source, settings, theme)
 from ui.preview_item import PreviewItem                    # noqa: E402
 
 APP_TITLE = "大扫除小助手"
@@ -42,6 +47,40 @@ QML_MAIN = "Main.qml"
 # 预览画布给 QML 用的类型。模块注册必须在 engine.load 之前——测试里直接
 # 载 Main.qml 也吃这一行，所以放在模块级而不是在 run() 里。
 qmlRegisterType(PreviewItem, "CleanHelper", 1, 0, "PreviewItem")
+
+
+class ShellModels:
+    """三个 QObject 模型的持有者。
+
+    `setContextProperty` 不接管所有权：Python 侧必须自己留一份引用，
+    否则模型被 GC 后 QML 里的 `Params` / `Logs` / `Devices` 就成了野指针。
+    所以 `bind_models()` 把三者包在一个对象里交回调用方，由调用方活到退出。
+    """
+
+    __slots__ = ("params", "logs", "devices")
+
+    def __init__(self, params, logs, devices):
+        self.params = params
+        self.logs = logs
+        self.devices = devices
+
+
+def bind_models(engine, params_path=None, threaded=True, adb=None):
+    """建三个模型并挂到 QML 根上下文（`Params` / `Logs` / `Devices`）。
+
+    测试也走这里：`tests/test_qt_shell.py` 与 `tests/test_qt_pages.py` 都靠它
+    拿到与真机同一套模型，否则四页 QML 里一句 `Params.xxx` 就是 ReferenceError。
+    `threaded=False` 让 adb 在工作线程外同步跑（测试不想等 join）。
+    """
+    logs = log_model.LogModel()
+    params = params_model.ParamsModel(params_path or config.PARAMS_FILE)
+    devices = device_model.DeviceModel(log=logs.append, adb=adb, params=params,
+                                       threaded=threaded)
+    context = engine.rootContext()
+    context.setContextProperty("Params", params)
+    context.setContextProperty("Logs", logs)
+    context.setContextProperty("Devices", devices)
+    return ShellModels(params, logs, devices)
 
 
 def _qml_dir():
@@ -61,16 +100,48 @@ def _screen_area(window):
     return geo.x(), geo.y(), geo.width(), geo.height()
 
 
+# QML `ApplicationWindow` 的 `flags()` 里**不含**标题栏与三个系统按钮的 hint，
+# 而 `setFlags()` 是照传入的 flags 重建原生窗口的：原样回灌得到一个没有
+# 标题栏的窗口——真机实测 `WS_CAPTION` / `WS_SYSMENU` / `WS_MINIMIZEBOX` /
+# `WS_MAXIMIZEBOX` 四个位全为 0，右上角最小化 / 最大化 / 关闭一起消失。
+# 所以每次重建都得把这四个 hint 补回去。
+_WINDOW_CHROME = (Qt.WindowTitleHint | Qt.WindowSystemMenuHint
+                  | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+
+
+def _flags_for_topmost(window, on):
+    """算重建用的 flags：只改「置顶」这一位，标题栏那四个 hint 一律补齐。"""
+    flags = window.flags() | _WINDOW_CHROME
+    if on:
+        return flags | Qt.WindowStaysOnTopHint
+    return flags & ~Qt.WindowStaysOnTopHint
+
+
+def _rebuild_native(window, on):
+    """改置顶只能重建原生窗口，而重建会顺带丢掉几何与最大化状态，补回。"""
+    state = window.windowState()
+    geo = window.geometry()
+    window.setFlags(_flags_for_topmost(window, on))
+    window.resize(geo.width(), geo.height())
+    window.setPosition(geo.x(), geo.y())
+    window.show()
+    if state != Qt.WindowNoState:
+        window.setWindowState(state)
+
+
 def _apply_state(window, params_path):
     """把记下来的几何与置顶套到窗口上；记的位置已离屏就交给系统居中。"""
     w, h, x, y = settings.load_window_state(params_path, _screen_area(window))
+    topmost = bool(settings.read_params(params_path).get("window_topmost", False))
+    # 顺序要紧：setFlags 会重建原生窗口，重建会把刚设的尺寸位置抹掉，
+    # 所以先改标志、后套几何，最后再显示一次
+    if topmost:
+        window.setFlags(_flags_for_topmost(window, True))
     window.resize(w, h)
     if x is not None:
         window.setPosition(x, y)
-    topmost = bool(settings.read_params(params_path).get("window_topmost", False))
     if topmost:
-        window.setFlags(window.flags() | Qt.WindowStaysOnTopHint)
-        window.show()          # setFlags 会重建原生窗口，重新显示一次才看得见
+        window.show()
     print(f"[qt] 窗口 {w}x{h} 位置 {'居中' if x is None else f'({x}, {y})'} "
           f"置顶 {'开' if topmost else '关'}")
 
@@ -114,6 +185,26 @@ def _start_preview(window, app):
     return source
 
 
+def _follow_device(models, source):
+    """设备页连上哪台，预览就切到哪台。
+
+    必须走 `switch()`：它会改目标并叫醒预览线程，由线程自己重挑设备。
+    以前的 `stop() + set_serial() + start()` 要在 GUI 线程 join 预览线程
+    （它可能正卡在一次 adb screencap 里），点“连接”后窗口要僵最多 1 秒。
+    """
+    if source is None:
+        return
+    models.devices.serialSelected.connect(source.switch)
+
+
+def _apply_topmost(window, on):
+    """切置顶。`setFlag` 会重建原生窗口，标志与几何都得按 `_rebuild_native` 补。"""
+    flag = Qt.WindowStaysOnTopHint
+    if bool(window.flags() & flag) == bool(on):
+        return
+    _rebuild_native(window, bool(on))
+
+
 def run(argv=None):
     """进程入口（`main.py --qt` 调这里）。返回进程退出码。"""
     argv = list(sys.argv if argv is None else argv)
@@ -125,6 +216,9 @@ def run(argv=None):
     started = time.perf_counter()
     app = QGuiApplication(argv)
     engine = QQmlApplicationEngine()
+    models = bind_models(engine)
+    models.params.saveFailed.connect(
+        lambda message: models.logs.append("参数保存失败：%s" % message))
     current_theme = _load_theme(config.PARAMS_FILE)
     engine.rootContext().setContextProperty("initialThemeKey", current_theme)
     engine.load(QUrl.fromLocalFile(os.path.join(_qml_dir(), QML_MAIN)))
@@ -136,6 +230,16 @@ def run(argv=None):
 
     window = engine.rootObjects()[0]
     _apply_state(window, config.PARAMS_FILE)
-    _start_preview(window, app)
+    source = _start_preview(window, app)
+    _follow_device(models, source)
+    models.params.topmostChanged.connect(
+        lambda: _apply_topmost(window, models.params.topmost))
     app.aboutToQuit.connect(lambda: _remember_state(window, config.PARAMS_FILE))
+    # 挂起的参数改动（800ms 还没到）与 scrcpy 子进程都在退出前收尾
+    app.aboutToQuit.connect(models.params.flush)
+    app.aboutToQuit.connect(models.devices.stop)
+
+    models.logs.append("[qt] 外壳已就绪：设备 / 答题 / 日志 / 设置四页（S5.4）")
+    # 启动即刷新一次设备列表：Tk 时代也是这个节奏，用户不用先点刷新
+    models.devices.refresh()
     return app.exec()

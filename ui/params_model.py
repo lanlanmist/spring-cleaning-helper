@@ -1,0 +1,348 @@
+# -*- coding: utf-8 -*-
+"""参数模型（V4 S5.4）：QML 四页与 params.json 之间的双向绑定。
+
+Tk 侧是"控件值即真相"——要用参数就去读控件；QML 的控件是临时对象，Loader
+一换页就销毁，所以真相必须先落在 Python 这一侧。本模块就是那份真相：
+
+    载入 → 校验/夹取 → 暴露成 Qt 属性 → 改动攒 800ms → 原子写回
+
+写回只碰**受管键**（界面管得到的 13 个），`ocr_engine`、`ui_window` 这类手调项
+原样保留——与 Tk 的 `_write_params` 同口径，两个外壳交替启动不会互相抹键。
+
+为什么防抖用单发 QTimer 重启而不是攒队列：连续拖动滑条时只有最后一次落盘，
+这正是 `app_state.PARAMS_SAVE_DEBOUNCE_MS` 那 800ms 的含义（与 Tk 共用常量，
+不各写一份数字）。
+
+类型容错：params.json 是给人手改的，值可能是字符串、null、越界整数。
+- **载入时只归一化不覆写**：手改的 `question_limit: 999` 比滑条量程大，界面
+  按滑条上限显示，但文件里那 999 不动（“回退值不得回写配置”）；只有用户
+  真的改了该键才重新接管。
+- 真正认不出的值（`"abc"`）同样不覆写：记进 `_invalid`，写入时跳过该键。
+"""
+
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
+
+from app_state import PARAMS_SAVE_DEBOUNCE_MS
+from config import (APP_VERSION, DEFAULT_AI_WAIT_MS, DEFAULT_CLICK_RESPONSE_MS,
+                    DEFAULT_QUESTION_LIMIT, DEFAULT_SCROLL_SETTLE_MS,
+                    DEFAULT_SCRCPY_OPTIONS, DEFAULT_STEP_MS, SCRCPY_OPTIONS)
+from ui import settings, theme
+
+PROMPT_KEY = "prompt"
+THEME_KEY = "ui_theme"
+SCRCPY_KEY = "scrcpy_options"
+
+# (属性名, params 键, 默认值, 下限, 上限)；量程与 QML 滑条一致，越界一律夹住
+INT_FIELDS = (
+    ("aiWait", "delay_ai_wait_ms", DEFAULT_AI_WAIT_MS, 3000, 60000),
+    ("clickResponse", "delay_click_response_ms", DEFAULT_CLICK_RESPONSE_MS,
+     200, 10000),
+    ("step", "delay_step_ms", DEFAULT_STEP_MS, 50, 3000),
+    ("scrollSettle", "delay_scroll_settle_ms", DEFAULT_SCROLL_SETTLE_MS,
+     200, 10000),
+    ("questionLimit", "question_limit", DEFAULT_QUESTION_LIMIT, 1, 200),
+)
+
+# (属性名, params 键, 默认值)；默认值与 Tk 的 _load_params 逐项一致
+BOOL_FIELDS = (
+    ("saveRecords", "save_session_records", True),
+    ("saveResultScreens", "save_result_screens", False),
+    ("saveQuestionScreens", "save_question_screens", False),
+    ("autoScroll", "auto_scroll_bottom", False),
+    ("topmost", "window_topmost", False),
+)
+
+# params 键 → 该键变化时该发的信号名（QML 的 notify 靠它逐项刷新）
+_SIGNALS = {
+    "delay_ai_wait_ms": "aiWaitChanged",
+    "delay_click_response_ms": "clickResponseChanged",
+    "delay_step_ms": "stepChanged",
+    "delay_scroll_settle_ms": "scrollSettleChanged",
+    "question_limit": "questionLimitChanged",
+    "save_session_records": "saveRecordsChanged",
+    "save_result_screens": "saveResultScreensChanged",
+    "save_question_screens": "saveQuestionScreensChanged",
+    "auto_scroll_bottom": "autoScrollChanged",
+    "window_topmost": "topmostChanged",
+}
+
+
+def _parse_int(value, default):
+    """只接受能无损转成 int 的值；认不出时返回 (default, False)。"""
+    if isinstance(value, bool) or value is None:
+        return default, False
+    if isinstance(value, int):
+        return value, True
+    if isinstance(value, float) and value.is_integer():
+        return int(value), True
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        return int(value.strip()), True
+    return default, False
+
+
+def _clamp(number, low, high):
+    return max(low, min(high, number))
+
+
+def _parse_bool(value, default):
+    """字符串 "false"/"0"/空串都按假；认不出的类型返回 (default, False)。"""
+    if isinstance(value, bool):
+        return value, True
+    if isinstance(value, (int, float)):
+        return bool(value), True
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("true", "1", "yes", "on"):
+            return True, True
+        if text in ("false", "0", "no", "off", ""):
+            return False, True
+    return default, False
+
+
+# 量程表放在类外：属性 setter 要按它夹取，类体里引用模块常量比引用自身属性稳
+_INT_BOUNDS = {key: (low, high) for _n, key, _d, low, high in INT_FIELDS}
+
+
+class ParamsModel(QObject):
+    """params.json 的 Qt 侧真相。属性名是给 QML 的短名，键名保持文件里的原样。"""
+
+    changed = Signal(str)        # 受管键变化（键名），给日志与调试用
+    saved = Signal()             # 落盘成功
+    saveFailed = Signal(str)     # 落盘失败（错误描述）
+
+    aiWaitChanged = Signal()
+    clickResponseChanged = Signal()
+    stepChanged = Signal()
+    scrollSettleChanged = Signal()
+    questionLimitChanged = Signal()
+    promptChanged = Signal()
+    themeKeyChanged = Signal()
+    topmostChanged = Signal()
+    saveRecordsChanged = Signal()
+    saveResultScreensChanged = Signal()
+    saveQuestionScreensChanged = Signal()
+    autoScrollChanged = Signal()
+    scrcpyOptionsChanged = Signal()
+
+    def __init__(self, path, parent=None, interval=PARAMS_SAVE_DEBOUNCE_MS):
+        super().__init__(parent)
+        self._path = path
+        self._data = {}
+        self._invalid = set()      # 文件里有、但认不出的键；写回时跳过
+        self._theme = theme.DEFAULT_THEME
+        self._scrcpy = []
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(int(interval))
+        self._timer.timeout.connect(self.flush)
+        self.reload(notify=False)
+
+    # ------------------------------------------------------------------
+    # 载入与写回
+    # ------------------------------------------------------------------
+    def reload(self, notify=True):
+        """重新读文件（手改 params.json 后调一次即可）。
+
+        越界值保留原值（界面自己按量程显示），认不出的值记进 `_invalid`，
+        写回时跳过——两条都是为了不把人的手改抹成默认值。
+        """
+        raw = settings.read_params(self._path)
+        self._invalid = set()
+        for _name, key, default, _low, _high in INT_FIELDS:
+            number, ok = _parse_int(raw.get(key), default)
+            if not ok and key in raw:
+                self._invalid.add(key)
+            self._data[key] = number
+        for _name, key, default in BOOL_FIELDS:
+            flag, ok = _parse_bool(raw.get(key), default)
+            if not ok and key in raw:
+                self._invalid.add(key)
+            self._data[key] = flag
+        prompt = raw.get(PROMPT_KEY)
+        self._data[PROMPT_KEY] = prompt if isinstance(prompt, str) else ""
+        if not isinstance(prompt, str) and PROMPT_KEY in raw:
+            self._invalid.add(PROMPT_KEY)
+        self._theme = theme.from_params(raw)
+        if THEME_KEY in raw and raw.get(THEME_KEY) != self._theme:
+            self._invalid.add(THEME_KEY)
+        picked = raw.get(SCRCPY_KEY)
+        if not isinstance(picked, list):
+            picked = list(DEFAULT_SCRCPY_OPTIONS)
+            if SCRCPY_KEY in raw:
+                self._invalid.add(SCRCPY_KEY)
+        self._scrcpy = [opt["key"] for opt in SCRCPY_OPTIONS
+                        if opt["key"] in picked]
+        if notify:
+            self._notify_all()
+
+    def updates(self):
+        """要写进 params.json 的受管键（prompt 去尾空白；`_invalid` 不参与）。"""
+        data = dict(self._data)
+        data[PROMPT_KEY] = self._data[PROMPT_KEY].strip()
+        data[THEME_KEY] = self._theme
+        data[SCRCPY_KEY] = list(self._scrcpy)
+        data["app_version"] = APP_VERSION
+        for key in self._invalid:
+            data.pop(key, None)
+        return data
+
+    @Slot()
+    def flush(self):
+        """立即落盘（关窗 / 切页 / Tk 那边要读之前调）。"""
+        self._timer.stop()
+        error = settings.write_params(self._path, self.updates())
+        if error:
+            self.saveFailed.emit(error)
+        else:
+            self.saved.emit()
+
+    @Slot()
+    def reloadFromDisk(self):
+        """给 QML 的槽：外部改了文件后重新载入。"""
+        self.reload()
+
+    def _touch(self, key):
+        """记一次改动：通知、发 changed、把 800ms 防抖重新计时。"""
+        self.changed.emit(key)
+        self._timer.start()
+
+    def _set_int(self, key, value):
+        low, high = _INT_BOUNDS[key]
+        number, _ok = _parse_int(value, self._data[key])
+        new = _clamp(number, low, high)
+        if new == self._data[key]:
+            self._invalid.discard(key)     # 用户确认了这个值，可以重新接管
+            return
+        self._data[key] = new
+        self._invalid.discard(key)
+        getattr(self, _SIGNALS[key]).emit()
+        self._touch(key)
+
+    def _set_bool(self, key, value):
+        new, _ok = _parse_bool(value, self._data[key])
+        if new == self._data[key]:
+            self._invalid.discard(key)
+            return
+        self._data[key] = new
+        self._invalid.discard(key)
+        getattr(self, _SIGNALS[key]).emit()
+        self._touch(key)
+
+    # ------------------------------------------------------------------
+    # 属性：数值
+    # ------------------------------------------------------------------
+    # 类体里定义的小工具：QML 要的是 notify 信号对象，所以按名字取类命名空间里
+    # 已经定义好的信号（这时 ParamsModel 这个名字还没绑，不能用 getattr 绕）
+    def _int_prop(key, signal):
+        return Property(int,
+                        lambda self: self._data[key],
+                        lambda self, v: self._set_int(key, v),
+                        notify=signal)
+
+    def _bool_prop(key, signal):
+        return Property(bool,
+                        lambda self: self._data[key],
+                        lambda self, v: self._set_bool(key, v),
+                        notify=signal)
+
+    aiWait = _int_prop("delay_ai_wait_ms", aiWaitChanged)
+    clickResponse = _int_prop("delay_click_response_ms", clickResponseChanged)
+    step = _int_prop("delay_step_ms", stepChanged)
+    scrollSettle = _int_prop("delay_scroll_settle_ms", scrollSettleChanged)
+    questionLimit = _int_prop("question_limit", questionLimitChanged)
+
+    saveRecords = _bool_prop("save_session_records", saveRecordsChanged)
+    saveResultScreens = _bool_prop("save_result_screens",
+                                   saveResultScreensChanged)
+    saveQuestionScreens = _bool_prop("save_question_screens",
+                                     saveQuestionScreensChanged)
+    autoScroll = _bool_prop("auto_scroll_bottom", autoScrollChanged)
+    topmost = _bool_prop("window_topmost", topmostChanged)
+
+    # ------------------------------------------------------------------
+    # 属性：文本 / 主题 / scrcpy 选项
+    # ------------------------------------------------------------------
+    def _get_prompt(self):
+        return self._data[PROMPT_KEY]
+
+    def _set_prompt(self, value):
+        text = "" if value is None else str(value)
+        if text == self._data[PROMPT_KEY]:
+            self._invalid.discard(PROMPT_KEY)
+            return
+        self._data[PROMPT_KEY] = text
+        self._invalid.discard(PROMPT_KEY)
+        self.promptChanged.emit()
+        self._touch(PROMPT_KEY)
+
+    prompt = Property(str, _get_prompt, _set_prompt, notify=promptChanged)
+
+    def _get_theme(self):
+        return self._theme
+
+    def _set_theme(self, value):
+        new = theme.normalize(value)
+        if new == self._theme:
+            self._invalid.discard(THEME_KEY)
+            return
+        self._theme = new
+        self._invalid.discard(THEME_KEY)
+        self.themeKeyChanged.emit()
+        self._touch(THEME_KEY)
+
+    themeKey = Property(str, _get_theme, _set_theme, notify=themeKeyChanged)
+
+    def _get_scrcpy(self):
+        return list(self._scrcpy)
+
+    scrcpyOptions = Property(list, _get_scrcpy, notify=scrcpyOptionsChanged)
+
+    def _get_choices(self):
+        """连接时可勾的全部选项（键 + 中文名），QML 直接 Repeater。"""
+        return [{"key": opt["key"], "label": opt["label"]}
+                for opt in SCRCPY_OPTIONS]
+
+    scrcpyChoices = Property(list, _get_choices, constant=True)
+
+    @Slot(str, result=bool)
+    def scrcpyOn(self, key):
+        """给 QML 的槽：固定住返回类型，绑定不用猜 JS 类型。
+
+        注意：只读这里不会建立依赖，QML 里要接 `scrcpyOptions` 触发刷新。
+        """
+        return key in self._scrcpy
+
+    @Slot(str, bool)
+    def setScrcpyOption(self, key, on):
+        known = any(opt["key"] == key for opt in SCRCPY_OPTIONS)
+        if not known:
+            return
+        enabled = bool(on)
+        if enabled == (key in self._scrcpy):
+            return
+        if enabled:
+            self._scrcpy.append(key)
+        else:
+            self._scrcpy.remove(key)
+        # 按 SCRCPY_OPTIONS 的固定顺序排：勾选先后不同但落盘结果一致，
+        # params.json 的 diff 才只反映“改了什么”
+        order = [opt["key"] for opt in SCRCPY_OPTIONS]
+        self._scrcpy.sort(key=order.index)
+        self._invalid.discard(SCRCPY_KEY)
+        self.scrcpyOptionsChanged.emit()
+        self._touch(SCRCPY_KEY)
+
+    # ------------------------------------------------------------------
+    def scrcpyFlags(self):
+        """把勾选项翻译成 (scrcpy 参数, adb shell 步骤, 文案列表)。"""
+        picked = [opt for opt in SCRCPY_OPTIONS if opt["key"] in self._scrcpy]
+        flags = tuple(f for opt in picked for f in opt["scrcpy"])
+        steps = tuple(s for opt in picked for s in opt["shell"])
+        return flags, steps, [opt["label"] for opt in picked]
+
+    def _notify_all(self):
+        for signal_name in _SIGNALS.values():
+            getattr(self, signal_name).emit()
+        self.promptChanged.emit()
+        self.themeKeyChanged.emit()
+        self.scrcpyOptionsChanged.emit()

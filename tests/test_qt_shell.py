@@ -7,18 +7,21 @@
 
 import json
 import os
+import shutil
 import tempfile
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
-    from PySide6.QtCore import QUrl
+    from PySide6.QtCore import Qt, QUrl
     from PySide6.QtGui import QGuiApplication, QWindow
     from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
 
     import ui.app as qt_app
     from ui import settings, theme
+
+    import config
 
     HAVE_QT = True
 except ImportError:          # pragma: no cover - 只在没装 PySide6 时走
@@ -32,6 +35,20 @@ def cleanup_dir(path):
     os.rmdir(path)
 
 
+def bind_temp_models(engine):
+    """给 engine 注入 Params / Logs / Devices，params 指向一份临时副本。
+
+    S5.4 起的 Main.qml 会懒加载四页，而四页里每一句 `Params.xxx` / `Logs.xxx`
+    都是上下文属性：不注入就是 `Cannot read property of null` 的一串警告。
+    用副本是为了测试不把仓库里的 params.json 改写掉。返回 (models, tmp)。
+    """
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, "params.json")
+    shutil.copy(config.PARAMS_FILE, path)
+    # threaded=False：设备动作同步跑，测试不等工作线程
+    return qt_app.bind_models(engine, path, threaded=False), tmp
+
+
 @unittest.skipUnless(HAVE_QT, "未安装 PySide6")
 class MainQmlTest(unittest.TestCase):
     @classmethod
@@ -39,6 +56,8 @@ class MainQmlTest(unittest.TestCase):
         # QGuiApplication 全局只能有一个；多次 discover 时复用已有的
         cls.app = QGuiApplication.instance() or QGuiApplication([])
         cls.engine = QQmlApplicationEngine()
+        # 模型要活着：setContextProperty 不接管所有权，放局部变量会被 GC
+        cls.models, cls.tmp = bind_temp_models(cls.engine)
         mc = os.path.join(qt_app._qml_dir(), qt_app.QML_MAIN)
         assert os.path.isfile(mc), mc
         cls.engine.load(QUrl.fromLocalFile(mc))
@@ -48,6 +67,7 @@ class MainQmlTest(unittest.TestCase):
         for win in cls.engine.rootObjects():
             win.setVisible(False)
         cls.engine.deleteLater()
+        cleanup_dir(cls.tmp)
 
     def setUp(self):
         roots = self.engine.rootObjects()
@@ -92,6 +112,51 @@ class MainQmlTest(unittest.TestCase):
         if x is not None:           # offscreen 屏下 setPosition 不一定生效
             self.assertEqual((self.win.x(), self.win.y()), (x, y))
 
+    def test_topmost_rebuild_keeps_caption_hints(self):
+        """置顶开关要重建原生窗口：重建用的 flags 必须带标题栏与三个按钮。
+
+        `ApplicationWindow.flags()` 里没有这四个 hint，原样回灌在 Windows
+        上做出来的窗口 WS_CAPTION / WS_SYSMENU / WS_MINIMIZEBOX /
+        WS_MAXIMIZEBOX 全为 0——右上角三个按钮凭空消失。
+        """
+        chrome = (Qt.WindowTitleHint | Qt.WindowSystemMenuHint
+                  | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+        on = qt_app._flags_for_topmost(self.win, True)
+        self.assertTrue(on & Qt.WindowStaysOnTopHint)
+        self.assertEqual(on & chrome, chrome)
+        off = qt_app._flags_for_topmost(self.win, False)
+        self.assertFalse(off & Qt.WindowStaysOnTopHint)
+        self.assertEqual(off & chrome, chrome)
+
+    def test_apply_state_with_topmost_keeps_geometry(self):
+        """置顶启动时先重建再套几何：尺寸不能因为重建退回默认值。"""
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(cleanup_dir, tmp)
+        path = os.path.join(tmp, "params.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"window_topmost": True,
+                       "ui_window": {"x": 50, "y": 60, "w": 1000, "h": 700}},
+                      f, ensure_ascii=False)
+        try:
+            qt_app._apply_state(self.win, path)
+            self.assertTrue(self.win.flags() & Qt.WindowStaysOnTopHint)
+            area = qt_app._screen_area(self.win)
+            w, h, _, _ = settings.restore(
+                {"x": 50, "y": 60, "w": 1000, "h": 700}, area)
+            self.assertEqual((self.win.width(), self.win.height()), (w, h))
+        finally:
+            qt_app._apply_topmost(self.win, False)
+
+    def test_apply_topmost_keeps_geometry(self):
+        """置顶来回切：重建后宽高不变（最小化/最大化按钮也不能掉）。"""
+        before = (self.win.width(), self.win.height())
+        qt_app._apply_topmost(self.win, True)
+        self.app.processEvents()
+        self.assertEqual((self.win.width(), self.win.height()), before)
+        qt_app._apply_topmost(self.win, False)
+        self.app.processEvents()
+        self.assertEqual((self.win.width(), self.win.height()), before)
+
     def test_remember_state_writes_ui_window(self):
         """关窗时把几何写回 params，别的键不丢。"""
         tmp = tempfile.mkdtemp()
@@ -118,6 +183,7 @@ class ThemeAndComponentsTest(unittest.TestCase):
         cls.engine = QQmlApplicationEngine()
         # 每个 engine 的 QML 单例是各自一份，所以这里注入的主题不会污染 MainQmlTest
         cls.engine.rootContext().setContextProperty("initialThemeKey", "green")
+        cls.models, cls.tmp = bind_temp_models(cls.engine)
         cls.engine.load(QUrl.fromLocalFile(
             os.path.join(qt_app._qml_dir(), qt_app.QML_MAIN)))
         roots = cls.engine.rootObjects()
@@ -128,6 +194,7 @@ class ThemeAndComponentsTest(unittest.TestCase):
         for win in cls.engine.rootObjects():
             win.setVisible(False)
         cls.engine.deleteLater()
+        cleanup_dir(cls.tmp)
 
     def setUp(self):
         if self.win is None:

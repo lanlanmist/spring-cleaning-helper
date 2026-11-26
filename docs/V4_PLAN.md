@@ -670,6 +670,83 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
   `--qt` 首跑 **11.05s**（QML 缓存冷：新 `Main.qml` + 新注册类型首次编译，不是退化）、
   复测 **1.26s / 1.99s**，预览连接 **1.87s / 2.61s**，Tk 预热 **0.56~0.61s**
 
+#### 5.4 四页（`v4-s5-four-pages`，2026-11-26）
+
+- **参数真相不在控件里**：页面被 `Loader` 切走就销毁，所以状态全搬到三个 QObject——
+  `ParamsModel`（13 个受管键 + 主题 + scrcpy 勾选）、`LogModel`（800 行上限）、
+  `DeviceModel`（列表 / 选中 / busy / 连接），由 `ui.app.bind_models()` 挂到根上下文
+  （`Params` / `Logs` / `Devices`）。**`setContextProperty` 不接管所有权**：返回值必须由
+  调用方活到退出，否则模型被 GC、QML 那边拿到的是 null——实测漏接时的症状就是一串
+  `Cannot read property 'xxx' of null`，且不崩、只是每句绑定都失效，很难第一次就看出来
+- **单向拉取 + 单向写回**，不用 `value: Params.xxx`：用户拖一下滑条就把绑定打断了（绑定
+  被赋值后失效），所以页面用 `pull()`（`Component.onCompleted` + `Connections { onChanged }`）
+  把模型值压回控件，控件回调只写模型；每处回填都带等值判断，否则 TextArea 会把光标弹回开头
+- **800ms 防抖 + 原子写**：单发 `QTimer` 每次 setter 重启，到点读-改-写 + `.tmp` +
+  `os.replace`，**只写受管 13 键**，`ocr_engine` / `ui_window` 这类手调键原样保留；
+  越界值（如 999）保留原值不回写，认不出的值进 `_invalid` 写入时跳过——与 S5.2c 的
+  “归一化回退值不得回写”同一条纪律
+- **`Loader` 按页懒加载**：`Main.qml` 只留 NavRail + Loader + 常驻预览栏，`source` 换成字符串
+  才会编译那一页；首帧只编译设备页，实测 **1.16~1.21s**（S5.2 组件预览页时代 1.29s 热 /
+  1.58s 冷，2.36s 那次是改了 QML 后的冷缓存首跑）。S5.2 的组件预览页整份删除，
+  七个组件的实例化断言改由 `test_qt_shell.ThemeAndComponentsTest` 直接编译组件文件保证
+- **设备页**：`DeviceModel.refresh()` / `connectTo()` 走 `qt-device` 工作线程（adb 是子进程，
+  `devices -l` 要 1.3s、连接还要多跑几次 shell 与 scrcpy）；日志用 `_note_requested` 信号
+  转回 GUI 线程再写（LogModel 不许跨线程改）；连接成功发 `serialSelected`，`ui/app.py`
+  收到后 `preview_source.switch(serial)`——只改目标并叫醒线程，由线程自己重挑设备
+  （为什么不能 `stop()` 再 `start()`，见下面的排查结论四）
+- **答题页**：prompt 是唯一“每次敲键都写回”的控件，正好吃 800ms 防抖；两个运行按钮
+  **故意禁用**——`start_automation` 还要求 AI 标定三项（页面 ROI / 输入框 / 发送键），
+  框选器排在 S5.5，现在放一个能点但只会报错的按钮比禁用更糟
+- **日志页**：进页面先按 `Logs.lines` 铺一遍，之后靠 `appended` / `cleared` 追；
+  行数上限从 `Logs.maxLines` 读，与 `LogPanel` 的默认值同源（测试断言两个数字相等）
+- **设置页**：5 个滑条（3000~60000 / 200~10000 / 50~3000 / 200~10000 / 1~200）+ 5 个开关 +
+  5 个色点；点色点写 `Params.themeKey` → `Main.qml` 的 `Connections` 把它转成 `Theme.setKey`，
+  800ms 后落盘 `params.ui_theme`；置顶开关走 `topmostChanged` → `_rebuild_native()`
+  （重建用的标志里必须带标题栏四个 hint，见排查结论三）
+- **两个真机才暴露的布局坑**（offscreen 与单测都发现不了）：
+  1. 日志页的 `Loader` 只分到 575px，预览栏涨到 485——`RowLayout` 会把富余宽度分给**没声明
+     上限**的那一列，而日志页内容（一个 `LogPanel`）的隐含宽度只有 323。修法是给预览列
+     显式 `minimumWidth/maximumWidth: 272`，四页实测 788 / 272 一致
+  2. 配色卡用 `Row` + 手算 `(parent.width - 间距) / n`，差几个像素第五个色点就被卡片右缘
+     切掉（实拍可见）。改用 `RowLayout` + 每个委托 `Layout.fillWidth`，宽度交给布局均分
+- **排查结论一：`Repeater` 委托的 QObject 父对象是 None**。只有 `parentItem` 指向容器，
+  `findChildren(QObject)` 整批看不见（设备页 6 个 scrcpy 开关“消失”就是这么来的，
+  实际 `count=6` 且 `itemAt(0)` 非空）。测试里的按类型捞控件必须走 `childItems()` 递归
+- **排查结论二：真窗口下不能用 `QTest.qWait` 驱动翻页**。`qWait` 把事件循环握在自己手里，
+  一旦某次重绘/布局没回来，Windows 5 秒就判「未响应」，而且 GIL 被占着连看门狗线程都
+  跑不动（八秒看门狗一次没触发）。验收改成**从进程外部驱动**：`SetCursorPos` +
+  `mouse_event` 点导航栏、`IsHungAppWindow` 判定、PIL `ImageGrab` 截屏——四页逐页
+  `未响应=False`，产品路径从未卡过（`main.py --qt` 里没有 `qWait`，也没有 `grabWindow`）
+- **排查结论三：`setFlag` 重建原生窗口会把标题栏一起丢掉**（用户报的「最大化最小化
+  关闭按钮都没了」）。QML `ApplicationWindow` 的 `flags()` 里**不含** `WindowTitleHint /
+  WindowSystemMenuHint / WindowMinMaxButtonsHint / WindowCloseButtonHint`，
+  `setFlags(window.flags() | Qt.WindowStaysOnTopHint)` 把这套标志原样回灌，重建出来的
+  窗口在 Windows 上 `WS_CAPTION / WS_SYSMENU / WS_MINIMIZEBOX / WS_MAXIMIZEBOX` 四个位
+  **全为 0**。更麻烦的是 `_apply_state` 也走这条路：`window_topmost` 一旦是 true，
+  **每次启动**都丢标题栏。修法：`_WINDOW_CHROME` 四个 hint 每次重建都补齐；顺序也改成
+  先 `setFlags` 再 `resize/setPosition`（重建会把刚设的几何抹掉），并回补最大化状态。
+  实测（进程外部读 `GWL_STYLE`，同一构建只差一个开关）：修前 `topmost=on` 得
+  `0x-69FC0000`（四按钮全无），修后与 `topmost=off` 完全一致 `0x-69310000`；运行中连切
+  三次置顶，样式、几何（1180x800）、置顶位每次都正确，`IsHungAppWindow` 全程 False
+- **排查结论四：换设备不能在 GUI 线程 join 预览线程**。`_follow_device` 原来是
+  `stop(timeout=1.0)` → `set_serial` → `start`，而预览线程可能正卡在一次 `adb screencap`
+  里，于是设备页点「连接」后 GUI 线程最多停 1 秒（外部 300ms 量法命中 2/60 次）。
+  改成 `PreviewSource.switch()`：只改目标 + 置 `_wake` 事件，线程在下一个循环自己重新
+  `_attach`；顺带修掉「线程自己退出后 `start()` 因 `_thread` 不为 None 而永不重启」
+  （判断改用 `running`）。实测（真窗口 + 100ms `QTimer` 打点，接线顺序与 `run()` 一致）：
+  283 次 tick、**最大间隔 125ms**（首跑 110ms）、超过 300ms **0 次**，scrcpy 正常弹出
+  （`--stay-awake --turn-screen-off --max-fps 60 --video-bit-rate 16M`），
+  `IsHungAppWindow=False`
+- 验收：**490 tests OK**（+35：`test_qt_models.py` 18 条 + `test_qt_pages.py` 12 条 +
+  `test_qt_shell.py` 3 条 + `test_preview_item.py` 2 条）；
+  金标 rapid **8/8**、题干相似度 1.000；审计最近 3 批 **50 张**七项全 0；真机实拍四页
+  （设备页列出 `PCT_AL10 / 46HDU19821003257`、6 个 scrcpy 开关按 `params` 勾上 4 个、
+  右侧预览 1080x2310 真机画面；答题页 prompt 与 params 同源、两按钮禁用；日志页 2 行 +
+  800 行上限；设置页 5 滑条 / 5 开关 / 5 色点）；逐页点击 `IsHungAppWindow` 全 False；
+  真机连接 headless 复验 `1080x2310 / 密度 480`、scrcpy 参数 `--stay-awake
+  --turn-screen-off --max-fps 60 --video-bit-rate 16M`、设备设置 `svc power stayon usb` 成功；
+  退出时 `ui_window=(370,116,1180,800)` 落盘、18 个键一个不少
+
 ### S6 内置浏览器（功能 3）
 
 **存储与登录**：`QWebEngineProfile(persistentStoragePath=%LOCALAPPDATA%\CleanHelper\webprofile)` → cookie/localStorage 落盘，重启免登录。首启页列出 Kimi / DeepSeek / 豆包 / 通义千问 / 智谱清言 / 腾讯元宝 / 文心一言 / ChatGPT，点击即导航，记住上次站点。
@@ -848,6 +925,8 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s5-theme-light-default-b` | 2026-11-26 | 130 文件（**只补台账行**：自己这一行的 sha 由此后一个 git 提交携带，本行所在的 zip 无法自含自身 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-theme-light-default-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-theme-light-default-b` | 同上 |
 | `v4-s5-preview-canvas` | 2026-11-26 | 133 文件（S5.3：**预览画布**——`core/overlay.py` 140→200 行，抽出 8 个几何纯函数（`line_widths` / `band_box` / `ocr_polylines` / `slot_rows` / `slot_label_pos` / `click_marker` / `label_layout` / `dashed_segments`）供 PIL 与 QPainter 共用；新增 `ui/preview_item.py`（numpy→QImage 不转 PIL、`QQuickPaintedItem` 直画叠加层、`frameReady` 走 QueuedConnection）与 `ui/preview_source.py`（后台 5fps 抓帧、连续 3 次失败退出）；`ui/app.py` 模块级 `qmlRegisterType` + `_start_preview`；`Main.qml` 重写为 NavRail + 左组件页 + 右 272px 竖屏预览栏；新增 `tests/test_preview_item.py` 24 条；`docs` §4 补 5.3） | `_snapshots/v4-s5-preview-canvas.zip`（3228.2 KB，sha256 `937805d0…29f189`） | `v4-s5-preview-canvas` | 验收：**455 tests OK**（+24）；金标 rapid 8/8、相似度 1.000；审计最近 3 批 **50 张**七项全 0；真机窗口实拍右侧预览出现真机判分页（`frameSize` 1080x2310 与参考帧一致、268x600 唯一色 5978、MAE 7.2）；性能 numpy→QImage 3.37ms + 画到 272x604 5.30ms = 8.67ms（三次 8.03/8.67/9.88）vs 30fps 预算 33.3ms → PASS；两路径 IoU 合成整数坐标 ocr **1.0000**、真实页 ocr 0.8870 / click 0.8091（band/slot 是 2px 虚线，错一格就掉一半，不计）；release 同步 5 文件后 `--qt` 首跑 11.05s（QML 缓存冷）/ 复测 1.26~1.99s、预览连接 1.87~2.61s，Tk 0.56~0.61s；证据 `_snapshots/v4-s5-preview-canvas/`（report + t/gold/audit/parity/release_check/newlines + 真机图两张 + 对照图六张） |
 | `v4-s5-preview-canvas-b` | 2026-11-26 | 133 文件（**只补台账行**：自己这一行的 sha 由此后一个 git 提交携带，本行所在的 zip 无法自含自身 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-preview-canvas-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-preview-canvas-b` | 同上 |
+| `v4-s5-four-pages` | 2026-11-26 | 142 文件（S5.4：**四页**——新增 `ui/params_model.py` / `ui/log_model.py` / `ui/device_model.py` / `ui/qml/pages/{DevicePage,QuizPage,LogPage,SettingsPage}.qml`、`tests/test_qt_models.py`、`tests/test_qt_pages.py`；`Main.qml` 改成 NavRail + `Loader` 懒加载 + 常驻 272px 预览栏并删掉组件预览页；`ui/app.py` 新增 `bind_models()`、`_apply_state` 补置顶重建的标题栏 hint 与几何回补、`_follow_device` 改走 `switch()`；`ui/preview_source.py` 新增 `switch()`（换设备不再在 GUI 线程 join）并顺带修 `start()` 的重启判断；`tests/test_qt_shell.py` +3、`tests/test_preview_item.py` +2；`docs` §4 补 5.4） | `_snapshots/v4-s5-four-pages.zip`（3261.4 KB，sha256 `791f0866…2a5eb0`） | `v4-s5-four-pages` | 验收：**490 tests OK**（+35）；金标 rapid 8/8、相似度 1.000；审计最近 3 批 **50 张**七项全 0；首屏只编译设备页、QML 载入 1.16~1.21s；四页真机实拍（设备页列出 `PCT_AL10 / 46HDU19821003257` 与 6 个开关按 params 勾 4 个 + 预览 1080x2310；答题页 prompt 同源、按钮禁用；日志页 `LogPanel` 铺满 788；设置页 5 滑条 / 5 开关 / 5 色点完整）；修掉用户报的两个真缺陷：置顶重建丢标题栏（修前 `0x-69FC0000` 四按钮全 0 → 修后 `0x-69310000`，运行中连切三次样式/几何/置顶位都对）、点「连接」时 GUI 线程 join 预览线程（外部 300ms 量法 2/60 → 进程内 100ms 打点 283 次 tick、最大 125ms、>300ms 0 次），scrcpy 参数 `--stay-awake --turn-screen-off --max-fps 60 --video-bit-rate 16M`；退出落盘 `ui_window=(370,116,1180,800)`、18 键齐全；证据 `_snapshots/v4-s5-four-pages/`（report + t/gold/audit/qt_boot/style_topmost_on/topmost_live/connect_ui/newlines + 四页实拍五张） |
+| `v4-s5-four-pages-b` | 2026-11-26 | 142 文件（**只补台账行**：自己这一行的 sha 由此后一个 git 提交携带，本行所在的 zip 无法自含自身 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-four-pages-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-four-pages-b` | 同上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1076,9 +1155,13 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   + *5.3* `core/overlay` 抽出 8 个几何纯函数供 PIL / QPainter 共用（坐标只写一遍）；
     新增 `ui/preview_source.py` 后台 5fps 抓帧；`Main.qml` 加 272px 竖屏预览栏；
     `hooks.on_frame` 契约不动，`debug` 作为 `PreviewItem` 可选入参留给 S5.4
-- [ ] **S5.4 四页**：设备 / 答题 / 日志 / 设置；参数双向绑定 + 800ms 防抖写回；
-  主题切换接设置页并写 `params.ui_theme`；用 `Loader` 按页懒加载（压首屏 1.29s）；
-  删掉当前的组件预览页
+- [x] **S5.4 四页**（2026-11-26，`v4-s5-four-pages`）：设备 / 答题 / 日志 / 设置；
+  参数双向绑定 + 800ms 防抖写回；主题切换接设置页并写 `params.ui_theme`；
+  用 `Loader` 按页懒加载（首屏 1.16~1.21s）；删掉当前的组件预览页
+  - 与计划不同：页面内部依然叫“设备 / 答题 / 日志 / 设置”，但顶部导航改成了
+    左侧 72px 图标栏（空间留给右侧常驻预览）；`preview_source` 原来 `stop(1.0)` 再
+    `start` 换设备，S5.4 收尾改成 `switch()`（主线程不再 join）；置顶重建原生窗口时
+    必须补齐标题栏四个 hint，否则右上角三个按钮全没
 - [ ] **S5.5 切默认入口**：删 Tk 全套 + 80 行 QML 框选器顶上；`main.py` 默认走 Qt；
   复测冷启首帧（当前 1.58s 冷 / 1.29s 热，Packaged 后要 < 1.5s）
 - 之后：S6 内置浏览器（含 `core/answer/extract.py` 四层提取、稳定判定替代固定 15s）→

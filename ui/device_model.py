@@ -1,0 +1,257 @@
+# -*- coding: utf-8 -*-
+"""设备模型（V4 S5.4）：设备页的"刷新 / 连接 / 状态"。
+
+adb 是子进程调用：`devices -l` 要 1~3s，连接还要多跑几次 shell 与 scrcpy。
+放在 GUI 线程会把窗口卡住，所以本模块只做三件事：
+
+1. 工作线程里跑 adb（与 S5.3 预览线程同一套做法）；
+2. 结果用信号回 GUI 线程**再**改属性——QObject 的属性与 QML 绑定都只在
+   GUI 线程被摸；
+3. 连接成功后发 `serialSelected`，由 `ui/app.py` 转给预览源，避免"设备页
+   选了第二台、预览还在截第一台"。
+
+`threaded=False` 让工作同步执行，测试用它避免 join/超时的抖动。
+"""
+
+import threading
+
+from PySide6.QtCore import Property, QObject, Signal, Slot
+
+from adb_service import AdbError
+
+
+class DeviceModel(QObject):
+    """设备列表 + 当前选择 + 连接状态。"""
+
+    devicesChanged = Signal()
+    currentChanged = Signal()
+    statusChanged = Signal()
+    busyChanged = Signal()
+    connectedChanged = Signal()
+    serialSelected = Signal(str)      # 连接成功：序列号，交给预览源
+    # 工作线程 → GUI 线程（AutoConnection：跨线程自动排队、同线程直接调）
+    _refreshed = Signal(object)
+    _connected = Signal(str, str)     # serial, 状态文案
+    _error = Signal(str)
+    _note_requested = Signal(str)     # 工作线程记日志，转回 GUI 线程再写
+
+    def __init__(self, log=None, adb=None, params=None, threaded=True,
+                 parent=None):
+        super().__init__(parent)
+        self._log = log or (lambda text: None)
+        self._adb_instance = adb
+        self._params = params          # 连接时读 scrcpy 勾选项；None 就不追加
+        self._threaded = bool(threaded)
+        self._devices = []             # [{"serial","model","label"}]
+        self._current = -1
+        self._status = "未刷新"
+        self._busy = False
+        self._connected_flag = False
+        self._serial = ""
+        self._refreshed.connect(self._apply_refresh)
+        self._connected.connect(self._apply_connected)
+        self._error.connect(self._apply_error)
+        self._note_requested.connect(self._on_note)
+
+    # ------------------------------------------------------------------
+    # 属性
+    # ------------------------------------------------------------------
+    def _get_devices(self):
+        return list(self._devices)
+
+    devices = Property(list, _get_devices, notify=devicesChanged)
+
+    def _get_current(self):
+        return self._current
+
+    def set_current(self, index):
+        try:
+            value = int(index)
+        except (TypeError, ValueError):
+            value = -1
+        if value < -1 or value >= len(self._devices):
+            value = -1 if not self._devices else 0
+        if value == self._current:
+            return
+        self._current = value
+        self.currentChanged.emit()
+
+    currentIndex = Property(int, _get_current, set_current,
+                            notify=currentChanged)
+
+    def _get_status(self):
+        return self._status
+
+    status = Property(str, _get_status, notify=statusChanged)
+
+    def _get_busy(self):
+        return self._busy
+
+    busy = Property(bool, _get_busy, notify=busyChanged)
+
+    def _get_connected(self):
+        return self._connected_flag
+
+    connected = Property(bool, _get_connected, notify=connectedChanged)
+
+    def _get_serial(self):
+        return self._serial
+
+    serial = Property(str, _get_serial, notify=connectedChanged)
+
+    def currentDevice(self):
+        """当前选中的 (serial, model)；没选返回 None（测试与连接共用）。"""
+        if 0 <= self._current < len(self._devices):
+            item = self._devices[self._current]
+            return item["serial"], item["model"]
+        return None
+
+    # ------------------------------------------------------------------
+    # 动作
+    # ------------------------------------------------------------------
+    @Slot()
+    def refresh(self):
+        """刷新设备列表；正在忙就忽略（连点两下不该起两条 adb）。"""
+        if self._busy:
+            return
+        self._set_busy(True)
+        self._set_status("正在刷新设备…")
+        self._run(self._refresh_worker)
+
+    @Slot()
+    def connectTo(self):
+        """连接当前选中的设备：取分辨率/密度 → 追加系统设置 → 起 scrcpy。"""
+        if self._busy:
+            return
+        picked = self.currentDevice()
+        if picked is None:
+            self._log("请先刷新并选择设备。")
+            return
+        serial, model = picked
+        self._set_busy(True)
+        self._set_status("正在连接 %s…" % serial)
+        self._run(lambda: self._connect_worker(serial, model))
+
+    def stop(self):
+        """退出前收尾：scrcpy 子进程跟着 adb 服务一起放掉（daemon 线程不挡退出）。"""
+        adb = self._adb_instance
+        proc = getattr(adb, "_scrcpy_proc", None)
+        if proc is not None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+    # ------------------------------------------------------------------
+    # 工作线程
+    # ------------------------------------------------------------------
+    def _service(self):
+        if self._adb_instance is None:
+            from adb_service import AdbService
+            self._adb_instance = AdbService()
+        return self._adb_instance
+
+    def _run(self, target):
+        if self._threaded:
+            threading.Thread(target=target, daemon=True,
+                             name="qt-device").start()
+        else:
+            target()
+
+    def _refresh_worker(self):
+        try:
+            adb = self._service()
+            adb.ensure_adb()
+            devices = adb.list_devices()
+        except AdbError as e:
+            self._error.emit("刷新设备失败：%s" % e)
+            return
+        self._refreshed.emit(list(devices))
+
+    def _connect_worker(self, serial, model):
+        adb = self._service()
+        adb.serial = serial
+        try:
+            w, h = adb.get_resolution()
+            density = adb.get_density()
+        except AdbError as e:
+            adb.serial = None
+            self._error.emit("连接设备失败：%s" % e)
+            return
+
+        flags, steps, labels = (self._params.scrcpyFlags()
+                                if self._params is not None else ((), (), ()))
+        summary = " / ".join(labels) if labels else "未勾选，按 scrcpy 默认参数启动"
+        self._note("已连接 %s (%s)，分辨率 %dx%d，密度 %s。"
+                   % (model, serial, w, h, density))
+        self._note("附加设置：%s。" % summary)
+        for desc, err in adb.apply_shell_steps(steps):
+            self._note("设备设置失败（%s）：%s" % (desc, err) if err
+                       else "设备设置完成：%s" % desc)
+        try:
+            used = adb.launch_scrcpy(flags)
+        except AdbError as e:
+            self._note("scrcpy 未启动：%s" % e)
+        else:
+            self._note("scrcpy 镜像已启动（%s）。" % used)
+        self._connected.emit(
+            serial, "已连接: %s (%s)  %dx%d  密度 %s" % (model, serial, w, h,
+                                                        density))
+
+    def _note(self, text):
+        """工作线程里记日志：转成信号回 GUI 线程再写（LogModel 不许跨线程改）。"""
+        self._note_requested.emit(text)
+
+    # ------------------------------------------------------------------
+    # 回 GUI 线程
+    # ------------------------------------------------------------------
+    @Slot(str)
+    def _on_note(self, text):
+        self._log(text)
+
+    @Slot(object)
+    def _apply_refresh(self, devices):
+        self._set_busy(False)
+        ordered = sorted(devices, key=lambda d: d[0])
+        self._devices = [{"serial": s, "model": m,
+                          "label": "%s - %s" % (s, m)} for s, m in ordered]
+        self.devicesChanged.emit()
+        if self._devices:
+            self.set_current(0)
+            self._set_status("发现 %d 台设备" % len(self._devices))
+            self._log("发现 %d 台设备。" % len(self._devices))
+        else:
+            self.set_current(-1)
+            self._set_status("未发现设备")
+            self._log("未发现已授权的 adb 设备，请检查 USB 连接与调试开关。")
+
+    @Slot(str, str)
+    def _apply_connected(self, serial, status):
+        self._set_busy(False)
+        self._serial = serial
+        self._connected_flag = True
+        self.connectedChanged.emit()
+        self._set_status(status)
+        self._log(status + "。")
+        self.serialSelected.emit(serial)
+
+    @Slot(str)
+    def _apply_error(self, message):
+        self._set_busy(False)
+        if not message:
+            return
+        self._set_status(message)
+        self._log(message)
+
+    # ------------------------------------------------------------------
+    def _set_status(self, text):
+        if text == self._status:
+            return
+        self._status = text
+        self.statusChanged.emit()
+
+    def _set_busy(self, flag):
+        if bool(flag) == self._busy:
+            return
+        self._busy = bool(flag)
+        self.busyChanged.emit()

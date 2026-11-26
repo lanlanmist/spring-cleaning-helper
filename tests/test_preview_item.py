@@ -327,6 +327,57 @@ class PreviewSourceTest(unittest.TestCase):
         source.stop()
         source.stop()
 
+    def test_switch_does_not_block_caller(self):
+        """`switch()` 只排队：线程正卡在一次慢截帧里，调用方也要立刻返回。
+
+        原来设备页点“连接”走的是 stop(1.0)+start()：GUI 线程跟着 join，
+        窗口就那么僵一下（真机实测两次 >300ms 不应消息）。
+        """
+
+        class SlowAdb(FakeAdb):
+            def screencap(self):
+                time.sleep(0.4)
+                return super().screencap()
+
+        adb = SlowAdb([("A", "M1"), ("B", "M2")])
+        source = PreviewSource(adb=adb, interval=0.01)
+        source.start()
+        time.sleep(0.15)                 # 已经走进 screencap 了
+        started = time.time()
+        source.switch("B")
+        self.assertLess(time.time() - started, 0.2, "switch 阻塞了调用方")
+        deadline = time.time() + 3.0     # 线程接手后绑到新设备
+        while time.time() < deadline and adb.serial != "B":
+            time.sleep(0.02)
+        self.assertEqual("B", adb.serial)
+        source.stop()
+
+    def test_switch_restarts_dead_thread(self):
+        """线程因连续失败自己退出后，`switch()` 要能把它重新拉起来。"""
+
+        class FlakyAdb(FakeAdb):
+            allow = False
+
+            def screencap(self):
+                if not self.allow:
+                    from adb_service import AdbError
+                    raise AdbError("拔掉了")
+                return super().screencap()
+
+        adb = FlakyAdb([("S", "M")])
+        source = PreviewSource(adb=adb, max_failures=2)
+        source.start()
+        self._wait_idle(source)
+        self.assertFalse(source.running)
+
+        adb.allow = True
+        source.switch("S")
+        deadline = time.time() + 3.0
+        while time.time() < deadline and adb.shots < 3:
+            time.sleep(0.02)
+        self.assertTrue(source.running, "switch 没能重起线程")
+        source.stop()
+
     @staticmethod
     def _wait_idle(source, timeout=3.0):
         deadline = time.time() + timeout
