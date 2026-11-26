@@ -569,6 +569,33 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
   审计 `--last 2` 40 张七项全 0；4 套主题各一张真机截图；发布目录同步 12 个文件
   （含无后缀的 `qmldir`，`SYNC_NAMES` 新增）后从 `release/` 跑 `--qt` 正常（1.32s）
 
+#### 5.2b MAA 浅色主题（`v4-s5-theme-light`，2026-11-26）
+
+- 新增第 5 套主题 `light`：**白卡 `#FFFFFF` + 浅灰底 `#F4F4F6`**，强调色仍 `#4A9EFF`
+  （MAA GUI 的 Light 主题口径）；前 4 套深色的键名、顺序、色值一字未动，`light` 追加在末尾
+- **语义色随底色变**：浅底上亮绿/亮红对比不足 3:1、字会糊，所以 `light` 在 palette 里覆盖
+  `ok #1B7F4B` / `warn #A9640F` / `error #C22F27`（白底 4.7~5.2:1）；深色四套不写这三个键，
+  直接走 `Theme.ok` 的常量兜底 —— 既不重复色值，也不让状态含义随主题漂移
+- **Tk 侧没有 `light`**：`apply_theme("light")` 实测静默回落 `taupe`（不崩），S5.5 删掉 Tk 后
+  这个差自然消失。因此 `theme.THEME_ORDER` 是 5 个、`ui_widgets.THEME_ORDER` 是 4 个，
+  测试口径从"键集合完全相等"改成"前 4 个就是 Tk 那 4 个，追加项不得与他们撞名"
+- 预览页色点改**双层**（外圈主题底色 + 内圈强调色）：`light` 与 `ink` 的强调色都是 `#4A9EFF`，
+  单层色点在深色底上根本分不出哪个是浅色主题
+- 顺带修一个被浅色暴露的老问题：`PrimaryButton` 禁用态背景是中性 `pillBg`，但文字仍是白字
+  +`opacity 0.55`，浅色下就是白底白字（几乎不可见）；改成禁用时文字 `muted` 且不透明，
+  深色也跟着变清楚（禁用语义从"半透明蓝"变成"中性灰"）
+- 踩到的坑（2 个）：
+  1. **`QScreen.grabWindow(winId)` 抓到切换前的旧帧**：连拍 ink/light 两张逐像素相同，
+     而 `themeName` 已变、探针读到的 `NavRail.color` 也已是 `#ffffff`；改用 PIL `ImageGrab`
+     抓屏幕矩形（按 `devicePixelRatio` 换算）才拿到真实帧。**看图前先读像素**（本次靠区域
+     均值 `253,253,253` 才确认导航栏其实是白的、不是渲染问题）
+  2. **`QQmlEngine.singletonInstance` 需要 uri**：走目录 import 的 singleton 没有 uri，
+     传 `""`/路径/`file://` 都不对；测试里改用 `QQmlComponent.setData` + baseUrl 落在 qml 目录
+     + `import "."`。写成绝对 URL 时 `isReady()` 是 False 但 `errors()` 为空，极难查
+- 验收：**427 tests OK**（+2：浅色调色板 / light 的 Qt 独有性）；金标 rapid 8/8、相似度 1.000；
+  审计 `--last 3` **50 张**七项全 0；release 同步 4 个文件后 `--qt` 起得来（1.68s）、
+  Tk 默认入口预热 0.5s；五套主题的真机图见证据目录
+
 ### S6 内置浏览器（功能 3）
 
 **存储与登录**：`QWebEngineProfile(persistentStoragePath=%LOCALAPPDATA%\CleanHelper\webprofile)` → cookie/localStorage 落盘，重启免登录。首启页列出 Kimi / DeepSeek / 豆包 / 通义千问 / 智谱清言 / 腾讯元宝 / 文心一言 / ChatGPT，点击即导航，记住上次站点。
@@ -741,6 +768,8 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s5-qt-shell-b` | 2026-11-26 | 119 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；取证用临时脚本已删） | `_snapshots/v4-s5-qt-shell-b.zip`（3188.6 KB，sha256 `735b7797…0efc7a88`） | `v4-s5-qt-shell-b` | 同上 |
 | `v4-s5-theme` | 2026-11-26 | 130 文件（S5.2：新增 `ui/theme.py` / `ui/qml/Theme.qml` / `ui/qml/qmldir` / `ui/qml/components/` 七个组件（Card/NavRail/PrimaryButton/ToggleRow/SlimSlider/StatusPill/LogPanel） / `tests/test_ui_theme.py`；`Main.qml` 52 → 253 行改成 NavRail + 组件预览页；`ui/app.py` 注入 `initialThemeKey` 并打主题日志；`tools/sync_release.py` 加 `SYNC_NAMES=("qmldir",)`；`tests/test_qt_shell.py` +6） | `_snapshots/v4-s5-theme.zip`（3205.4 KB，sha256 `b3bec6f6…a4020681`） | `v4-s5-theme` | 验收：**425 tests OK**（+12）；金标 rapid 8/8、相似度 1.000；审计最近 2 批 **40 张**七项全 0；4 套主题各一张真机截图（载入 1.27~1.34s）；首帧 **1.29s 热 / 1.58s 冷**，空 Window 基线就 0.70s，删 Controls 与换 RHI 后端均无收益 → 挂账；发布目录同步 12 个文件（含无后缀 `qmldir`）后 `--qt` 1.32s；Tk 默认入口回归正常；证据 `_snapshots/v4-s5-theme/`（report + t/gold/audit/boot/release_check/newlines + 四张主题图） |
 | `v4-s5-theme-b` | 2026-11-26 | 130 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；取证用临时脚本已删） | `_snapshots/v4-s5-theme-b.zip`（3205.8 KB，sha256 `45bad958…fa63eb98`） | `v4-s5-theme-b` | 同上 |
+| `v4-s5-theme-light` | 2026-11-26 | 130 文件（S5.2b：**追加第 5 套 `light` 浅色主题**——`Theme.qml` 4 套→5 套，ok/warn/error 改为「浅色在 palette 里覆盖、深色四套走常量兜底」；`ui/theme.py` 的 `THEME_ORDER` 5 项 + 新增 `tk_keys()`；`Main.qml` 色点改双层（外圈底色 + 内圈强调色）；`PrimaryButton` 禁用态文字改 muted、去掉 0.55 透明；`tests/test_ui_theme.py` 断言口径改「前 4 是 Tk 那 4 个」+ light 为 Qt 独有；`tests/test_qt_shell.py` 新增浅色调色板一条；`docs` §4 补 5.2b、§9.2 补一句） | `_snapshots/v4-s5-theme-light.zip`（3209.1 KB，sha256 `8275e674…d519f1`） | `v4-s5-theme-light` | 验收：**427 tests OK**（+2）；金标 rapid 8/8、相似度 1.000；审计最近 3 批 **50 张**七项全 0；五套主题真机图各一张并逐张取像素复核（bg/card 与 palette 逐项一致）；release 同步 4 文件后 `--qt` 1.68s、Tk 预热 0.5s；Tk 遇 `light` 回落 taupe 不崩；证据 `_snapshots/v4-s5-theme-light/` |
+| `v4-s5-theme-light-b` | 2026-11-26 | 130 文件（**只补台账行**：自己这一行的 sha 由此后一个 git 提交携带，本行所在的 zip 无法自含自身 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-theme-light-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-theme-light-b` | 同上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -959,6 +988,8 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
 - [x] **S5.2 主题与组件**（2026-11-26，`v4-s5-theme`）：`Theme.qml` 单例（4 套主题深色平移）
   + `Card / NavRail / PrimaryButton / ToggleRow / SlimSlider / StatusPill / LogPanel` 七个组件
   + `qmldir` + `ui/theme.py` 归一化；`Main.qml` 先做成 NavRail + 组件预览页；MAA 观感参数见 §4 的 S5
+  + *5.2b*（`v4-s5-theme-light`）追加第 5 套 `light`：白卡 + 浅灰底，语义色随底色加深；
+    Tk 侧遇 `light` 静默回落（S5.5 删 Tk 后自然消失）
 - [ ] **S5.3 预览画布**：`PreviewItem(QQuickPaintedItem)`——numpy → `QImage`（不转 PIL）、
   `QPainter` 直画叠加层（OCR 框 / 选项竖带 / A-B-C 槽位 / 点击点 / 判态文字）；
   帧率目标 30fps、与 S4 的 `hooks.on_frame` 对接；验收：真机预览可见、叠加层与 Tk 版一致
