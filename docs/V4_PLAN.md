@@ -625,6 +625,51 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
   graphite → green` 两图一致；Tk 开一次后 `params.ui_theme` 仍 `light`（请求 `light` /
   生效 `taupe`），点色点切到 green 落盘同步；release 同步 5 文件后 `--qt` 1.67s、Tk 预热 0.83s
 
+#### 5.3 预览画布（`v4-s5-preview-canvas`，2026-11-26）
+
+- **几何同源、光栅各写**：`core/overlay.py` 开头那句“PIL 画 PNG 留档、QML 预览用 QPainter
+  重画，不必写两套逻辑”，到这一拍才真正落成代码——抽出 8 个纯函数
+  （`line_widths` / `band_box` / `ocr_polylines` / `slot_rows` / `slot_label_pos` /
+  `click_marker` / `label_layout` / `dashed_segments`），PIL 与 QPainter 都调它们，
+  只有最后一步的像素落笔各自做。`render_overlay` 行为不变（`test_overlay` 9 条仍绿）
+- **numpy → QImage 不转 PIL**：`QImage(bytes(arr.data), w, h, arr.strides[0], fmt).copy()`。
+  两个必须项：非连续数组（切片/转置）先 `ascontiguousarray`，否则按行跨度读出来是斜的；
+  必须 `copy()`，否则 bytes 释放后花屏。灰度帧扩成 3 通道，RGBA 走 `Format_RGBA8888`
+- **跨线程只排信号**：`setFrame()` 任意线程可调，内部 `frameReady.emit(QImage, dict, str)`，
+  连接用 `Qt.QueuedConnection` 回到 GUI 线程的 `_apply_frame()` 再 `update()`——
+  QQuickItem 只在 GUI 线程被摸
+- **坐标口径**：叠加层一律按**原图像素**画（`translate` + `scale`），2px 线 / 18px 点击半径
+  与 PIL 同义；只有文字用屏幕像素（固定 10px），因为原图 12px 缩到 240 宽预览只剩 3px
+- **抗锯齿开关归一处**：`setRenderHint(Antialiasing, bool(self.antialiasing()))`。产品路径
+  默认开（缩小时 1px 线不断），测试临时关掉以便与 PIL 逐像素对齐
+- **像素对齐的负面结论（写进代码注释，别再试）**：给 2px 笔整体补 1 格能让整数坐标的槽位线
+  IoU 从 0.32 升到 0.95，但真实数据的点击点是浮点坐标（如 1241.5），同一补偿把它从 0.81
+  拉到 0.33——PIL 与 QPainter 对浮点坐标的取整规则本就不同，**不存在统一偏移量**。
+  真实数据优先，所以不补；只保留两处确定正确的对齐：矩形用闭区间（PIL 含右/下边）、
+  线条用 `SquareCap`（PIL 是方头，`FlatCap` 会让每段虚线短 1px）
+- **QML 布局**：`Main.qml` 重写为 NavRail + 左组件页 + 右侧常驻 272px 竖屏预览栏
+  （`Layout.maximumHeight: width * 2400 / 1080` 锁比例、`clip: true`）；无帧时居中显示
+  “等待设备画面”，有帧时脚注显示 `1080x2310 · other`
+- **注册时机**：`qmlRegisterType(PreviewItem, "CleanHelper", 1, 0, "PreviewItem")` 必须在
+  `engine.load()` 之前，放在 `ui/app.py` **模块级**（测试里的 `import ui.app` 也会触发）
+- **预览线程**：`ui/preview_source.PreviewSource` 后台 5fps（`PREVIEW_INTERVAL_S = 0.05`）
+  连续 `screencap`，失败退避 1s、连续 3 次退出；30fps 目标由画布侧保证，抓帧慢不阻塞 UI
+- 不扩展 `hooks.on_frame` 契约：S4 的回调只给 `(frame, role)`，debug 几何本来就只在离线
+  replay 里拼装（`info["_debug"]`），Tk 实时预览也只显示帧不画叠加层。所以 `debug` 做成
+  `PreviewItem` 的可选入参，留给 S5.4 接线
+- 验收：**455 tests OK**（431 + `tests/test_preview_item.py` 24 条）；金标 rapid **8/8**、
+  相似度 1.000；审计 `--last 3` **50 张**七项全 0；真机窗口实拍（右侧预览出现真机判分页
+  4/80%/错1/积分+4，`frameSize` 1080x2310 与参考帧一致、本征区域 268x600 唯一色 5978、
+  MAE **7.2**）；性能 numpy→QImage **3.37ms** + 画到 272x604 **5.30ms** = **8.67ms**
+  （三次复测 8.03 / 8.67 / 9.88ms），对 30fps 预算 **33.3ms** → PASS（最差 14.98ms；
+  画到原尺寸 11.13ms）；两路径 IoU：合成整数坐标 ocr **1.0000** / click 0.4476 /
+  band 0.4748 / slot 0.3229（内缩竖带 band 0.5581 / slot 0.3219），真实页 ocr 0.8828（题）
+  与 0.8870（判分）、band 0.4834 / 0.4794、click 0.8091——band 与 slot 是 2px 虚线，
+  错开一格 IoU 就掉一半，这两个数不代表几何错误，
+  整数坐标下 OCR 框 11200/11200 像素完全重合才是“几何同源”的铁证；release 同步 5 文件后
+  `--qt` 首跑 **11.05s**（QML 缓存冷：新 `Main.qml` + 新注册类型首次编译，不是退化）、
+  复测 **1.26s / 1.99s**，预览连接 **1.87s / 2.61s**，Tk 预热 **0.56~0.61s**
+
 ### S6 内置浏览器（功能 3）
 
 **存储与登录**：`QWebEngineProfile(persistentStoragePath=%LOCALAPPDATA%\CleanHelper\webprofile)` → cookie/localStorage 落盘，重启免登录。首启页列出 Kimi / DeepSeek / 豆包 / 通义千问 / 智谱清言 / 腾讯元宝 / 文心一言 / ChatGPT，点击即导航，记住上次站点。
@@ -801,6 +846,8 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s5-theme-light-b` | 2026-11-26 | 130 文件（**只补台账行**：自己这一行的 sha 由此后一个 git 提交携带，本行所在的 zip 无法自含自身 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-theme-light-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-theme-light-b` | 同上 |
 | `v4-s5-theme-light-default` | 2026-11-26 | 130 文件（S5.2c：**默认翻到浅色 + 色点重排**——`ui/theme.py` 的 `THEME_ORDER` 改 `light` 首位、`ink` 次位，新增 `TK_KEYS` 常量、`DEFAULT_THEME="light"`；`Theme.qml` 的 keys / current 初值 / setKey 回落同步；`params.json` 的 `ui_theme` 写 `light`；`ocr_app` 引入 `_ui_theme_param`（请求键，落盘用）与 `_ui_theme`（生效键，必在 THEMES 里）分离，`ui_panels._switch_theme` 同步两者；`tests/test_ui_theme.py` 改断言口径 + 新增 3 条、`tests/test_qt_shell.py` 新增 QML 初值一条；`docs` §4 补 5.2c、§9.2 补一句） | `_snapshots/v4-s5-theme-light-default.zip`（3212.1 KB，sha256 `a8338569…cbff4d68`） | `v4-s5-theme-light-default` | 验收：**431 tests OK**（+4）；金标 rapid 8/8、相似度 1.000；审计最近 3 批 **50 张**七项全 0；默认首屏实拍浅色（`themeName` MAA 浅色 / 窗口色 `#f4f4f6`），5 个色点逐点取像素复核 `light → ink → taupe → graphite → green` 两图一致；Tk 开一次落盘仍 `light`（请求 `light` / 生效 `taupe`）、点色点切 green 落盘同步；release 同步 5 文件后 `--qt` 1.67s、Tk 预热 0.83s；证据 `_snapshots/v4-s5-theme-light-default/`（report + t/gold/audit/release_check/theme_pixels/tk_probe/newlines + 四张图） |
 | `v4-s5-theme-light-default-b` | 2026-11-26 | 130 文件（**只补台账行**：自己这一行的 sha 由此后一个 git 提交携带，本行所在的 zip 无法自含自身 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-theme-light-default-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-theme-light-default-b` | 同上 |
+| `v4-s5-preview-canvas` | 2026-11-26 | 133 文件（S5.3：**预览画布**——`core/overlay.py` 140→200 行，抽出 8 个几何纯函数（`line_widths` / `band_box` / `ocr_polylines` / `slot_rows` / `slot_label_pos` / `click_marker` / `label_layout` / `dashed_segments`）供 PIL 与 QPainter 共用；新增 `ui/preview_item.py`（numpy→QImage 不转 PIL、`QQuickPaintedItem` 直画叠加层、`frameReady` 走 QueuedConnection）与 `ui/preview_source.py`（后台 5fps 抓帧、连续 3 次失败退出）；`ui/app.py` 模块级 `qmlRegisterType` + `_start_preview`；`Main.qml` 重写为 NavRail + 左组件页 + 右 272px 竖屏预览栏；新增 `tests/test_preview_item.py` 24 条；`docs` §4 补 5.3） | `_snapshots/v4-s5-preview-canvas.zip`（3228.2 KB，sha256 `937805d0…29f189`） | `v4-s5-preview-canvas` | 验收：**455 tests OK**（+24）；金标 rapid 8/8、相似度 1.000；审计最近 3 批 **50 张**七项全 0；真机窗口实拍右侧预览出现真机判分页（`frameSize` 1080x2310 与参考帧一致、268x600 唯一色 5978、MAE 7.2）；性能 numpy→QImage 3.37ms + 画到 272x604 5.30ms = 8.67ms（三次 8.03/8.67/9.88）vs 30fps 预算 33.3ms → PASS；两路径 IoU 合成整数坐标 ocr **1.0000**、真实页 ocr 0.8870 / click 0.8091（band/slot 是 2px 虚线，错一格就掉一半，不计）；release 同步 5 文件后 `--qt` 首跑 11.05s（QML 缓存冷）/ 复测 1.26~1.99s、预览连接 1.87~2.61s，Tk 0.56~0.61s；证据 `_snapshots/v4-s5-preview-canvas/`（report + t/gold/audit/parity/release_check/newlines + 真机图两张 + 对照图六张） |
+| `v4-s5-preview-canvas-b` | 2026-11-26 | 133 文件（**只补台账行**：自己这一行的 sha 由此后一个 git 提交携带，本行所在的 zip 无法自含自身 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-preview-canvas-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-preview-canvas-b` | 同上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1023,9 +1070,12 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
     Tk 侧遇 `light` 静默回落（S5.5 删 Tk 后自然消失）
   + *5.2c*（`v4-s5-theme-light-default`）把 `light` 升为默认（开箱浅色）；色点顺序改为
     浅色 → 深色 → 其余三套；Tk 用“请求键 / 生效键”隔离，落盘不会被回落值覆盖
-- [ ] **S5.3 预览画布**：`PreviewItem(QQuickPaintedItem)`——numpy → `QImage`（不转 PIL）、
-  `QPainter` 直画叠加层（OCR 框 / 选项竖带 / A-B-C 槽位 / 点击点 / 判态文字）；
-  帧率目标 30fps、与 S4 的 `hooks.on_frame` 对接；验收：真机预览可见、叠加层与 Tk 版一致
+- [x] **S5.3 预览画布**（2026-11-26，`v4-s5-preview-canvas`）：`PreviewItem(QQuickPaintedItem)`
+  ——numpy → `QImage`（不转 PIL）、`QPainter` 直画叠加层（OCR 框 / 选项竖带 / A-B-C 槽位 /
+  点击点 / 判态文字）；帧率目标 30fps；验收：真机预览可见、叠加层与 Tk 版一致
+  + *5.3* `core/overlay` 抽出 8 个几何纯函数供 PIL / QPainter 共用（坐标只写一遍）；
+    新增 `ui/preview_source.py` 后台 5fps 抓帧；`Main.qml` 加 272px 竖屏预览栏；
+    `hooks.on_frame` 契约不动，`debug` 作为 `PreviewItem` 可选入参留给 S5.4
 - [ ] **S5.4 四页**：设备 / 答题 / 日志 / 设置；参数双向绑定 + 800ms 防抖写回；
   主题切换接设置页并写 `params.ui_theme`；用 `Loader` 按页懒加载（压首屏 1.29s）；
   删掉当前的组件预览页
