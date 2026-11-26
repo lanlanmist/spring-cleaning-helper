@@ -67,6 +67,15 @@ class MainQmlTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(
             os.path.join(qt_app._qml_dir(), qt_app.QML_MAIN)))
 
+    def test_default_theme_is_light(self):
+        """没注入 initialThemeKey 时走 QML 初值：必须与 theme.DEFAULT_THEME 一致（开箱浅色）。
+
+        这条盯的是"两个默认值不能各说各话"——改一个忘一个就会在真机上退回深色。
+        """
+        self.assertEqual(theme.DEFAULT_THEME, "light")
+        self.assertEqual(self.win.property("themeName"), "MAA 浅色")
+        self.assertEqual(self.win.property("color").name(), "#f4f4f6")
+
     def test_apply_state_matches_restore(self):
         """套上去的尺寸与 restore 的结论一致（屏幕比默认窗口小时会被夹住）。"""
         tmp = tempfile.mkdtemp()
@@ -131,9 +140,9 @@ class ThemeAndComponentsTest(unittest.TestCase):
     def test_theme_switch_and_fallback(self):
         self.win.setProperty("themeKey", "taupe")
         self.assertEqual(self.win.property("themeName"), "暖驼棕")
-        # 非法键不能让颜色变 undefined：与 theme.normalize 同口径回落 ink
+        # 非法键不能让颜色变 undefined：与 theme.normalize 同口径回落默认（light）
         self.win.setProperty("themeKey", "bogus")
-        self.assertEqual(self.win.property("themeName"), "深墨蓝")
+        self.assertEqual(self.win.property("themeName"), "MAA 浅色")
         self.win.setProperty("themeKey", "green")
 
     def test_theme_keys_match_python(self):

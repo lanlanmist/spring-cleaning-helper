@@ -81,7 +81,7 @@ def _remember_state(window, params_path):
 
 
 def _load_theme(params_path):
-    """params.json 的 ui_theme → 合法键；缺失或坏值回落 ink（MAA 默认）。"""
+    """params.json 的 ui_theme → 合法键；缺失或坏值回落默认（light，开箱浅色）。"""
     return theme.from_params(settings.read_params(params_path))
 
 

@@ -14,24 +14,26 @@ pragma Singleton
 import QtQuick
 
 QtObject {
-    // 前 4 项的顺序不能动：ui/theme.index_of 与 Tk 侧都按这个次序取色点
-    readonly property var keys: ["taupe", "ink", "graphite", "green", "light"]
+    // 色点按这个顺序从左到右排：浅色优先，深色（ink）第二，其余三套跟随。
+    // 与 ui/theme.THEME_ORDER 逐项一致（测试会比对）。
+    readonly property var keys: ["light", "ink", "taupe", "graphite", "green"]
     readonly property var labels: ({
-        taupe: "暖驼棕", ink: "深墨蓝", graphite: "石墨炭黑", green: "深墨绿",
-        light: "MAA 浅色"
+        light: "MAA 浅色", ink: "深墨蓝", taupe: "暖驼棕", graphite: "石墨炭黑",
+        green: "深墨绿"
     })
 
-    // 由 Main.qml 从 params.ui_theme 写入（见 ui/theme.py 的 normalize）
-    property string current: "ink"
+    // 由 Main.qml 从 params.ui_theme 写入（见 ui/theme.py 的 normalize）；
+    // 初值即默认主题：浅色优先
+    property string current: "light"
 
     function hasKey(key) {
         return palette[key] !== undefined;
     }
 
-    /// 非法键回落 ink：QML 侧也要有与 theme.normalize 一致的口径，
+    /// 非法键回落默认（light）：QML 侧也要有与 theme.normalize 一致的口径，
     /// 否则 params 里一个拼错的键就会让所有颜色变 undefined。
     function setKey(key) {
-        current = hasKey(key) ? key : "ink";
+        current = hasKey(key) ? key : "light";
     }
 
     readonly property var palette: ({
@@ -43,7 +45,7 @@ QtObject {
             check_border: "#4A443B", field_border: "#3C372F",
             thumb: "#4F483F", thumb_hover: "#6A6156"
         },
-        ink: {                                // 深墨蓝：MAA 原始参数（默认）
+        ink: {                                // 深墨蓝：MAA 原始参数（深色原味，S5.2c 起默认改为 light）
             bg: "#1A1A1C", card: "#26262A", border: "#35353A",
             text: "#E8E8EA", ink: "#B4B4BC", muted: "#8A8A92",
             accent: "#4A9EFF", accent_dark: "#3579D0", accent_soft: "#1E2A38",

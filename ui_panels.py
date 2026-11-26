@@ -263,6 +263,7 @@ class UIPanelsMixin:
 
         # 2) 换调色板：ui_widgets 落新值，再刷到本模块的同名全局
         self._ui_theme = apply_theme(key)
+        self._ui_theme_param = key       # 落盘用的是这个（Tk 的键必在 THEMES 里）
         sync_palette()
         self._flush_params()            # 连同新主题一起落盘
 

@@ -87,7 +87,13 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin,
 
         # --- 界面外观（颜色与置顶要在建控件前定：控件颜色是构造时取的） ---
         saved = self._read_params_raw()
-        self._ui_theme = apply_theme(saved.get("ui_theme", DEFAULT_THEME))
+        # "请求键"与"生效键"分开：params 里可能存着 Qt 独有的 light，Tk 没有它，
+        # apply_theme 会回落 taupe。若只存生效键，Tk 一保存就会把 light 覆盖成
+        # taupe，Qt 下次启动就不再是浅色了。所以落盘用 _ui_theme_param，
+        # Tk 内部（色点选中态、换色日志）继续用必在 THEMES 里的 _ui_theme。
+        # S5.5 删 Tk 时这一对变量一并移交给 Qt 的 ui/theme.py。
+        self._ui_theme_param = saved.get("ui_theme", DEFAULT_THEME)
+        self._ui_theme = apply_theme(self._ui_theme_param)
         self._pinned = bool(saved.get("window_topmost", False))
         self.root.attributes("-topmost", self._pinned)
         # 左列预览可折叠：默认展开，收起时窗口宽度少一列（不留给右列）；
@@ -225,9 +231,10 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin,
         params = self._read_params_raw()
 
         # 外观：主题与置顶状态也跟参数一起恢复
-        theme = params.get("ui_theme", DEFAULT_THEME)
-        if theme != self._ui_theme:          # 同主题不重复换（会清位图缓存）
-            self._ui_theme = apply_theme(theme)
+        requested = params.get("ui_theme", DEFAULT_THEME)
+        if requested != self._ui_theme_param:  # 同主题不重复换（会清位图缓存）
+            self._ui_theme_param = requested
+            self._ui_theme = apply_theme(requested)
         self._pinned = bool(params.get("window_topmost", False))
         self.root.attributes("-topmost", self._pinned)
         self._preview_visible = bool(params.get("preview_visible", True))
@@ -315,7 +322,7 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin,
             "save_result_screens": bool(self.save_shots_var.get()),
             "save_question_screens": bool(self.save_questions_var.get()),
             "auto_scroll_bottom": bool(self.auto_scroll_var.get()),
-            "ui_theme": self._ui_theme,
+            "ui_theme": self._ui_theme_param,
             "window_topmost": bool(self._pinned),
             "preview_visible": bool(self._preview_visible),
             "scrcpy_options": [opt["key"] for opt in SCRCPY_OPTIONS
