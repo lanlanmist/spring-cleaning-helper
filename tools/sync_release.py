@@ -55,8 +55,9 @@ SOURCE_FILES = (
     "LICENSE",
 )
 # 参与发布的包目录（新增包必须加到这里），按 SYNC_EXTS 递归同步
-SOURCE_DIRS = ("core",)
-SYNC_EXTS = (".py", ".json", ".md")
+# ui/ 于 V4 S5.1 纳入：里面的 .qml 是界面本体，漏同步就是双击即白窗
+SOURCE_DIRS = ("core", "ui")
+SYNC_EXTS = (".py", ".json", ".md", ".qml")
 # 只镜像到 git 工作区、不进入用户发布目录的开发资产
 MIRROR_DIRS = ("docs", "tests", "tools")
 # 发布目录里手工维护、不参与同步的文件

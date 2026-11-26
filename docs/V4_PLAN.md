@@ -507,6 +507,31 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 
 验收：冷启首帧 < 1.5s；真机 5 题全流程；参数重启保留；叠加层能显示 OCR 框 / 选项竖带 / A-B-C 槽位 / 点击点 / 判态文字。
 
+#### 5.1 空壳实测（`v4-s5-qt-shell`，2026-11-26）
+
+- 依赖：`PySide6==6.8.3`（完整包，含 `PySide6_Addons` / `PySide6_Essentials` / `shiboken6`），
+  装进现有 3.9.13 venv，**473.4 MB**（其中 Qt WebEngine 161.8 MB，S6 直接可用，不必二次装包）；
+  `requirements.txt` 加一行、`requirements-full.txt` 同步四个包
+- 新增 `ui/` 包（三个 .py + 一个 .qml）：
+  - `ui/settings.py`（120 行）**不 import Qt**：几何还原/钳制/离屏回中/类型容错都是纯数据规则，
+    无显示环境下就能单测；写盘只 `update` `ui_window` 一个键（与 Tk 的 `_write_params` 同口径，
+    两个外壳交替启动互不抹键）
+  - `ui/app.py`（101 行）：`QGuiApplication`（不用 QApplication，少带 QtWidgets）+ 引擎载入
+    `ui/qml/Main.qml`；QML 路径按 `__file__` 定位、打包后优先 `sys._MEIPASS`；关窗时
+    `aboutToQuit` 写回几何（最大化时存 `normalGeometry`，不把铺满屏的尺寸记成窗口大小）
+  - `ui/qml/Main.qml`（52 行）：`ApplicationWindow` 空壳，1180×800 / 最小 960×620、底色
+    `#1A1A1C`、系统原生标题栏（计划已定，自定义边框留 V4.1）
+- 入口：`main.py` 从 10 行扩到 34 行，`--qt` 起 Qt 空壳、**默认仍走 Tk**，两条链路并存到 S5.5；
+  `--qt` 分支在 import 任何项目模块前设 `CLEANHELPER_QT_SHELL=1`
+- 踩到的坑：`config.py` 一 import 就调 `SetProcessDPIAware()`（Tk 时代为防模糊），这会让 Qt 的
+  `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` 失败并刷警告、高 DPI 下窗口尺寸失真。
+  修法：仅当 `CLEANHELPER_QT_SHELL != "1"` 时才调那条旧 API
+- 发布同步：`tools/sync_release.py` 的 `SOURCE_DIRS` 加 `ui`、`SYNC_EXTS` 加 `.qml`
+  （`--check` 报 4 个待同步文件，同步后发布目录含 `ui/qml/Main.qml`）
+- 实测：QML 载入 **0.99s**（首启，冷盘）/ **0.56s**（二次）；首启居中 → 关窗写
+  `ui_window={"x":370,"y":116,"w":1180,"h":800}` → 二次启动回到原位，其余 17 个键一个不少；
+  Tk 默认入口回归正常（预热 0.6s）；**413 tests OK**（+18：几何记忆 13 + QML 冒烟 5）
+
 ### S6 内置浏览器（功能 3）
 
 **存储与登录**：`QWebEngineProfile(persistentStoragePath=%LOCALAPPDATA%\CleanHelper\webprofile)` → cookie/localStorage 落盘，重启免登录。首启页列出 Kimi / DeepSeek / 豆包 / 通义千问 / 智谱清言 / 腾讯元宝 / 文心一言 / ChatGPT，点击即导航，记住上次站点。
@@ -621,7 +646,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 
 ## 7. 待办中的实现细节备忘
 
-- `tools/sync_release.py` 的 `SOURCE_FILES` 原是硬编码白名单，**S1 已扩展**：新增 `SOURCE_DIRS=("core",)` 递归同步包目录（`.py/.json/.md`，跳过 `__pycache__`），后续加 `ui/` 只需往 `SOURCE_DIRS` 里添一项
+- `tools/sync_release.py` 的 `SOURCE_FILES` 原是硬编码白名单，**S1 已扩展**：新增 `SOURCE_DIRS=("core",)` 递归同步包目录（`.py/.json/.md`，跳过 `__pycache__`）；**S5.1 起为 `("core", "ui")` 且 `SYNC_EXTS` 加了 `.qml`**——QML 是界面本体，漏同步就是双击即白窗
 - `config.APP_VERSION` 与 `params.json.app_version` 两处需同步（S9 升版本时）
 - 从 S1 起把 `sync_release.py` 拆成两层：**用户可见的发布目录**只收白名单源码；**git 仓库镜像**额外包含 `docs/`、`tests/`、`tools/`，保证 git 侧是完整工作树备份
 - `.gitignore` 的 `_*.py` / `_*.npy` / `_*.png` 必须写成 `/_*.py` 等**根目录锚定**形式：不锚定会匹配任意层级，把 `core/__init__.py`、`tests/__init__.py` 一起忽略，git 侧克隆后直接 import 失败（S1 已修；后续新增 `ui/` 包不会再撞）
@@ -675,6 +700,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s4-option-bottom-b` | 2026-11-26 | 112 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；取证用临时脚本已删） | `_snapshots/v4-s4-option-bottom-b.zip`（3169.6 KB，sha256 `2d2d7fd7…3a8516ea`） | `v4-s4-option-bottom-b` | 同上 |
 | `v4-s4-two-fixes` | 2026-11-26 | 113 文件（**S4.7 两个小改进**：`core/session.py` 的 `_note_option_texts` 改按去噪文本分组（部分重复也告警，空选项不参与）、新增 `_mark_edge_cuts` 并把 `ai_text` 送 answerer（导出/去重仍用干净 `question_text`）；`quiz_parser.py` 新增 `edge_cut_lines` + `_ascii_ratio` + `_tail_open` + `CODE_OPEN_TAIL_CHARS`/`CODE_PAIRS`；`layout_profile.py` 加 `code_edge_ratio=0.85` / `code_ascii_ratio=0.85`；新增 `tests/test_edge_cut.py` 6 条，`test_option_warning.py` +2） | `_snapshots/v4-s4-two-fixes.zip`（3175.1 KB，sha256 `b04daa5b…b0de6a3`） | `v4-s4-two-fixes` | 验收：真机第二轮 10 题 8 对 2 错（Q5 代码横裁、Q8 选项同名，均为题面残缺）→ 两处“日志没吭声”已补；**395 tests OK**（+8）；金标 rapid 8/8、相似度 1.000；审计最近 2 批 **40 张**七项全 0；20 张题图截断检测命中 2 张、其余 18 张 0 行且命中行 `in_q` 全 True；证据 `_snapshots/v4-s4-two-fixes/`（report + t/gold/audit/probe_cuts/probe_channel/newlines） |
 | `v4-s4-two-fixes-b` | 2026-11-26 | 113 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；取证用临时脚本已删） | `_snapshots/v4-s4-two-fixes-b.zip`（3175.2 KB，sha256 `9e9563a0…7ffb87ad`） | `v4-s4-two-fixes-b` | 同上 |
+| `v4-s5-qt-shell` | 2026-11-26 | 119 文件（S5.1：新增 `ui/__init__.py` / `ui/app.py` / `ui/settings.py` / `ui/qml/Main.qml`（QGuiApplication + `Main.qml` 空壳 + 窗口几何/置顶记忆）、`tests/test_ui_window_state.py` / `tests/test_qt_shell.py`；`main.py` 加 `--qt` 双入口（默认仍 Tk）；`config.py` 的 `SetProcessDPIAware` 在 Qt 模式下跳过；`tools/sync_release.py` 的 `SOURCE_DIRS` 加 `ui`、`SYNC_EXTS` 加 `.qml`；`requirements.txt` 加 `PySide6==6.8.3` 与 `requirements-full.txt` 四个包） | `_snapshots/v4-s5-qt-shell.zip`（3188.5 KB，sha256 `4bb9c1e2…28230a41d`） | `v4-s5-qt-shell` | 验收：**413 tests OK**（+18）；金标 rapid 8/8、相似度 1.000；审计最近 2 批 **40 张**七项全 0；QML 载入 0.99s（首启）/ 0.56s（二次），首启居中 → 关窗写 `ui_window=(370,116,1180,800)` → 二次启动回原位且 17 个旧键未丢；Tk 默认入口回归正常；证据 `_snapshots/v4-s5-qt-shell/`（report + t/gold/audit/qt_close/boot 两份日志/两张截图/newlines） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -888,10 +914,13 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
 
 ### 9.2 之后阶段（顺序固定，不展开）
 
-- S5 Qt/QML 外壳（5.1 空壳 → 5.2 主题与组件 → 5.3 `PreviewItem` → 5.4 四页 → 5.5 删 Tk）
+- [x] **S5.1 空壳**（2026-11-26，`v4-s5-qt-shell`）：`ui/` 包 + `Main.qml` + 窗口尺寸/位置/置顶记忆，
+  `main.py --qt` 与 Tk 并存
+- [ ] **S5.2 主题与组件**：`Theme.qml` 单例（4 套主题平移）+ `Card / NavRail / PrimaryButton /
+  ToggleRow / SlimSlider / StatusPill / LogPanel`；MAA 观感固定参数见 §4 的 S5
+- [ ] 之后：S5.3 `PreviewItem` → S5.4 四页（参数双向绑定 + 800ms 防抖写回）→ S5.5 删 Tk
 - S6 内置浏览器（含 `core/answer/extract.py` 四层提取、稳定判定替代固定 15s）
 - S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
-- S5 建 `ui/` 后要往 `tools/sync_release.py` 的 `SOURCE_DIRS` 添一项（见 §7）
 
 ### 9.3 挂账不改
 

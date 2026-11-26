@@ -1,6 +1,7 @@
 # 全量依赖快照：开发环境（Python 3.9.13）pip freeze 完整输出
 # 包含直接依赖与全部传递依赖，可用于精确复现运行环境
 # V3.3 / V3.2 与上一版依赖清单一致（未新增/升级任何包）
+# V4 S5.1：新增 PySide6 6.8.3（含 PySide6_Addons / PySide6_Essentials / shiboken6），其余包未增未升
 altgraph==0.17.5
 anyio==4.12.1
 astor==0.8.1
@@ -103,6 +104,9 @@ pyparsing==3.3.2
 pyperclip==1.11.0
 PyRect==0.2.0
 PyScreeze==1.0.1
+PySide6==6.8.3
+PySide6_Addons==6.8.3
+PySide6_Essentials==6.8.3
 python-dateutil==2.9.0.post0
 python-docx==1.2.0
 pytweening==1.2.0
@@ -118,6 +122,7 @@ rpds-py==0.27.1
 scikit-image==0.24.0
 scipy==1.13.1
 shapely==2.0.7
+shiboken6==6.8.3
 six==1.17.0
 soupsieve==2.8.3
 stack-data==0.6.3
