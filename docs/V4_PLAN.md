@@ -532,6 +532,43 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
   `ui_window={"x":370,"y":116,"w":1180,"h":800}` → 二次启动回到原位，其余 17 个键一个不少；
   Tk 默认入口回归正常（预热 0.6s）；**413 tests OK**（+18：几何记忆 13 + QML 冒烟 5）
 
+#### 5.2 主题与组件实测（`v4-s5-theme`，2026-11-26）
+
+- 新增 10 个文件（1025 行）：`ui/theme.py`（27，主题键归一化，不 import Qt）、
+  `ui/qml/Theme.qml`（103，singleton）、`ui/qml/qmldir`（1，声明 singleton）、
+  `components/` 七个：`Card`(29) / `NavRail`(97) / `PrimaryButton`(50) / `ToggleRow`(81) /
+  `SlimSlider`(95) / `StatusPill`(46) / `LogPanel`(91)；`Main.qml` 从 52 行扩到 253 行
+- **"4 套主题平移"落成深色版**：MAA 的固定参数（`#1A1A1C` / `#26262A` / 圆角 8 /
+  `#4A9EFF`）与 Tk 的浅色基座互斥，只能二选一。取深色基座 + 4 套中性色倾向与强调色：
+  `ink` 即 MAA 原参（默认）、`taupe` 暖棕 `#C08A5A`、`graphite` 冷灰去饱和 `#9AA6B2`、
+  `green` 墨绿 `#4CAF7D`。**键名与顺序不变**（测试与 `ui_widgets.THEME_ORDER` 逐项比对），
+  `params.json` 的 `ui_theme` 不需要迁移；语义色 `ok/warn/error` 四套共用
+- **颜色只存一份**：色值仅在 `Theme.qml`，Python 侧只管"哪些键合法"（`theme.py`）；
+  两侧同口径兜底——`theme.normalize` 与 `Theme.setKey` 都在非法键时回落 `ink`，
+  否则 params 里一个拼错的键会让所有 `Theme.*` 变 undefined、整页失效
+- 组件口径：全部 `QQuickItem` 派生、不订阅 QtWidgets；`PrimaryButton`/`SlimSlider` 用
+  `Controls.Basic` 保留键盘焦点与 pressed 语义；`LogPanel` 每行一个 delegate（不可见不实例化），
+  `maxLines` 满了成批 `remove` 而非逐行删，`append/lineAt/dump/clear` 对外是函数接口
+- `Main.qml` 本拍是"NavRail + 组件预览页"：四页在 5.4 落地，先用预览页把 7 个组件与
+  4 套主题摆到真机上验收（点右上色点换主题，只改内存不写盘，写回留给设置页）
+- 踩到的坑（3 个真坑）：
+  1. **导航图标空白**——`▭ ✎ ≡ ⚙` 在雅黑里没有字形，回退字体也没有，四个图标位全空；
+     改用 `Segoe MDL2 Assets` 码位（E8EA/E70F/E8A5/E713），组件留 `iconFont` 属性便于换矢量
+  2. **RowLayout 按 implicitWidth 分配**——`SlimSlider` 的 implicitWidth=360 让"延时"卡吃掉
+     大半宽度、"选项"卡被挤到 140px 且开关画出界；两卡加 `Layout.preferredWidth: 0` 后均分
+  3. **QQmlComponent 的 GC 连带**——`comp.create()` 的无 parent 对象随 component 一起被删，
+     测试里 `obj.deleteLater()` 撞 "C++ object already deleted"；必须留住 component 引用
+- **首帧预算**（新增挂账）：windows 平台 QML 载入 **1.29s（热）/ 1.58s（冷）**，仍在 1.5s 线内
+  但已接近。分解（`QGuiApplication`/`QQmlEngine`/合计）：
+  `min` 0.03/0.004/**0.70**、`+Controls` 0.72、`+Layouts` 0.70、`两者都加` 0.72、**`Main.qml` 1.29**
+  ——空 Window 基线就吃掉 0.70s，Controls 与 Layouts 各只加 0.03~0.05s（删掉不值），
+  差的那 0.55s 是 7 个组件的编译与实例化；`QSG_RHI_BACKEND` 换 d3d11/opengl/software
+  无可见收益（1.26~1.42s）。冷启超线属 PySide6 的 DLL 冷读 → **S5.5 打包阶段复测**，
+  5.4 起用 `Loader` 按页懒加载压首屏
+- 验收：**425 tests OK**（+12：主题归一化 6 + QML 6）；金标 rapid 8/8 相似度 1.000；
+  审计 `--last 2` 40 张七项全 0；4 套主题各一张真机截图；发布目录同步 12 个文件
+  （含无后缀的 `qmldir`，`SYNC_NAMES` 新增）后从 `release/` 跑 `--qt` 正常（1.32s）
+
 ### S6 内置浏览器（功能 3）
 
 **存储与登录**：`QWebEngineProfile(persistentStoragePath=%LOCALAPPDATA%\CleanHelper\webprofile)` → cookie/localStorage 落盘，重启免登录。首启页列出 Kimi / DeepSeek / 豆包 / 通义千问 / 智谱清言 / 腾讯元宝 / 文心一言 / ChatGPT，点击即导航，记住上次站点。
@@ -646,7 +683,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 
 ## 7. 待办中的实现细节备忘
 
-- `tools/sync_release.py` 的 `SOURCE_FILES` 原是硬编码白名单，**S1 已扩展**：新增 `SOURCE_DIRS=("core",)` 递归同步包目录（`.py/.json/.md`，跳过 `__pycache__`）；**S5.1 起为 `("core", "ui")` 且 `SYNC_EXTS` 加了 `.qml`**——QML 是界面本体，漏同步就是双击即白窗
+- `tools/sync_release.py` 的 `SOURCE_FILES` 原是硬编码白名单，**S1 已扩展**：新增 `SOURCE_DIRS=("core",)` 递归同步包目录（`.py/.json/.md`，跳过 `__pycache__`）；**S5.1 起为 `("core", "ui")` 且 `SYNC_EXTS` 加了 `.qml`**——QML 是界面本体，漏同步就是双击即白窗；**S5.2 再加 `SYNC_NAMES=("qmldir",)`**：`qmldir` 没有扩展名却必须进包（它声明 `Theme` singleton），漏了就是 `Theme.* 全部解析失败`
 - `config.APP_VERSION` 与 `params.json.app_version` 两处需同步（S9 升版本时）
 - 从 S1 起把 `sync_release.py` 拆成两层：**用户可见的发布目录**只收白名单源码；**git 仓库镜像**额外包含 `docs/`、`tests/`、`tools/`，保证 git 侧是完整工作树备份
 - `.gitignore` 的 `_*.py` / `_*.npy` / `_*.png` 必须写成 `/_*.py` 等**根目录锚定**形式：不锚定会匹配任意层级，把 `core/__init__.py`、`tests/__init__.py` 一起忽略，git 侧克隆后直接 import 失败（S1 已修；后续新增 `ui/` 包不会再撞）
@@ -702,6 +739,8 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s4-two-fixes-b` | 2026-11-26 | 113 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；取证用临时脚本已删） | `_snapshots/v4-s4-two-fixes-b.zip`（3175.2 KB，sha256 `9e9563a0…7ffb87ad`） | `v4-s4-two-fixes-b` | 同上 |
 | `v4-s5-qt-shell` | 2026-11-26 | 119 文件（S5.1：新增 `ui/__init__.py` / `ui/app.py` / `ui/settings.py` / `ui/qml/Main.qml`（QGuiApplication + `Main.qml` 空壳 + 窗口几何/置顶记忆）、`tests/test_ui_window_state.py` / `tests/test_qt_shell.py`；`main.py` 加 `--qt` 双入口（默认仍 Tk）；`config.py` 的 `SetProcessDPIAware` 在 Qt 模式下跳过；`tools/sync_release.py` 的 `SOURCE_DIRS` 加 `ui`、`SYNC_EXTS` 加 `.qml`；`requirements.txt` 加 `PySide6==6.8.3` 与 `requirements-full.txt` 四个包） | `_snapshots/v4-s5-qt-shell.zip`（3188.5 KB，sha256 `4bb9c1e2…28230a41d`） | `v4-s5-qt-shell` | 验收：**413 tests OK**（+18）；金标 rapid 8/8、相似度 1.000；审计最近 2 批 **40 张**七项全 0；QML 载入 0.99s（首启）/ 0.56s（二次），首启居中 → 关窗写 `ui_window=(370,116,1180,800)` → 二次启动回原位且 17 个旧键未丢；Tk 默认入口回归正常；证据 `_snapshots/v4-s5-qt-shell/`（report + t/gold/audit/qt_close/boot 两份日志/两张截图/newlines） |
 | `v4-s5-qt-shell-b` | 2026-11-26 | 119 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；取证用临时脚本已删） | `_snapshots/v4-s5-qt-shell-b.zip`（3188.6 KB，sha256 `735b7797…0efc7a88`） | `v4-s5-qt-shell-b` | 同上 |
+| `v4-s5-theme` | 2026-11-26 | 130 文件（S5.2：新增 `ui/theme.py` / `ui/qml/Theme.qml` / `ui/qml/qmldir` / `ui/qml/components/` 七个组件（Card/NavRail/PrimaryButton/ToggleRow/SlimSlider/StatusPill/LogPanel） / `tests/test_ui_theme.py`；`Main.qml` 52 → 253 行改成 NavRail + 组件预览页；`ui/app.py` 注入 `initialThemeKey` 并打主题日志；`tools/sync_release.py` 加 `SYNC_NAMES=("qmldir",)`；`tests/test_qt_shell.py` +6） | `_snapshots/v4-s5-theme.zip`（3205.4 KB，sha256 `b3bec6f6…a4020681`） | `v4-s5-theme` | 验收：**425 tests OK**（+12）；金标 rapid 8/8、相似度 1.000；审计最近 2 批 **40 张**七项全 0；4 套主题各一张真机截图（载入 1.27~1.34s）；首帧 **1.29s 热 / 1.58s 冷**，空 Window 基线就 0.70s，删 Controls 与换 RHI 后端均无收益 → 挂账；发布目录同步 12 个文件（含无后缀 `qmldir`）后 `--qt` 1.32s；Tk 默认入口回归正常；证据 `_snapshots/v4-s5-theme/`（report + t/gold/audit/boot/release_check/newlines + 四张主题图） |
+| `v4-s5-theme-b` | 2026-11-26 | 130 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；取证用临时脚本已删） | `_snapshots/v4-s5-theme-b.zip`（3205.8 KB，sha256 `45bad958…fa63eb98`） | `v4-s5-theme-b` | 同上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -917,11 +956,19 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
 
 - [x] **S5.1 空壳**（2026-11-26，`v4-s5-qt-shell`）：`ui/` 包 + `Main.qml` + 窗口尺寸/位置/置顶记忆，
   `main.py --qt` 与 Tk 并存
-- [ ] **S5.2 主题与组件**：`Theme.qml` 单例（4 套主题平移）+ `Card / NavRail / PrimaryButton /
-  ToggleRow / SlimSlider / StatusPill / LogPanel`；MAA 观感固定参数见 §4 的 S5
-- [ ] 之后：S5.3 `PreviewItem` → S5.4 四页（参数双向绑定 + 800ms 防抖写回）→ S5.5 删 Tk
-- S6 内置浏览器（含 `core/answer/extract.py` 四层提取、稳定判定替代固定 15s）
-- S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
+- [x] **S5.2 主题与组件**（2026-11-26，`v4-s5-theme`）：`Theme.qml` 单例（4 套主题深色平移）
+  + `Card / NavRail / PrimaryButton / ToggleRow / SlimSlider / StatusPill / LogPanel` 七个组件
+  + `qmldir` + `ui/theme.py` 归一化；`Main.qml` 先做成 NavRail + 组件预览页；MAA 观感参数见 §4 的 S5
+- [ ] **S5.3 预览画布**：`PreviewItem(QQuickPaintedItem)`——numpy → `QImage`（不转 PIL）、
+  `QPainter` 直画叠加层（OCR 框 / 选项竖带 / A-B-C 槽位 / 点击点 / 判态文字）；
+  帧率目标 30fps、与 S4 的 `hooks.on_frame` 对接；验收：真机预览可见、叠加层与 Tk 版一致
+- [ ] **S5.4 四页**：设备 / 答题 / 日志 / 设置；参数双向绑定 + 800ms 防抖写回；
+  主题切换接设置页并写 `params.ui_theme`；用 `Loader` 按页懒加载（压首屏 1.29s）；
+  删掉当前的组件预览页
+- [ ] **S5.5 切默认入口**：删 Tk 全套 + 80 行 QML 框选器顶上；`main.py` 默认走 Qt；
+  复测冷启首帧（当前 1.58s 冷 / 1.29s 热，Packaged 后要 < 1.5s）
+- 之后：S6 内置浏览器（含 `core/answer/extract.py` 四层提取、稳定判定替代固定 15s）→
+  S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
 
 ### 9.3 挂账不改
 
@@ -929,6 +976,9 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
 - AI 对银行制度细节的准确率：工具链不管；上下文方案用户已否决
 - `paddle` provider：保留到 S9 打包时再删
 - 五选一：代码已宽容到 H（`MAX_OPTION_LETTERS`），但**还没有真机五选一页面**；遇到再补真图夹具
+- Qt 首帧：S5.2 时点 1.29s（热）/ 1.58s（冷），基线（空 Window）就要 0.70s，
+  组件编译与实例化再吃 0.55s；已试过删 Controls / 换 RHI 后端（无收益），
+  真正的手段是 5.4 的 `Loader` 分页与 5.5 的打包复测；**现阶段不追**，但每次动界面要重记一次
 
 ### 9.4 每拍固定命令
 
