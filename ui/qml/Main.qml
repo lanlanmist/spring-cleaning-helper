@@ -1,52 +1,253 @@
-// 大扫除小助手 —— Qt 外壳主窗口（V4 S5.1 空壳）
-//
-// 这一拍只摆一个空窗口：底色、标题、居中占位文字。真正的骨架（左侧 72px
-// 图标导航、内容区 16px 间距、状态胶囊）在 5.2 建好 Theme 单例与组件库后
-// 再进来，届时本文件只剩「导航 + 堆叠页面」十几行。
-//
-// 尺寸默认值要与 ui/settings.py 的 DEFAULT_W/DEFAULT_H 对齐：这里只是让
-// 第一帧就有合理的形状，实际几何由 Python 侧的 ui_window 记忆覆盖。
 import QtQuick
-import QtQuick.Window
-import QtQuick.Controls
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import "."
+import "components"
 
+// 外壳首屏（S5.2 版）：左 72px 图标导航 + 内容区。
+// 四页真实内容在 S5.4 落地，这里先用一页"组件预览"把 7 个组件与 4 套主题
+// 摆在真机上验收——组件参数定稿后，四页只是拼装。
 ApplicationWindow {
     id: root
+
     visible: true
     width: 1180
     height: 800
     minimumWidth: 960
     minimumHeight: 620
     title: "大扫除小助手"
-    color: "#1A1A1C"          // MAA 观感的底色，Theme 建好后改读单例
+    color: Theme.bg
 
-    Column {
-        anchors.centerIn: parent
-        spacing: 14
+    // 初始主题键由 ui/app.py 注入（rootContext 的 initialThemeKey）；
+    // 改这个属性就能切主题，比从 Python 直接摸 singleton 简单，也方便测试。
+    property string themeKey: (typeof initialThemeKey !== "undefined" ? initialThemeKey : "")
+    onThemeKeyChanged: {
+        if (themeKey !== "")
+            Theme.setKey(themeKey);
+    }
 
-        Text {
-            anchors.horizontalCenter: parent.horizontalCenter
-            text: "大扫除小助手"
-            color: "#E6E6E8"
-            font.family: "Microsoft YaHei UI"
-            font.pixelSize: 28
-            font.bold: true
+    property string themeName: Theme.label
+    property var themeKeys: Theme.keys
+    property string currentPage: "device"
+    // 图标用 Segoe MDL2 Assets 的码位（Win10/11 自带）；雅黑里没有这几个字形，
+    // 直接写 ▯ ✎ ≡ ⚙ 会渲染成空白。若要去跨平台再换成矢量。
+    property string iconFont: "Segoe MDL2 Assets"
+    property var navItems: [
+        { "key": "device", "icon": "\uE8EA", "label": "设备" },
+        { "key": "quiz", "icon": "\uE70F", "label": "答题" },
+        { "key": "log", "icon": "\uE8A5", "label": "日志" },
+        { "key": "settings", "icon": "\uE713", "label": "设置" }
+    ]
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        NavRail {
+            Layout.fillHeight: true
+            items: root.navItems
+            iconFont: root.iconFont
+            currentKey: root.currentPage
+            onActivated: function (key) {
+                root.currentPage = key;
+            }
         }
 
-        Text {
-            anchors.horizontalCenter: parent.horizontalCenter
-            text: "Qt 外壳空壳 · V4 S5.1"
-            color: "#8C8C94"
-            font.family: "Microsoft YaHei UI"
-            font.pixelSize: 14
-        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.margins: Theme.gap
+            spacing: Theme.gap
 
-        Text {
-            anchors.horizontalCenter: parent.horizontalCenter
-            text: "页面与组件将在 S5.2~S5.4 迁入；当前请先关闭窗口，仍用 main.py 启动 Tk 版"
-            color: "#6E6E76"
-            font.family: "Microsoft YaHei UI"
-            font.pixelSize: 12
+            // ---------- 页头：标题 + 主题色点 ----------
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+
+                ColumnLayout {
+                    spacing: 2
+
+                    Text {
+                        text: "组件预览"
+                        color: Theme.text
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontTitle
+                        font.bold: true
+                    }
+
+                    Text {
+                        text: "S5.2 · 当前页 " + root.currentPage + "，四页内容在 S5.4 落地；点色点换主题（只改内存，不写盘）"
+                        color: Theme.muted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Repeater {
+                    model: root.themeKeys
+
+                    delegate: Item {
+                        width: 24
+                        height: 24
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 16
+                            height: 16
+                            radius: 8
+                            color: Theme.palette[modelData].accent
+                            border.width: Theme.current === modelData ? 2 : 0
+                            border.color: Theme.text
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Theme.setKey(modelData)
+                        }
+                    }
+                }
+            }
+
+            // ---------- 状态胶囊 + 按钮 ----------
+            Card {
+                Layout.fillWidth: true
+                spacing: 14
+
+                RowLayout {
+                    width: parent.width
+                    spacing: 10
+
+                    StatusPill { text: "已连接"; tone: "ok" }
+                    StatusPill { text: "答题中"; tone: "busy" }
+                    StatusPill { text: "待机"; tone: "idle" }
+                    StatusPill { text: "超时"; tone: "warn" }
+                    StatusPill { text: "断线"; tone: "error" }
+
+                    Item { Layout.fillWidth: true }
+                }
+
+                RowLayout {
+                    width: parent.width
+                    spacing: 10
+
+                    PrimaryButton { text: "开始答题" }
+                    PrimaryButton { text: "次按钮"; secondary: true }
+                    PrimaryButton { text: "停止"; danger: true }
+                    PrimaryButton { text: "禁用"; enabled: false }
+
+                    Item { Layout.fillWidth: true }
+                }
+            }
+
+            // ---------- 参数行：开关与滑条 ----------
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.gap
+
+                Card {
+                    Layout.fillWidth: true
+                    // preferredWidth 归零后两张卡均分；否则按 implicitWidth
+                    // （滑条行 360）分，左侧开关卡会被挤成一条
+                    Layout.preferredWidth: 0
+                    spacing: 8
+
+                    Text {
+                        text: "选项"
+                        color: Theme.muted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                    }
+
+                    ToggleRow {
+                        width: parent.width
+                        text: "保存每题截图"
+                        description: "题面与选项各存一张，供回放审计"
+                        checked: true
+                    }
+
+                    ToggleRow {
+                        width: parent.width
+                        text: "窗口置顶"
+                        description: "外壳压在其他窗口之上"
+                        checked: false
+                    }
+
+                    ToggleRow {
+                        width: parent.width
+                        text: "全局 Esc"
+                        description: "不可用项示例"
+                        checked: true
+                        enabled: false
+                    }
+                }
+
+                Card {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    spacing: 10
+
+                    Text {
+                        text: "延时参数"
+                        color: Theme.muted
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                    }
+
+                    SlimSlider {
+                        width: parent.width
+                        label: "AI 等待"
+                        from: 3000
+                        to: 30000
+                        stepSize: 500
+                        value: 15000
+                        suffix: "ms"
+                    }
+
+                    SlimSlider {
+                        width: parent.width
+                        label: "每一步"
+                        from: 100
+                        to: 2000
+                        stepSize: 50
+                        value: 300
+                        suffix: "ms"
+                    }
+
+                    SlimSlider {
+                        width: parent.width
+                        label: "滚动稳定"
+                        from: 0.5
+                        to: 5
+                        stepSize: 0.1
+                        value: 2
+                        valueDigits: 1
+                        suffix: "s"
+                    }
+                }
+            }
+
+            // ---------- 日志 ----------
+            Card {
+                Layout.fillWidth: true
+                spacing: 8
+
+                LogPanel {
+                    width: parent.width
+                    height: 240
+                    Component.onCompleted: {
+                        append("[10:24:31] 设备已连接  HUAWEI P60  1080x2400");
+                        append("[10:24:33] OCR 就绪  engine=rapidocr  load=0.69s");
+                        append("[10:24:36] 第 1 题  单选  4 个选项  识别 860ms");
+                        append("[10:24:38] 作答 A  点击 (312, 1420)  置信度 0.98");
+                        append("[10:24:41] 第 2 题  多选  5 个选项  →  A,B,D");
+                    }
+                }
+            }
+
+            Item { Layout.fillHeight: true }
         }
     }
 }

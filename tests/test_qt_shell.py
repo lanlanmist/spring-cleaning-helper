@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Qt 外壳冒烟（V4 S5.1）：QML 能载入、几何能套上去。
+"""Qt 外壳冒烟（V4 S5.1/S5.2）：QML 能载入、几何能套上去、主题与组件可用。
 
 一律跑 `offscreen` 平台插件：不开真窗口、不需要桌面，CI 里也能过。
 没装 PySide6 的环境整类跳过——S5.1 之前的老环境不该因为这条红。
@@ -15,10 +15,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QGuiApplication, QWindow
-    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
 
     import ui.app as qt_app
-    from ui import settings
+    from ui import settings, theme
 
     HAVE_QT = True
 except ImportError:          # pragma: no cover - 只在没装 PySide6 时走
@@ -97,6 +97,93 @@ class MainQmlTest(unittest.TestCase):
         self.assertEqual(data["prompt"], "只回字母")
         self.assertEqual(set(data[settings.PARAM_KEY]),
                          set(settings.FIELDS))
+
+
+@unittest.skipUnless(HAVE_QT, "未安装 PySide6")
+class ThemeAndComponentsTest(unittest.TestCase):
+    """S5.2：Theme 单例随 params 注入、可切、非法键回落；7 个组件都能实例化。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QGuiApplication.instance() or QGuiApplication([])
+        cls.engine = QQmlApplicationEngine()
+        # 每个 engine 的 QML 单例是各自一份，所以这里注入的主题不会污染 MainQmlTest
+        cls.engine.rootContext().setContextProperty("initialThemeKey", "green")
+        cls.engine.load(QUrl.fromLocalFile(
+            os.path.join(qt_app._qml_dir(), qt_app.QML_MAIN)))
+        roots = cls.engine.rootObjects()
+        cls.win = roots[0] if roots else None
+
+    @classmethod
+    def tearDownClass(cls):
+        for win in cls.engine.rootObjects():
+            win.setVisible(False)
+        cls.engine.deleteLater()
+
+    def setUp(self):
+        if self.win is None:
+            self.fail("Main.qml 未载入")
+
+    def test_initial_theme_from_context(self):
+        self.assertEqual(self.win.property("themeKey"), "green")
+        self.assertEqual(self.win.property("themeName"), "深墨绿")
+
+    def test_theme_switch_and_fallback(self):
+        self.win.setProperty("themeKey", "taupe")
+        self.assertEqual(self.win.property("themeName"), "暖驼棕")
+        # 非法键不能让颜色变 undefined：与 theme.normalize 同口径回落 ink
+        self.win.setProperty("themeKey", "bogus")
+        self.assertEqual(self.win.property("themeName"), "深墨蓝")
+        self.win.setProperty("themeKey", "green")
+
+    def test_theme_keys_match_python(self):
+        keys = self.win.property("themeKeys").toVariant()
+        self.assertEqual(list(keys), list(theme.THEME_ORDER))
+
+    def test_components_instantiate(self):
+        """7 个组件逐个编译并创建，一个不能少。
+
+        comps / objs 必须留着引用：QQmlComponent 一旦被 GC，它创建出来的
+        对象也会跟着没，后面的断言就会撞“C++ object already deleted”。
+        """
+        names = sorted(n for n in os.listdir(os.path.join(qt_app._qml_dir(), "components"))
+                       if n.endswith(".qml"))
+        self.assertEqual(len(names), 7, names)
+        comps, made = [], []
+        for name in names:
+            comp = QQmlComponent(self.engine, QUrl.fromLocalFile(
+                os.path.join(qt_app._qml_dir(), "components", name)))
+            self.assertTrue(comp.isReady(),
+                            "%s: %s" % (name, "; ".join(e.toString() for e in comp.errors())))
+            obj = comp.create()
+            self.assertIsNotNone(obj, name)
+            comps.append(comp)
+            made.append(obj)
+        self.assertEqual(len(made), 7)
+
+    def test_log_panel_append_and_trim(self):
+        comp = QQmlComponent(self.engine, QUrl.fromLocalFile(
+            os.path.join(qt_app._qml_dir(), "components", "LogPanel.qml")))
+        self._keep = comp                                  # 防 comp 被 GC 连带删对象
+        panel = comp.create()
+        panel.setProperty("maxLines", 3)
+        for i in range(5):
+            panel.append("行%d" % i)
+        self.assertEqual(panel.property("count"), 3)
+        self.assertEqual(panel.lineAt(0), "行2")
+        self.assertEqual(panel.dump(), "行2\n行3\n行4")
+        panel.clear()
+        self.assertEqual(panel.property("count"), 0)
+
+    def test_toggle_row_properties(self):
+        comp = QQmlComponent(self.engine, QUrl.fromLocalFile(
+            os.path.join(qt_app._qml_dir(), "components", "ToggleRow.qml")))
+        self._keep = comp
+        row = comp.create()
+        row.setProperty("text", "窗口置顶")
+        row.setProperty("checked", True)
+        self.assertEqual(row.property("text"), "窗口置顶")
+        self.assertTrue(row.property("checked"))
 
 
 if __name__ == "__main__":

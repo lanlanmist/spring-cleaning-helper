@@ -58,6 +58,9 @@ SOURCE_FILES = (
 # ui/ 于 V4 S5.1 纳入：里面的 .qml 是界面本体，漏同步就是双击即白窗
 SOURCE_DIRS = ("core", "ui")
 SYNC_EXTS = (".py", ".json", ".md", ".qml")
+# 无扩展名但要同步的文件：qmldir 是 QML 模块清单（S5.2 起声明 Theme 单例），
+# 漏了它 Theme.* 全部解析失败，界面直接白窗
+SYNC_NAMES = ("qmldir",)
 # 只镜像到 git 工作区、不进入用户发布目录的开发资产
 MIRROR_DIRS = ("docs", "tests", "tools")
 # 发布目录里手工维护、不参与同步的文件
@@ -85,12 +88,15 @@ def read_version():
     return m.group(1) if m else None
 
 
-def iter_dir_files(base, exts):
-    """递归产出 (绝对路径, 相对 base 的 posix 路径)，跳过 __pycache__。"""
+def iter_dir_files(base, exts, names=()):
+    """递归产出 (绝对路径, 相对 base 的 posix 路径)，跳过 __pycache__。
+
+    `names` 是“无扩展名但必须同步”的文件名白名单（如 qmldir）。
+    """
     for cur, dirs, files in os.walk(base):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
         for name in sorted(files):
-            if exts and not name.endswith(exts):
+            if exts and not name.endswith(exts) and name not in names:
                 continue
             full = os.path.join(cur, name)
             yield full, os.path.relpath(full, base).replace("\\", "/")
@@ -103,7 +109,7 @@ def collect_targets():
         base = os.path.join(ROOT, dirname)
         if not os.path.isdir(base):
             continue
-        for full, rel in iter_dir_files(base, SYNC_EXTS):
+        for full, rel in iter_dir_files(base, SYNC_EXTS, SYNC_NAMES):
             targets.append((full, f"{dirname}/{rel}"))
     return targets
 
