@@ -453,8 +453,17 @@ def _parse_question_page_body(ocr_lines, frame_w, frame_h, slot_hint=None,
     if hint_idx < len(rows):
         zone = rows[q_area_end:hint_idx]
     else:
-        zone = [r for r in rows[q_area_end:]
-                if r["y"] < frame_h * layout.option_zone_end_ratio]
+        # 无“查看提示”时只能按屏高截断，防页脚按钮混进选项；但长题会把
+        # 选项整体挤到屏底（真机 q004 是代码填空题，A/B/C 正文落在屏高
+        # 81%~99%），这一刀会把 zone 切成空、三个选项文本全空。竖带槽位
+        # 是“选项确实在这里”的直接证据，有它就以后一个槽位为准放宽。
+        limit = frame_h * layout.option_zone_end_ratio
+        if slot_hint:
+            limit = max(limit, slot_hint[-1][1]
+                        + frame_h * layout.row_tol_ratio)
+        zone = [r for r in rows[q_area_end:] if r["y"] < limit]
+        if not zone and slot_hint:
+            zone = rows[q_area_end:]
     if not zone:
         if slot_hint:
             return question_text, _options_from_slots(slot_hint, [], [],

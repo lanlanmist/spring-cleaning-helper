@@ -671,6 +671,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s4-automation-b` | 2026-11-26 | 108 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；临时冒烟脚本已删） | `_snapshots/v4-s4-automation-b.zip`（3159.9 KB，sha256 `7f5ad3c5…1f1d73bd8`） | `v4-s4-automation-b` | 同上 |
 | `v4-s4-tk-adapter` | 2026-11-26 | 111 文件（S4.5：`core/app.py` 新建（`RunWorkspace` 三开关建目录 + q/无前缀/ai 存图 + `build_session` 显式组装）；`ocr_app_tk.py` 新建（`TkHooks` / `TkShell` / `build_app` / `run`，顶层不 import Tk）；`automation.py` 删除（107 行，`OCRApp` 基类 6 → 5）；`ocr_app` 删 `_run_dir`/`_shot_dir`/`_exporter` 与 20 行目录搭建、线程 target 改 `self._shell.run`；`ai_bridge` 的 `shot_saver` 改指 `workspace.ai_shot_saver(stats)` 并删 `_save_ai_page_shot`；`main.py` 6 → 10 只调 `ocr_app_tk.run()`；`sync_release` 清单 `automation.py` → `ocr_app_tk.py`；新增 `tests/test_app_core.py` / `tests/test_tk_shell.py`，`test_question_shot` 改测 `RunWorkspace`） | `_snapshots/v4-s4-tk-adapter.zip`（3166.3 KB，sha256 `87aa689a…a466d1b4`） | `v4-s4-tk-adapter` | 验收：**383 tests OK**（+20）；离线 Tk 冒烟 25 项全过（真窗口 0.18s、Session 与外壳共用 cfg/stop_event/adb_lock、001_ 落盘、主循环进出、on_close 正常）；S3 真机 5 题 27 类日志行 **27/27 有出处**（回放 68 行与真机 111 行的差额全部是 AI 侧/存图开关/提交打桩）；金标 rapid 8/8、相似度 1.000；审计 30 张七项全 0；证据 `_snapshots/v4-s4-tk-adapter/`（report + t/gold/audit/smoke/fields/replay/s3_log/newlines 九份） |
 | `v4-s4-tk-adapter-b` | 2026-11-26 | 111 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；取证用临时脚本已删） | `_snapshots/v4-s4-tk-adapter-b.zip`（3166.6 KB，sha256 `716830cb…66c05fc8`） | `v4-s4-tk-adapter-b` | 同上 |
+| `v4-s4-option-bottom` | 2026-11-26 | 112 文件（**S4.5 真机首轮暴露的解析缺陷**：无“查看提示”时选项区按 `option_zone_end_ratio=0.75` 截断，代码填空题的 A/B/C（屏高 81%~99%）被整段切掉、选项文本全空；修法是有竖带槽位时以最后槽位 + `row_tol_ratio` 放宽、仍空再退化为不截断；新增 `tests/test_option_bottom.py` 4 条；`docs` §9.1 补真机 10 题结果与两处错题定因） | `_snapshots/v4-s4-option-bottom.zip`（3169.3 KB，sha256 `54511654…cd077e18`） | `v4-s4-option-bottom` | 验收：真机 10 题 **8 对 2 错**（Q4 选项全空→已修；Q10 选项被 App 渲染吞成同一个 `List。`）→ 定因后修 Q4；**387 tests OK**（+4）；金标 rapid 8/8、相似度 1.000；审计最近 4 批 **50 张**（含本次 20 张）七项全 0；日志 27 类字段逐项对上、`q001..q010`/`001..010` 按新口径落盘、Q4 判分页下滚兜底真机首次生效；证据 `_snapshots/v4-s4-option-bottom/`（report + t/gold/audit/real_run/probe_before/probe_after/newlines + 两张现场图） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -854,8 +855,18 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   - 验收：383 tests OK；compileall 73 文件；金标 rapid 8/8、相似度 1.000；审计 30 张
     七项全 0；改动/新增 15 个 py 全部 CRLF
   - 与计划不同：适配器 79 行而非 ~50 行（hooks 回写与组装也在里面，S5 删 Tk 时不必
-    重写）；`automation.py` 整份删除而非留空壳；真机 5 题留到 S5 首轮真机一起跑
-    （本拍是离屏验收）
+    重写）；`automation.py` 整份删除而非留空壳
+  - 真机补跑（2026-11-26 09:52 开跑，10 题 → `screenshots/20261126_095237`）：**8 对 2 错**，
+    27 类日志字段逐项对上；截图按新口径落盘（`q001..q010` 题图、`001..010` 判分图、
+    无 `ai` 图）；Q4 判分页「本屏未读到正确答案 → 下滚一屏 → 滚动后读到 A」，
+    即 S3 挂账的 `NOCORRECT` 真机兜底首次实证
+  - Q4 定因（解析，已修，`v4-s4-option-bottom`）：代码填空题把 A/B/C 正文顶到屏高
+    81%~99%，该页无“查看提示”行，选项区按 `option_zone_end_ratio=0.75` 一刀切 →
+    `zone` 空 → 三个选项只剩槽位、文本全空，AI 收到空选项只能瞎猜（答 C，标答 A）。
+    OCR 47/47 行与竖带 A/B/C 槽位都没错，丢在“截断线”上。修法：有槽位时以最后一个
+    槽位 + `row_tol_ratio` 放宽，仍为空再退化为不截断；`tests/test_option_bottom.py` +4
+  - Q10 定因（题面，无解）：被考 App 把选项里的 `List<T>` 当 HTML 标签吃掉，屏幕上
+    四个选项都是 `List。`；程序已按“选项文本全部相同”告警，属题面残缺，工具链不追
 
 每拍固定验收：全量 tests + 金标 rapid 8/8 + `python tools/audit_screens.py`（最近 3 批）。
 
