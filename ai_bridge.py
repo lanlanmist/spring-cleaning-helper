@@ -1,15 +1,10 @@
 # -*- coding: utf-8 -*-
 """外部 AI 窗口交互（PC 侧）：发题、滚动到页末、提纯答案。
 
-V4 S4.3 起真正的逻辑在 `core.aibridge.AiBridge`，这里只剩两层壳：
-把外壳的标定坐标 / 日志 / 停止信号 / 截图目录传进去，以及失败存图这一个
-必须知道 stats 与目录的动作（命名与落盘留到 S4.5 搬外壳时再说）。
+V4 S4.3 起真正的逻辑在 `core.aibridge.AiBridge`，S4.4 起“一题问一次 AI”
+的编排在 `core.aibridge.AiAnswerSource`。这里只剩一层壳：把外壳的标定坐标 /
+日志 / 停止信号传给 core，以及失败存图这个必须知道 `stats` 的入口。
 """
-
-import os
-import time
-
-from PIL import Image
 
 from core.aibridge import AiBridge
 from core.hooks import LogHooks
@@ -20,7 +15,9 @@ class AiBridgeMixin:
 
     def _ai_bridge(self):
         core = getattr(self, "_ai", None)
-        if core is None:
+        # 每次启动都换一份参数快照（RunConfig）：cfg 变了就重建 bridge，
+        # 别让上一轮的 ai_wait_ms / auto_scroll 混进本轮
+        if core is None or getattr(core, "cfg", None) is not self.cfg:
             core = self._ai = AiBridge(
                 self.cfg,
                 hooks=LogHooks(self.log),
@@ -57,15 +54,7 @@ class AiBridgeMixin:
         """读不到答案时把 AI 页面存下来（排错用，只在失败时写一张）。
 
         真机 11-25 那道题只能靠用户手动截图才看清页面结构，而 AI 页面不在
-        手机截图里；这里复用“保存每题题目截图”那个开关与目录。
+        手机截图里；这里复用“保存每题题目截图”那个开关与目录。命名与落盘
+        与题图同一口径（ai 前缀 + answered+1），实现在 `_save_shot`。
         """
-        shot_dir = getattr(self, "_shot_dir", None)
-        if frame is None or not shot_dir:
-            return
-        name = f"ai{self.stats['answered'] + 1:03d}_{time.strftime('%H%M%S')}.png"
-        try:
-            Image.fromarray(frame).save(os.path.join(shot_dir, name))
-        except (OSError, ValueError) as e:
-            self.log(f"AI 页面截图保存失败：{e}")
-            return
-        self.log(f"AI 页面截图已保存：{name}")
+        self._save_shot("ai", frame, self.stats["answered"] + 1)

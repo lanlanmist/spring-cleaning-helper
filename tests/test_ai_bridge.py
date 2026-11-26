@@ -1,18 +1,15 @@
 # -*- coding: utf-8 -*-
-"""外部 AI 侧的外壳接口：薄壳委托 + 连续失败早停。
+"""外部 AI 侧的外壳接口：薄壳委托。
 
-S4.3 起“发题 / 滚动 / 提纯”全在 `core.aibridge.AiBridge`（测试见
-`test_aibridge_core.py`）。这里只钉两件留在外壳里的事：
+S4.3 起“发题 / 滚动 / 提纯”全在 `core.aibridge.AiBridge`，S4.4 起“一题问
+一次 AI”的编排在 `AiAnswerSource`（两者的测试见 `test_aibridge_core.py`）。
+这里只钉外壳委托这一件事：标定坐标与 AI 页面 ROI 是否传对、AiBridge 实例
+是否只建一个、未标定时是否直接放弃。
 
-- `AiBridgeMixin` 委托时把标定坐标与 AI 页面 ROI 传对，且只建一个实例；
-- `_save_ai_page_shot` 按 `answered+1` 命名、目录未配置时静默。
-
-以及不属于本拍的 `_note_answer_miss`（AutomationMixin，S4.4 再搬）。
+截图命名与 `_note_answer_miss` 已随 S4.4 搬到 core 与 automation：前者见
+`test_question_shot.py`，后者见 `test_session_flow.py`。
 """
 
-import os
-import shutil
-import tempfile
 import threading
 import types
 import unittest
@@ -22,8 +19,6 @@ import numpy as np
 
 import core.aibridge as ai_module
 from ai_bridge import AiBridgeMixin
-from automation import AutomationMixin
-from config import AI_ANSWER_MAX_MISS
 from tests.fakes import FakeDesktop
 
 PROMPT = "请给出答案。单选给出一个大写字母选项"
@@ -81,58 +76,6 @@ class ShellDelegateTest(unittest.TestCase):
         app = FakeAi()
         app.ai_page_roi = None
         self.assertIsNone(app._grab_ai_page())
-
-
-class SaveAiPageShotTest(unittest.TestCase):
-
-    def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix="ai_page_")
-
-    def tearDown(self):
-        shutil.rmtree(self.dir, ignore_errors=True)
-
-    def test_names_by_answered_plus_one(self):
-        app = FakeAi()
-        app._shot_dir = self.dir
-        app.stats["answered"] = 2
-        app._save_ai_page_shot(np.full((20, 30, 3), 255, dtype=np.uint8))
-        names = os.listdir(self.dir)
-        self.assertEqual(1, len(names))
-        self.assertTrue(names[0].startswith("ai003_"), names[0])
-        self.assertTrue(any("AI 页面截图已保存" in msg for msg in app.logs))
-
-    def test_no_shot_dir_keeps_silent(self):
-        app = FakeAi()
-        app.stats["answered"] = 1
-        app._save_ai_page_shot(np.full((20, 30, 3), 255, dtype=np.uint8))
-        self.assertFalse(any("截图" in msg for msg in app.logs))
-
-
-class NoteAnswerMissTest(unittest.TestCase):
-    """同一题连续读不到答案就早停（S4.4 搬进 core，这里先钉住现状）。"""
-
-    def make(self):
-        app = AutomationMixin()
-        app.logs = []
-        app.stop_event = threading.Event()
-        app.log = app.logs.append
-        return app
-
-    def test_first_misses_keep_going(self):
-        app = self.make()
-        ctx = {"key": "k", "miss": 0}
-        for i in range(1, AI_ANSWER_MAX_MISS):
-            self.assertFalse(app._note_answer_miss(ctx))
-            self.assertFalse(app.stop_event.is_set())
-            self.assertIn(f"第 {i} 次", app.logs[-1])
-        self.assertIn("换问法", app.logs[-1])
-
-    def test_limit_stops_automation(self):
-        app = self.make()
-        ctx = {"key": "k", "miss": AI_ANSWER_MAX_MISS - 1}
-        self.assertTrue(app._note_answer_miss(ctx))
-        self.assertTrue(app.stop_event.is_set())
-        self.assertIn("已自动停止", app.logs[-1])
 
 
 if __name__ == "__main__":

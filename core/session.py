@@ -13,34 +13,45 @@
 于是“跑 5 题”在测试里就是：`FakeAdb(10 张真机帧) + load_replay() 的 OCR
 行 + 一个按题库作答的 answerer`，全程秒级、不碰手机。
 
-**这一拍有意留空的三块**（都已在 V4_PLAN §9.1 排好拍数）：
+S4.4 把 V3.4 留在 `AutomationMixin` 里的最后一截也搬了进来：长题滚动采集、
+判分页下滚补读、提交轮询（`_wait_and_submit`）、题目导出与三类截图。
+外壳（`automation.AutomationMixin`）如今只剩“把现场装进 Session 再 run”。
 
-1. 竖带补槽位、末行探针、判分页标签行重认 —— S4.2 随 `core/vision.py` 搬；
-2. AI 发送/滚动/提纯与换问法重发 —— S4.3；
-3. 长题滚动采集、判分页下滚补读、提交轮询（`_wait_and_submit`）、题目导出
-   —— S4.4。提交这一步暂时交给主循环的 `submitted` 分支兜住：真机点完选项
-   后“确定”出现，下一轮就会看到并点掉，只是比原来的轮询晚一轮（≤0.5s）。
+依赖在 S4.1 的四样之外又多了三样，都是可选的：
+
+- `exporter`：有 `add(record)` / `finalize()`，`None` 表示不记录；
+- `shot_saver(role, frame, index)`：什么时候该存图由这里决定，文件名、
+  目录与日志归外壳（role 取 `question` / `result` / `ai`）；
+- `ready()`：OCR 预热闸门，返回 False 则本轮不跑（日志由外壳打）。
 """
 
+import os
 import re
 import threading
 import time
 
 from app_state import (STATE_GROUP_END, STATE_QUESTION, STATE_RESULT,
                        STATE_SUBMITTED, STATE_UNKNOWN)
-from config import (MAX_CONSECUTIVE_FAILURES, SAME_ROW_X, SAME_ROW_Y,
-                    WORD_FINISH)
+from config import (AI_ANSWER_MAX_MISS, MAX_CONSECUTIVE_FAILURES,
+                    MAX_LONG_Q_SCROLLS, SAME_ROW_X, SAME_ROW_Y,
+                    SCROLL_SETTLE_S, WORD_FINISH, WORD_LOADING)
 from core import state as page_state
 from core.device import Device
+from core.exporter import split_question
 from core.hooks import (FRAME_OTHER, FRAME_QUESTION, FRAME_RESULT,
                         NULL_HOOKS, emit)
 from core.vision import (Vision, normalize_answer, question_key,
                          result_fingerprint)
 from layout_profile import DEFAULT_LAYOUT
+from quiz_parser import OPTION_NOISE
 
 IDLE_S = 0.5            # 两轮之间的间隔（与 V3.4 的 _main_loop 一致）
+SUBMIT_POLL_S = 0.5     # 提交轮询间隔（与 V3.4 的 _wait_and_submit 一致）
 GROUP_END_BTN = "再来一组"
 SUBMIT_BTN = "确定"
+SHOT_QUESTION = "question"
+SHOT_RESULT = "result"
+SHOT_AI = "ai"
 
 # 页面状态 → on_frame 的 role（未知状态归 other）
 ROLE_OF_STATE = {
@@ -52,7 +63,7 @@ ROLE_OF_STATE = {
 }
 
 
-def _no_answerer(question, options):
+def _no_answerer(question, options, miss=0):
     """未注入答案来源时的占位：说明原因并当作“读不到答案”。"""
     return None
 
@@ -81,7 +92,9 @@ class Session:
     """一次自动化运行的完整现场：状态机 + 统计 + 跨轮记忆。"""
 
     def __init__(self, adb, config, hooks=None, *, ocr=None, answerer=None,
-                 device=None, clock=None, waiter=None):
+                 device=None, clock=None, waiter=None, stop_event=None,
+                 exporter=None, shot_saver=None, ready=None,
+                 run_dir=None, shot_dir=None):
         self.cfg = config
         self.hooks = hooks if hooks is not None else NULL_HOOKS
         self.vision = Vision(hooks=self.hooks, ocr=ocr)
@@ -90,17 +103,28 @@ class Session:
         self._clock = clock if clock is not None else time.monotonic
         self._waiter = waiter          # 测试注入；产品里用 stop_event.wait
 
-        self.stop_event = threading.Event()
+        # 停止信号由外壳传入时两边共用一个 Event：UI 的“停止”直接生效
+        self.stop_event = (stop_event if stop_event is not None
+                           else threading.Event())
         self.is_running = False
         self.stats = {"answered": 0}
         self.state = None
 
+        # --- 落盘与闸门（S4.4） ---
+        self.exporter = exporter        # add() / finalize()；None = 不记录
+        self._shot_saver = shot_saver   # (role, frame, index) -> None
+        self._ready = ready             # () -> bool，OCR 预热闸门
+        self.run_dir = run_dir          # 本次任务目录（0 题时清理空目录用）
+        self.shot_dir = shot_dir
+
         # --- 跨轮现场（V3.4 散在 OCRApp 上的那几项） ---
-        self.answer_ctx = None      # {"key", "answer", "clicked", "tapped"}
+        self.answer_ctx = None      # {"key", "answer", "clicked", "tapped", "miss"}
         self.last_answer = None     # 上一题我方作答，用于与正确答案对比
         self.last_tapped = {}       # 真正点下去的字母 → 坐标
         self.pending_record = None  # 答题页暂存，等判分页补上正确答案
         self.last_result_fp = None  # 上一张判分页指纹
+        self.scroll_index = {}      # 长题：字母 → 相对页面顶部的下滚屏数
+        self.scrolled_down = 0      # 长题：当前已下滚的屏数
 
     # ==================================================================
     # 对外
@@ -117,6 +141,9 @@ class Session:
         rounds = 0
         self.is_running = True
         try:
+            # 预热未完成时先等（UI 不冻结，Esc 仍可停止）
+            if self._ready is not None and not self._ready():
+                return self.stats["answered"]
             while not self.stop_event.is_set():
                 rounds += 1
                 if self.run_once():
@@ -139,6 +166,7 @@ class Session:
             self._log(f"任务异常终止：{e}")
         finally:
             self.is_running = False
+            self._finish_export()
             self._log(f">>> 自动化已安全停止，本次共完成 "
                       f"{self.stats['answered']} 题。")
         return self.stats["answered"]
@@ -194,27 +222,43 @@ class Session:
         else:
             self.stats["answered"] += 1
             self._emit_stats()
+            if not correct:
+                # 答案被切在屏幕下沿外（真机 006/008）：补一次下滚
+                frame, lines, correct = self._reveal_correct_answer(
+                    frame, lines, correct)
             if correct:
                 self._log(f"本题正确答案：{correct}")
                 self._compare_answer(correct)
-            # 答案被切在屏幕下沿外时的下滚补读（V3.4 _reveal_correct_answer）
-            # 随 automation 在 S4.4 搬入
+            self._record_result(correct)
+            if getattr(self.cfg, "save_shots", False):
+                self._save_result_shot(frame, lines)
             self.answer_ctx = None
 
         btn = "完成" if _has_finish_button(lines, frame.shape[0]) else "下一题"
         return self._tap(target, btn)
 
     def _handle_question(self, frame, lines):
-        """答题页：解析 → 取答案（注入）→ 逐个点击选项。"""
+        """答题页：解析 →（长题滚动采集）→ 取答案 → 点击 → 等提交。"""
+        started = self._clock()
+        frame_h, frame_w = frame.shape[:2]
         question_text, option_pos = self._parse_page(frame, lines)
         if not question_text and not option_pos:
             self._log("未能解析出题干或选项，本轮跳过。")
             return False
 
-        if len(option_pos) < 2 or not self.vision.letters_continuous(option_pos):
+        # 长题模式：选项不足 2 个，或字母不从 A 起连续（缺项说明有选项
+        # 被挤出屏幕）→ 滚动采集
+        long_mode = (len(option_pos) < 2
+                     or not self.vision.letters_continuous(option_pos))
+        if long_mode:
             self._log(f"仅检出 {len(option_pos)} 个选项（"
-                      f"{','.join(sorted(option_pos)) or '无'}），"
-                      "长题滚动采集在 S4.4 接入，本轮按已识别选项继续。")
+                      f"{','.join(sorted(option_pos)) or '无'}），疑似题干过长，"
+                      "尝试滚动采集选项…")
+            question_text, option_pos = self._collect_scrolled(
+                question_text, option_pos, frame_w, frame_h, lines)
+            if not question_text or not option_pos:
+                self._log("滚动后仍无法采集到题目与选项，本轮跳过。")
+                return False
 
         self._log(f"识别题目：{question_text[:60]}...")
         for letter, info in sorted(option_pos.items()):
@@ -222,15 +266,21 @@ class Session:
         self._log("选项坐标：" + str(
             {k: (int(v["pos"][0]), int(v["pos"][1]))
              for k, v in sorted(option_pos.items())}))
+        self._note_option_texts(option_pos)
+        self._note_option_rows(option_pos)
 
         ctx = self.answer_ctx
         key = question_key(question_text, option_pos)
         if ctx is None or ctx["key"] != key:
-            ctx = {"key": key, "answer": None, "clicked": set(), "tapped": {}}
+            ctx = {"key": key, "answer": None, "clicked": set(),
+                   "tapped": {}, "miss": 0}
             self.answer_ctx = ctx
             # 与 ctx 共享同一个 dict：判分页那时 ctx 已清空，还要靠它说
             # “屏幕上真选中了哪几个”
             self.last_tapped = ctx["tapped"]
+            # 新题第一次看清时存一张：后面的滚动与判分页都看不到这张画面
+            if getattr(self.cfg, "save_questions", False):
+                self._shot(SHOT_QUESTION, frame)
 
         answer = ctx["answer"]
         if answer:
@@ -238,43 +288,174 @@ class Session:
                       f"已点击：{','.join(sorted(ctx['clicked'])) or '无'}")
         else:
             if self.answerer is _no_answerer:
-                self._log("尚未接入答案来源（S4.3 接入），无法作答。")
+                self._log("尚未接入答案来源，无法作答。")
                 return False
-            answer = _clean_answer(self.answerer(question_text, option_pos))
+            answer = _clean_answer(self.answerer(question_text, option_pos,
+                                                 ctx["miss"]))
             if not answer:
-                self._log("未读取到有效答案，本轮跳过。")
+                self._note_answer_miss(ctx)
                 return False
-            ctx["answer"] = answer
             self._log(f"解析后答案：{answer}")
+            ctx["answer"] = answer
         self.last_answer = answer
 
-        for ch in answer:
-            if self.stop_event.is_set():
+        # 逐个点击选项
+        if long_mode:
+            if not self._click_answers_scrolled(answer, frame_w, frame_h,
+                                                ctx["clicked"], ctx["tapped"]):
                 return False
-            if ch in ctx["clicked"]:
-                self._log(f"选项 {ch} 已点击过，跳过重复点击。")
-                continue
-            if ch not in option_pos:
-                self._log(f"答案字母 {ch} 未找到对应选项，跳过。")
-                continue
-            pos = option_pos[ch]["pos"]
-            if self._same_row_tapped(ch, pos, ctx["tapped"]):
-                continue
-            if not self.device.tap(pos, f"选项 {ch}"):
-                return False
-            ctx["clicked"].add(ch)
-            ctx["tapped"][ch] = pos
-            if self._wait(self.cfg.step_ms / 1000.0):
-                return False
+        else:
+            for ch in answer:
+                if self.stop_event.is_set():
+                    return False
+                if ch in ctx["clicked"]:
+                    self._log(f"选项 {ch} 已点击过，跳过重复点击。")
+                    continue
+                if ch not in option_pos:
+                    self._log(f"答案字母 {ch} 未找到对应选项，跳过。")
+                    continue
+                pos = option_pos[ch]["pos"]
+                if self._same_row_tapped(ch, pos, ctx["tapped"]):
+                    continue
+                if not self.device.tap(pos, f"选项 {ch}"):
+                    return False
+                ctx["clicked"].add(ch)
+                ctx["tapped"][ch] = pos
+                if self._wait(self.cfg.step_ms / 1000.0):
+                    return False
 
-        # 判分页只读得到正确答案，题干/选项要在这里先存下来（S4.4 接导出）
+        # 提交：等页面出现“确定”后点击。判分页只读得到正确答案，
+        # 题干/选项要在这里先存下来，等判分页到了再补全落盘
         self.pending_record = {
             "time": time.strftime("%H:%M:%S"),
             "question": question_text,
             "options": {letter: info["text"]
                         for letter, info in option_pos.items()},
         }
-        return True
+        ok = self._wait_and_submit(self.cfg.click_response_ms / 1000.0)
+        if ok:
+            # 本题已进入判分页：清空缓存，避免“再来一组”重做同一道题时
+            # 因复用已点击集合而什么都不点就直接提交
+            self.answer_ctx = None
+        self._log(f"本题处理完毕，耗时 {self._clock() - started:.1f}s")
+        return ok
+
+    # ==================================================================
+    # 落盘与截图（S4.4）
+    # ==================================================================
+    def _record_result(self, correct):
+        """把答题页存的题目与判分页读到的正确答案合成一行写入导出器。
+
+        导出不是答题的关键路径：写入异常只记日志，不影响流程。
+        """
+        pending = self.pending_record or {}
+        self.pending_record = None
+        if self.exporter is None:
+            return
+        qtype, question = split_question(pending.get("question", ""))
+        record = {
+            "index": self.stats["answered"],
+            "time": pending.get("time") or time.strftime("%H:%M:%S"),
+            "qtype": qtype,
+            "question": question,
+            "options": pending.get("options") or {},
+            "correct": correct or "",
+        }
+        try:
+            self.exporter.add(record)
+        except Exception as e:      # 导出失败绝不影响答题
+            self._log(f"题目记录写入失败：{e}")
+
+    def _finish_export(self):
+        """任务结束：补写 xlsx；整批 0 题时只清理本次创建的空目录。"""
+        exporter, self.exporter = self.exporter, None
+        run_dir = self.run_dir
+        if exporter is not None:
+            try:
+                count = exporter.finalize()
+            except Exception as e:
+                count = 0
+                self._log(f"题目与答案收尾失败：{e}")
+            if count:
+                self._log(f"题目与答案已保存：{count} 题 → {run_dir}/")
+        if self.stats["answered"] or not run_dir:
+            return
+        # 整批 0 题：先删可能建出来的空「截图/」子目录再删任务目录。
+        # rmdir 只在空目录上成功，历史目录与有内容的目录一律不动
+        for path in (self.shot_dir, run_dir):
+            if not path or not os.path.isdir(path):
+                continue
+            try:
+                os.rmdir(path)
+                self._log(f"本次未记录到题目，已清理空目录：{path}")
+            except OSError:
+                self._log(f"本次未记录到题目，但目录非空，已保留：{path}")
+
+    def _shot(self, role, frame):
+        """把一帧交给外壳存盘；题型决定序号（判分页已计数，题图与 AI 图提前一位）。"""
+        if self._shot_saver is None or frame is None:
+            return
+        index = (self.stats["answered"] if role == SHOT_RESULT
+                 else self.stats["answered"] + 1)
+        try:
+            self._shot_saver(role, frame, index)
+        except Exception as e:      # 存图失败也不该打断答题
+            self._log(f"截图保存失败：{e}")
+
+    def _save_result_shot(self, frame, lines):
+        """判分页截图：等“加载中”字样消失再存，免得遮罩留在图里。"""
+        for _ in range(10):
+            if frame is None or not any(WORD_LOADING in t
+                                        for _, t in (lines or [])):
+                break
+            if self._wait(0.5):
+                return
+            frame, lines = self._snapshot()
+            lines = lines or []
+        if frame is None:
+            self._log("判分截图失败：截图不可用。")
+            return
+        self._shot(SHOT_RESULT, frame)
+
+    # ==================================================================
+    # 排查提示（纯日志，不影响流程）
+    # ==================================================================
+    def _note_option_texts(self, option_pos):
+        """选项文本去重后只剩一种时提醒一句：这题只能靠 AI 猜。"""
+        texts = [info["text"] for info in option_pos.values() if info["text"]]
+        # 比较前削掉行首尾的噪声符号：q015 四个选项里有一个是 “‘txt”，
+        # 去噪后的 “txt” 才是真实文本，不能因多一个引号就当成不同选项
+        bare = {t.strip(OPTION_NOISE) or t for t in texts}
+        if len(texts) >= 2 and len(bare) == 1:
+            self._log(f"选项文本全部相同（{texts[0]}，疑似题面残缺），"
+                      "本题只能靠 AI 推断，可能会答错。")
+
+    def _note_option_rows(self, option_pos):
+        """两个选项的点击坐标几乎重合时喊一声：同一行点两下会被反选。"""
+        items = sorted(option_pos.items())
+        for i, (a, ia) in enumerate(items):
+            for b, ib in items[i + 1:]:
+                if _same_row(ia["pos"], ib["pos"]):
+                    self._log(f"选项 {a} 与 {b} 的点击坐标几乎重合"
+                              f"（{int(ia['pos'][0])},{int(ia['pos'][1])}），"
+                              "疑似选项行距解析出错，本题可能只点中一行。")
+
+    def _note_answer_miss(self, ctx):
+        """记一次“这道题读不到答案”，返回 True 表示已决定停止自动化。
+
+        真机 11-25：AI 只回了一个裸字母 C，整页 OCR 连漏四轮，而每轮都会
+        把同一道题再发一遍，对话越堆越长、越难认出答案。连续几次仍读不到
+        就停手交给人看，比无声空转更省时间（每次重发还要再等一轮 AI）。
+        """
+        ctx["miss"] = ctx.get("miss", 0) + 1
+        if ctx["miss"] >= AI_ANSWER_MAX_MISS:
+            self._log(f"同一题连续 {ctx['miss']} 次未读到答案，已自动停止；"
+                      "请检查 AI 页面能否正常给出答案。")
+            self.stop_event.set()
+            return True
+        self._log(f"未读取到有效答案，本轮跳过（同一题第 {ctx['miss']} 次），"
+                  "下一轮将换问法重发。")
+        return False
 
     # ==================================================================
     # 视觉（S4.2 起住在 core/vision.py，这里只负责转交与兜底）
@@ -291,6 +472,173 @@ class Session:
         except Exception as e:
             self._log(f"OCR 调用异常：{e}")
             return None
+
+    def _snapshot(self):
+        """现截一帧 + OCR，返回 (frame, lines)；失败为 (None, None)。"""
+        frame = self.device.screencap()
+        if frame is None:
+            return None, None
+        return frame, self._ocr(frame)
+
+    # ==================================================================
+    # 长题：滚动采集与搜索点击（S4.4）
+    # ==================================================================
+    def _scroll_page(self, frame_w, frame_h, reverse=False):
+        """滑动答题页。默认上滑使页面下滚（露出下方内容），reverse 反向。"""
+        self.device.scroll(frame_w, frame_h, reverse=reverse)
+        self._wait(SCROLL_SETTLE_S)
+
+    def _collect_scrolled(self, question_text, option_pos, frame_w, frame_h,
+                          prev_lines):
+        """长题滚动采集：逐屏下滚，合并选项与题干尾部。
+
+        页面从顶部加载，首帧题干完整；滚动只为补齐被挤出屏幕的选项，
+        顺带把极端情况下滚出屏幕底部的题干尾部拼接进来。同时记录
+        “字母 -> 第几屏”，供点击时直接滚到目标位置（不必从句首往下爬）。
+        """
+        self.scrolled_down = 0
+        self.scroll_index = {ch: 0 for ch in option_pos}
+        prev_texts = {t for _, t in prev_lines}
+        for _ in range(MAX_LONG_Q_SCROLLS):
+            if self.stop_event.is_set():
+                break
+            self._scroll_page(frame_w, frame_h)
+            self.scrolled_down += 1
+            frame, lines = self._snapshot()
+            if frame is None or not lines:
+                continue
+            q_new, opts_new = self._parse_page(frame, lines)
+            added = 0
+            for letter, info in opts_new.items():
+                old = option_pos.get(letter)
+                if info["text"] and (old is None or not old["text"]):
+                    option_pos[letter] = info
+                    added += 1
+                if letter not in self.scroll_index and info["text"]:
+                    self.scroll_index[letter] = self.scrolled_down
+            # 题干尾部拼接（去整句重复；局部重叠允许少量冗余）
+            if q_new and q_new not in question_text \
+                    and question_text not in q_new:
+                question_text = (question_text + " " + q_new).strip()
+            # 到底检测：既没新选项、也没新文本 = 页面未再滚动
+            cur_texts = {t for _, t in lines}
+            new_texts = cur_texts - prev_texts
+            if not added and not new_texts:
+                self._log("滚动后页面无新增内容，判定已到页末，停止采集。")
+                break
+            prev_texts |= cur_texts
+        self._log(f"滚动采集完成，共下滚 {self.scrolled_down} 屏，选项："
+                 + ",".join(sorted(option_pos)))
+        return question_text, option_pos
+
+    def _find_option(self, letter, frame_w):
+        """现截一屏，找指定字母的选项，返回点击坐标或 None。"""
+        frame, lines = self._snapshot()
+        if frame is None or not lines:
+            return None
+        return self.vision.find_option(letter, lines, frame_w)
+
+    def _scroll_to_screen(self, letter, target, rel, frame_w, frame_h):
+        """滚到第 target 屏并定位字母，返回 (点击坐标或 None, 当前屏号)。
+
+        定位失败时在相邻屏各试一次，覆盖“选项刚好跨屏”造成的偏差。
+        """
+        while rel != target and not self.stop_event.is_set():
+            reverse = target < rel
+            self._scroll_page(frame_w, frame_h, reverse=reverse)
+            rel += -1 if reverse else 1
+        pos = self._find_option(letter, frame_w)
+        if pos is None and rel > 0:
+            self._scroll_page(frame_w, frame_h, reverse=True)
+            rel -= 1
+            pos = self._find_option(letter, frame_w)
+        if pos is None and rel < MAX_LONG_Q_SCROLLS:
+            self._scroll_page(frame_w, frame_h)
+            rel += 1
+            pos = self._find_option(letter, frame_w)
+        return pos, rel
+
+    def _click_answers_scrolled(self, answer, frame_w, frame_h, clicked, tapped):
+        """长题模式：按字母所在屏号滚到目标位置再点击；找不到则弃题点 A。"""
+        rel = self.scrolled_down      # 相对页面顶部的下滚屏数
+        index = self.scroll_index
+        step_s = self.cfg.step_ms / 1000.0
+        # 先点离当前屏最近的字母，减少来回滚动
+        ordered = sorted(answer,
+                         key=lambda ch: (abs(index.get(ch, rel) - rel), ch))
+        for ch in ordered:
+            if self.stop_event.is_set():
+                return False
+            if ch in clicked:
+                self._log(f"选项 {ch} 已点击过，跳过重复点击。")
+                continue
+            pos, rel = self._scroll_to_screen(ch, index.get(ch, rel), rel,
+                                              frame_w, frame_h)
+            if pos is None:
+                self._log(f"滚动后仍未找到选项 {ch}，放弃本题，改点 A 提交。")
+                pos, rel = self._scroll_to_screen("A", 0, rel,
+                                                  frame_w, frame_h)
+                if pos is None:
+                    return False
+            if self._same_row_tapped(ch, pos, tapped):
+                continue
+            if not self.device.tap(pos, f"选项 {ch}"):
+                return False
+            clicked.add(ch)
+            tapped[ch] = pos
+            if self._wait(step_s):
+                return False
+        return True
+
+    # ==================================================================
+    # 提交与判分页补读（S4.4）
+    # ==================================================================
+    def _wait_and_submit(self, timeout_s):
+        """等待“确定”按钮出现并点击；超时则放弃本轮。"""
+        deadline = self._clock() + max(timeout_s, 2.0)
+        while self._clock() < deadline:
+            if self.stop_event.is_set():
+                return False
+            frame, lines = self._snapshot()
+            if frame is not None and lines:
+                state, pos = page_state.detect_state(lines, frame.shape[0])
+                if state == STATE_SUBMITTED and pos:
+                    return self._tap(pos, SUBMIT_BTN)
+                if state == STATE_RESULT:
+                    self._log("页面已直接进入判分页，跳过提交。")
+                    return True
+            if self._wait(SUBMIT_POLL_S):
+                return False
+        self._log("等待“确定”按钮超时。")
+        return False
+
+    def _reveal_correct_answer(self, frame, lines, correct):
+        """判分页答案在屏外时下滚一屏再读，返回 (frame, lines, correct)。
+
+        真机 006/008 两张判分页的「正确答案：X」正好被切在屏幕下沿之外，
+        整页 OCR 与标签行重认都取不到，导出的那一行只能写“未识别到正确答案”。
+        此时补一次下滚再读：代价是滚动 + 一个“滚动后延时”，只在读不到
+        答案时才发生；读到后返回新帧，截图也存能看到答案的那一屏。
+
+        注意：判重指纹用的是滚动前的行（在调用本方法前已算），所以下滚
+        不会把同一张判分页变成两个指纹。
+        """
+        if frame is None or correct:
+            return frame, lines, correct
+        frame_h, frame_w = frame.shape[:2]
+        self._log("本屏未读到正确答案，下滚一屏再读。")
+        self._scroll_page(frame_w, frame_h)
+        if self._wait(self.cfg.scroll_settle_ms / 1000.0):
+            return frame, lines, correct
+        new_frame, new_lines = self._snapshot()
+        if new_frame is None or not new_lines:
+            return frame, lines, correct
+        found = self.vision.correct_answer(new_frame, new_lines)
+        if not found:
+            self._log("滚动后仍未读到正确答案。")
+            return frame, lines, correct
+        self._log(f"滚动后读到正确答案：{found}")
+        return new_frame, new_lines, found
 
     # ==================================================================
     # 内部小工具

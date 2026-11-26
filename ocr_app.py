@@ -116,18 +116,12 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
         self.is_running = False
         self.stats = {"answered": 0}
         self._worker = None          # 当前自动化线程，用于识别停止/启动竞态
+        self._session = None         # 本轮 core.session.Session（S4.4 起流程都在那边）
         self.cfg = None              # 本次运行的参数快照（RunConfig，工作线程只读）
         self._run_dir = None         # 本次任务目录（题目与答案、截图共用）
         self._exporter = None        # 题目与答案导出器（None 表示不记录）
         self._shot_dir = None        # 本次运行的判分截图目录（None 表示不截图）
-        self._pending_record = None  # 答题页暂存，判分页补上正确答案后落盘
-        self._last_result_fp = None  # 上一张判分页指纹，避免同一页重复计数
-        self._answer_ctx = None      # 同一题的 AI 答案与已点击字母（防重复点击）
-        self._last_tapped = {}        # 上一题真正点下去的字母（与 AI 答案不一定相同）
-        self._last_answer = None     # 上一题我方作答，用于与正确答案对比打日志
-        self._scroll_index = {}      # 长题：字母 -> 相对页面顶部的下滚屏数
-        self._scrolled_down = 0      # 长题：当前已下滚的屏数
-        self._last_state = None      # 上一次页面状态，仅在变化时打日志
+        self._last_state = None      # 上一次页面状态（Session 的 on_state 回写）
         self._save_job = None        # 参数延迟写入的 after 句柄（去抖用）
         self._ocr_warm_thread = None  # OCR 模型预热线程（后台加载，不阻塞窗口）
 
@@ -393,18 +387,13 @@ class OCRApp(DeviceMixin, VisionMixin, AiBridgeMixin, AutomationMixin,
         self.is_running = True
         self.stop_event = threading.Event()  # 每次运行独立的停止信号
         self.stats = {"answered": 0}
-        self._last_result_fp = None
-        self._answer_ctx = None     # 新一轮不复用上一轮的答案/已点击集合
-        self._last_answer = None
-        self._scroll_index = {}
-        self._scrolled_down = 0
-        self._last_state = None
+        # 答案缓存 / 判分指纹 / 长题屏号从 S4.4 起由 Session 持有（每次
+        # _main_loop 新建），不再在这里重置
         # 任务目录：以「点击开始」那一刻命名，暂停/继续/断线重连都写同一个；
         # 题目记录与截图共用，任一开关打开都要建目录。
         self._run_dir = None
         self._shot_dir = None
         self._exporter = None
-        self._pending_record = None
         if self.cfg.save_records or self.cfg.save_shots or self.cfg.save_questions:
             run_dir = os.path.join(SHOT_DIR, time.strftime("%Y%m%d_%H%M%S"))
             try:

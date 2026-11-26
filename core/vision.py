@@ -7,9 +7,9 @@
   测试注入录好的行或计数桩，不必加载模型；
 - `hooks.on_log(message)`：可注入。旧 UI 传 `self.log`，测试传记录器。
 
-不认识的只有 adb、`Stats`、截图目录与 Tk —— 那几件仍留在 mixin 里
-（`_screenshot_ocr` / `_save_*_shot` / `_find_option_on_screen`），
-等 S4.3 / S4.4 再随会话与桌面驱动一起搬。
+不认识的只有 adb、`Stats`、截图目录与 Tk —— 截图本身由 `Session`（S4.4）
+负责，本模块只在给定的 OCR 行上做事；`find_option` 因此也收在这里，
+入参是“这一屏认出了什么”，不再自己现截一张。
 
 本模块还收口了三个纯文本函数（`normalize_answer` / `question_key` /
 `result_fingerprint`），S4.1 里它们在 `core/session.py` 中有一份私有副本，
@@ -213,6 +213,22 @@ class Vision:
     def letters_continuous(options):
         """选项字母是否从 A 起连续（缺字母说明有选项没识别出来）。"""
         return page_band.letters_continuous(options)
+
+    def find_option(self, letter, ocr_lines, frame_w):
+        """在当前屏的 OCR 行里找指定字母的选项，返回点击坐标或 None。
+
+        长题滚动到某一屏后靠它定位：行首字母后可能跟 . : 、 ) 或直接
+        结束（OCR 丢了分隔符）。优先取左侧竖带内的前缀框，同在竖带内
+        取最靠上的一个，避免选项正文恰好以该字母开头时被误命中。
+        """
+        pat = re.compile(rf'^\s*{letter}\s*(?:[.。．:：、)）]|$)')
+        band = frame_w * DEFAULT_LAYOUT.option_band_ratio
+        cands = [box for box, text in ocr_lines if pat.match(text.strip())]
+        if not cands:
+            return None
+        in_band = [box for box in cands if min(p[0] for p in box) <= band]
+        box = min(in_band or cands, key=lambda b: page_state.box_center(b)[1])
+        return frame_w / 2, page_state.box_center(box)[1]
 
     def detect_slots(self, frame, frame_w, known=0):
         """裁出左侧选项字母竖带单独 OCR，读出 A./B./C. 的字母列。

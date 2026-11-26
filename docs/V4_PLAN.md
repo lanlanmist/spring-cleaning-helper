@@ -667,6 +667,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s4-vision-b` | 2026-11-26 | 105 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行） | `_snapshots/v4-s4-vision-b.zip`（3148.2 KB，sha256 `1cc19054…aa967969`） | `v4-s4-vision-b` | 同上 |
 | `v4-s4-aibridge` | 2026-11-26 | 107 文件（S4.3：新增 `core/aibridge.py` + `tests/test_aibridge_core.py`；`ai_bridge.py` 降为 71 行薄壳；`core/hooks.py` 加 `LogHooks`；`tests/fakes.py` 加 `FakeDesktop`；`vision.py` 改用共用适配器） | `_snapshots/v4-s4-aibridge.zip`（3155.6 KB，sha256 `f7143342…9a47b3e`） | `v4-s4-aibridge` | 验收：**336 tests OK**（+21）；金标 rapid 8/8、相似度 1.000；审计 30 张七项全 0；真引擎冒烟 17 行 / 取到答案 A（见 `_snapshots/v4-s4-aibridge/`） |
 | `v4-s4-aibridge-b` | 2026-11-26 | 107 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行） | `_snapshots/v4-s4-aibridge-b.zip`（3155.7 KB，sha256 `3b85d32a…db7fc59`） | `v4-s4-aibridge-b` | 同上 |
+| `v4-s4-automation` | 2026-11-26 | 108 文件（S4.4：`core/session.py` 补长题滚动 / 判分下滚 / 提交轮询 / 导出 / 截图（353 → 701 行）；`core/aibridge.py` 加 `AiAnswerSource`；`core/vision.py` 加 `find_option`；`automation.py` 降为 107 行薄壳、`ocr_app` 切到 Session；`vision.py` / `ai_bridge.py` 清掉已搬走的实现；新增 `tests/test_session_flow.py`，`test_records` / `test_question_shot` / `test_option_warning` 重写） | `_snapshots/v4-s4-automation.zip`（3159.7 KB，sha256 `1a891702…f662c99`） | `v4-s4-automation` | 验收：**363 tests OK**（+27）；离线冒烟 39 项全过（15 帧 / 动作 18 次与夹具推算逐项一致、md 答案与金标全等、截图 q+判分各 5 张）；金标 rapid 8/8、相似度 1.000；审计 30 张七项全 0；证据 `_snapshots/v4-s4-automation/`（report + t/gold/audit/smoke 四份） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -779,8 +780,51 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
     定位气泡后取到答案行「A」，与旧实现一致（脚本用后即删）
   - 与计划不同：`_save_ai_page_shot` 未搬（命名字段在外壳，归 S4.5）；
     Session 暂未接 AI——真正接入答题分支要等 S4.4 把 Automation 搬过来
-- [ ] **S4.4 Automation 去化**：`AutomationMixin` → `core/automation.py` 状态机，只依赖 Session
-  暴露的方法；`_answer_ctx` / `_last_tapped` 这类跨状态现场搬进 Session 的显式字段
+- [x] **S4.4 Automation 去化**（2026-11-26，`v4-s4-automation`）：V3.4 留在
+  `AutomationMixin` 里的最后一截搬进 core，外壳真正切到 Session
+  - `core/session.py`（353 → 701 行）补齐 S4.1 有意留空的四块：
+    - 长题：`_collect_scrolled`（≤ `MAX_LONG_Q_SCROLLS` 屏，合并选项 / 题干尾部 /
+      “字母 → 屏号”；无新内容即判页末）+ `_click_answers_scrolled` /
+      `_scroll_to_screen` / `_find_option`（先点离当前屏最近的字母，定位失败
+      相邻屏补试，仍找不到弃题点 A）
+    - 判分页补读：`_reveal_correct_answer`（答案被切在屏外才下滚一屏再读，
+      判重指纹仍用滚动前的行）
+    - 提交轮询：`_wait_and_submit`（`deadline = max(timeout, 2s)`，每 0.5s 截帧判态；
+      `submitted` 点“确定”，`result` 直接放过；超时只记日志）
+    - 导出与截图：`_record_result` / `_finish_export`（0 题只用 `rmdir` 清本次空目录）、
+      `_shot(role, frame)`（`result` 用 `answered`，`question` / `ai` 用 `answered+1`）、
+      `_save_result_shot`（等“加载中”消失）
+  - `answerer` 契约升级为 `(question, options, miss)`：`miss > 0` 表示上一轮没读到，
+    由答案来源换问法；`_note_answer_miss` 的连续失败早停因此进 core
+  - `core/aibridge.py`（321 → 367 行）新增 `AiAnswerSource`：拼“题干 + A. …/B. …”→
+    `send_question`（miss 附 `AI_RETRY_TIP`）→ 等 `ai_wait_ms` → `auto_scroll` 时先滚页末 →
+    `wait_answer(set(options), roi, scroll_pos)`；标定坐标构造时快照。`AiBridge._wait`
+    公开成 `sleep()`
+  - `core/vision.py`（238 → 256 行）新增 `find_option(letter, ocr_lines, frame_w)`：
+    左侧竖带优先、竖带内取最靠上；截帧归调用方
+  - `automation.py` 568 → 107 行：只剩 `_main_loop` / `_build_session` /
+    `_answer_source` / `_save_shot`（q / 无前缀 / ai 三种命名）/ `_save_ai_page_shot` /
+    `_ShellHooks`；停止信号与外壳共用一个 `Event`，`stop_task` 一行未改
+  - `vision.py` 189 → 87 行、`ai_bridge.py` 71 → 61 行：清掉已搬走的
+    `_find_option_on_screen` / `_save_result_shot` / `_save_question_shot` /
+    `_screenshot_ocr` 与旧存图实现
+  - `ocr_app.py`：`self._session` 落地，删 7 个跨轮字段与 6 行启动重置
+    （答案缓存 / 判分指纹 / 长题屏号从 S4.4 起由 Session 持有）
+  - 测试 **363 tests OK**（上一拍 336，+27）：新增 `test_session_flow.py` 22 条
+    （提交轮询 4 / 长题采集 3 / 长题点击 3 / 连续 miss 2 / 截图回调 4 /
+    `find_option` 3 / `ready` 闸门 3）；`test_records` / `test_question_shot` /
+    `test_option_warning` 重写为 Session 版；`test_ai_bridge` 只留外壳委托 4 条；
+    `test_session_fsm` 改三参数 answerer 并打桩 `_wait_and_submit`（回放镜头没有
+    “提交中”帧，真实轮询由 flow 测试与冒烟覆盖）
+  - 离线冒烟（`_build/smoke_s44.py`，用后即删）：`AutomationMixin._main_loop` →
+    Session → 真实 `AiBridge` 发题 → 导出 → 截图，39 项检查全过。回放每道题插一张
+    合成“确定”帧（题图改一像素 + 顶部“确定”行），于是提交轮询也是真的：
+    15 帧 / 动作 18 次（选项 8 + 确定 5 + 翻页 5）与夹具推算逐项一致；
+    md 正确答案 B/B/A/A,B,C,D/B 与金标全等；截图 q001–q005 与 001–005 各 5 张
+  - 验收：金标 rapid 8/8、相似度 1.000；审计 30 张七项全 0；改动/新增的 14 个
+    py 文件全部 CRLF
+  - 与计划不同：没有新建 `core/automation.py`——S4.1 已把状态机放在
+    `core/session.py`，再开一份只会造成双实现；截图拆成“决定在 core、命名在外壳”
 - [ ] **S4.5 Tk 适配器**：`ocr_app_tk.py`（~50 行）让旧 UI 仍可启动，真机 5 题日志字段与 S3
   逐项对照
 

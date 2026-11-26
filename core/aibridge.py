@@ -20,8 +20,8 @@ import numpy as np
 
 from app_state import (AI_PAGE_ANSWER_WORD_RE, AI_PAGE_LETTER_RE,
                        AI_PAGE_OPTION_RE)
-from config import (AI_ANSWER_POLL_S, AI_ANSWER_RETRY_S, AI_SCROLL_CLICKS,
-                    AI_SCROLL_UNITS)
+from config import (AI_ANSWER_POLL_S, AI_ANSWER_RETRY_S, AI_RETRY_TIP,
+                    AI_SCROLL_CLICKS, AI_SCROLL_UNITS)
 from core.hooks import NULL_HOOKS, emit
 from core.ocr.base import text_lines
 from core.state import box_center
@@ -308,6 +308,10 @@ class AiBridge:
     # ------------------------------------------------------------------
     # 内部
     # ------------------------------------------------------------------
+    def sleep(self, seconds):
+        """可中断等待（问答流程里“等 AI 生成”用）；返回 True 表示已停止。"""
+        return self._wait(seconds)
+
     def _wait(self, seconds):
         """可中断等待；返回 True 表示已要求停止。"""
         if self._waiter is not None:
@@ -316,6 +320,47 @@ class AiBridge:
             return True
         time.sleep(seconds)
         return False
+
+    def _log(self, message):
+        emit(self._hooks, "on_log", message)
+
+
+class AiAnswerSource:
+    """把“问一次 AI”组合成可调用对象，供 `Session` 当 `answerer` 用。
+
+    分工：`AiBridge` 只管“怎么发、怎么读”，这里管“一题发什么、等多久、
+    什么时候换问法”——即 V3.4 `_handle_question` 里剩下的那几行。
+
+    标定坐标（`roi` / `input_pos` / `send_pos` / `scroll_pos`）在构造时
+    快照；运行期重新标定要下一次启动才生效，与参数快照同一口径。
+    """
+
+    def __init__(self, bridge, config, roi=None, input_pos=None, send_pos=None,
+                 scroll_pos=None, hooks=None):
+        self.bridge = bridge
+        self.cfg = config
+        self.roi = roi
+        self.input_pos = input_pos
+        self.send_pos = send_pos
+        self.scroll_pos = scroll_pos
+        self._hooks = hooks or NULL_HOOKS
+
+    def __call__(self, question_text, options, miss=0):
+        """发给 AI 并读回答案；`miss` > 0 表示这题上一轮没读到，换问法。"""
+        option_lines = "\n".join(
+            f"{letter}. {info['text']}" for letter, info in options.items())
+        self.bridge.send_question(f"{question_text}\n{option_lines}",
+                                  self.input_pos, self.send_pos,
+                                  AI_RETRY_TIP if miss else None)
+        wait_ms = self.cfg.ai_wait_ms
+        self._log(f"等待 AI 回答 {wait_ms}ms ...")
+        if self.bridge.sleep(wait_ms / 1000.0):
+            return None
+        # 部分 AI 回答后不自动滚到页末：先滚轮翻到页底露出答案
+        if getattr(self.cfg, "auto_scroll", False) and self.scroll_pos:
+            if self.bridge.scroll_to_bottom(self.scroll_pos):
+                return None
+        return self.bridge.wait_answer(set(options), self.roi, self.scroll_pos)
 
     def _log(self, message):
         emit(self._hooks, "on_log", message)

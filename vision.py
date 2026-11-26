@@ -2,33 +2,23 @@
 """视觉识别层（Tk 外壳侧的薄壳）。
 
 S4.2 起，识别与解析本身住在 `core/vision.py`（只吃 `ocr` 回调与 `hooks.on_log`，
-不认识 Tk、adb、`stats`）。这里只剩两类东西：
+不认识 Tk、adb、`stats`）。这里只剩一件事：
 
 - **委托**：`_ocr_frame` / `_parse_page` / `_correct_answer` 等一行转给
-  `core.vision.Vision`，调用点与返回值不变，旧 UI 照常跑；
-- **仍要 adb / 截图目录的**：`_screenshot_ocr`（加锁截图+识别）、
-  `_save_*_shot`（取证图落盘）、`_find_option_on_screen`（现截现找）。
-  它们随 S4.3 / S4.4 的桌面驱动与会话一起搬。
+  `core.vision.Vision`，调用点与返回值不变；
 
 `VisionMixin` 与 `core.vision.Vision` 的对应关系是“同一份逻辑、两个入口”：
 本项目只允许 `core/vision.py` 里有一份实现，这里出现任何解析规则都算回归。
+原先留在本文件的“现截现找”与三类取证截图在 S4.4 已随会话搬走：截图由
+`core.session.Session` 发起，命名与落盘归 `automation.py` 的 `_save_shot`。
 """
 
-import os
-import re
-import time
-
-from PIL import Image
-
-from adb_service import AdbError
-from config import ADB_TIMEOUT, WORD_LOADING
 from core import band as page_band
 from core import state as page_state
 from core.hooks import LogHooks
 from core.vision import (ANSWER_BAND_SCALE_TRIES, FRAME_CACHE_SIZE,  # noqa: F401
                          Vision, normalize_answer, question_key,
                          result_fingerprint)
-from layout_profile import DEFAULT_LAYOUT
 
 
 class VisionMixin:
@@ -94,87 +84,3 @@ class VisionMixin:
     def _question_key(question_text, option_pos):
         return question_key(question_text, option_pos)
 
-    # ------------------------------------------------------------------
-    # 仍要“现截一张”和落盘的两件事（S4.3 / S4.4 再搬）
-    # ------------------------------------------------------------------
-    def _find_option_on_screen(self, letter, frame_w, frame_h):
-        """当前屏 OCR 找到指定字母的选项前缀框，返回点击坐标；否则 None。"""
-        _, lines = self._screenshot_ocr()
-        if not lines:
-            return None
-        # 行首字母后可能跟 . : 、 ) 或直接结束（OCR 丢了分隔符）
-        pat = re.compile(rf'^\s*{letter}\s*(?:[.。．:：、)）]|$)')
-        band = frame_w * DEFAULT_LAYOUT.option_band_ratio
-        cands = [box for box, text in lines if pat.match(text.strip())]
-        if not cands:
-            return None
-        # 优先竖带内的前缀框（选项字母列）；同在竖带内取最靠上的一个，
-        # 避免选项正文恰好以该字母开头时被误命中
-        in_band = [box for box in cands if min(p[0] for p in box) <= band]
-        box = min(in_band or cands, key=lambda b: self._box_center(b)[1])
-        return frame_w / 2, self._box_center(box)[1]
-
-    def _save_result_shot(self, frame, ocr_lines):
-        """判分页截图：等"加载中"字样消失后保存到本次启动的截图目录。
-
-        提交后服务器虽已返回判分，但"加载中"遮罩可能残留一小段时间，
-        此时截图会带上遮罩——轮询等待其消失（最多约 5 秒）再存图。
-        """
-        for _ in range(10):
-            if frame is None or not any(WORD_LOADING in t
-                                        for _, t in ocr_lines):
-                break
-            if self._interruptible_sleep(0.5):
-                return
-            if self.adb_lock.acquire(timeout=ADB_TIMEOUT):
-                try:
-                    frame = self.adb.screencap()
-                except AdbError:
-                    frame = None
-                finally:
-                    self.adb_lock.release()
-            if frame is not None:
-                ocr_lines = self._ocr_frame(frame) or []
-        if frame is None:
-            self.log("判分截图失败：截图不可用。")
-            return
-        name = f"{self.stats['answered']:03d}_{time.strftime('%H%M%S')}.png"
-        path = os.path.join(self._shot_dir, name)
-        try:
-            Image.fromarray(frame).save(path)
-        except (OSError, ValueError) as e:
-            self.log(f"判分截图保存失败：{e}")
-            return
-        self.log(f"判分截图已保存：{name}")
-
-    def _save_question_shot(self, frame):
-        """题目页截图：漏字时只能拿它对真机画面定位，文件名 q 开头与判分页区分。"""
-        if frame is None or not self._shot_dir:
-            return
-        name = f"q{self.stats['answered'] + 1:03d}_{time.strftime('%H%M%S')}.png"
-        path = os.path.join(self._shot_dir, name)
-        try:
-            Image.fromarray(frame).save(path)
-        except (OSError, ValueError) as e:
-            self.log(f"题目截图保存失败：{e}")
-            return
-        self.log(f"题目截图已保存：{name}")
-
-    # ------------------------------------------------------------------
-    # 截图 + OCR（长题滚动采集复用）
-    # ------------------------------------------------------------------
-    def _screenshot_ocr(self):
-        """加锁截图 + OCR，返回 (frame, [(box, text), ...])；失败为 (None, None)。"""
-        if self.adb_lock.acquire(timeout=ADB_TIMEOUT):
-            try:
-                frame = self.adb.screencap()
-            except AdbError as e:
-                self.log(f"截图失败：{e}")
-                frame = None
-            finally:
-                self.adb_lock.release()
-        else:
-            return None, None
-        if frame is None:
-            return None, None
-        return frame, self._ocr_frame(frame)

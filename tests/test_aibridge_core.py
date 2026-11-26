@@ -15,7 +15,8 @@ import numpy as np
 
 import core.aibridge as ai_module
 from config import (AI_RETRY_TIP, AI_SCROLL_CLICKS, AI_SCROLL_UNITS)
-from core.aibridge import AiBridge, DesktopDriver, PyAutoGuiDesktop
+from core.aibridge import (AiAnswerSource, AiBridge, DesktopDriver,
+                           PyAutoGuiDesktop)
 from tests.fakes import FakeClock, FakeDesktop, RecordingHooks
 
 PROMPT = "请给出答案。单选给出一个大写字母选项"
@@ -24,7 +25,8 @@ ROI = (0, 0, 100, 100)
 
 
 def cfg(**over):
-    values = dict(prompt=PROMPT, scroll_settle_ms=0, auto_scroll=False)
+    values = dict(prompt=PROMPT, scroll_settle_ms=0, auto_scroll=False,
+                  ai_wait_ms=0)
     values.update(over)
     return types.SimpleNamespace(**values)
 
@@ -211,6 +213,80 @@ class WaitAnswerTest(unittest.TestCase):
                       clock=clock.now)
         bridge.read_answer = lambda valid, roi=None, dump=False: None
         self.assertIsNone(bridge.wait_answer({"A"}, ROI))
+
+
+class AiAnswerSourceTest(unittest.TestCase):
+    """S4.4：把“一题问一次 AI”编成 answerer 的那层。"""
+
+    def make(self, **cfg_over):
+        clock = FakeClock()
+        desktop = FakeDesktop()
+        hooks = RecordingHooks()
+        config = cfg(**cfg_over)
+        bridge = AiBridge(config, hooks=hooks, driver=desktop,
+                          ocr=lambda frame: [],
+                          waiter=lambda seconds: clock.advance(seconds),
+                          clock=clock.now, should_stop=lambda: False)
+        source = AiAnswerSource(bridge, config, roi=ROI, input_pos=(10, 10),
+                                send_pos=(20, 20), scroll_pos=(5, 6),
+                                hooks=hooks)
+        return source, bridge, desktop, hooks, clock
+
+    def test_sends_question_with_option_lines(self):
+        source, bridge, desktop, _hooks, _clock = self.make()
+        bridge.wait_answer = lambda valid, roi=None, scroll_pos=None: "B"
+        answer = source("题干正文", {"A": {"text": "甲"},
+                                    "B": {"text": "乙"}})
+        self.assertEqual("B", answer)
+        self.assertEqual([f"{PROMPT}\n题干正文\nA. 甲\nB. 乙"], desktop.copied)
+        self.assertEqual([(10, 10), (20, 20)], desktop.clicks)
+
+    def test_miss_switches_to_retry_wording(self):
+        source, bridge, desktop, _hooks, _clock = self.make()
+        bridge.wait_answer = lambda valid, roi=None, scroll_pos=None: "C"
+        source("题干", {"A": {"text": "甲"}}, miss=1)
+        self.assertTrue(desktop.copied[0].endswith(AI_RETRY_TIP))
+
+    def test_waits_ai_wait_ms_then_reads(self):
+        source, bridge, _desktop, _hooks, clock = self.make(ai_wait_ms=250)
+        seen = {}
+
+        def read(valid, roi=None, scroll_pos=None):
+            seen["valid"] = valid
+            seen["roi"] = roi
+            seen["scroll_pos"] = scroll_pos
+            return "A"
+
+        bridge.wait_answer = read
+        self.assertEqual("A", source("题干", {"A": {"text": "甲"}}))
+        # 发送本身的两次 SEND_SETTLE_S（点输入框 / 粘贴） + ai_wait_ms
+        self.assertAlmostEqual(0.25 + 2 * ai_module.SEND_SETTLE_S, clock.slept)
+        self.assertEqual({"A"}, seen["valid"])
+        self.assertEqual(ROI, seen["roi"])
+        self.assertEqual((5, 6), seen["scroll_pos"])
+
+    def test_auto_scroll_runs_before_reading(self):
+        source, bridge, desktop, _hooks, _clock = self.make(
+            ai_wait_ms=0, auto_scroll=True)
+        bridge.wait_answer = lambda valid, roi=None, scroll_pos=None: "A"
+        source("题干", {"A": {"text": "甲"}})
+        self.assertEqual(AI_SCROLL_CLICKS, len(desktop.scrolls))
+
+    def test_auto_scroll_skipped_without_position(self):
+        source, bridge, desktop, _hooks, _clock = self.make(
+            ai_wait_ms=0, auto_scroll=True)
+        source.scroll_pos = None
+        bridge.wait_answer = lambda valid, roi=None, scroll_pos=None: "A"
+        source("题干", {"A": {"text": "甲"}})
+        self.assertEqual([], desktop.scrolls)
+
+    def test_stop_during_wait_returns_none(self):
+        source, bridge, _desktop, _hooks, _clock = self.make()
+        bridge._waiter = lambda seconds: True       # 一睡下就被要求停止
+        called = []
+        bridge.wait_answer = lambda *args, **kwargs: called.append(1) or "A"
+        self.assertIsNone(source("题干", {"A": {"text": "甲"}}))
+        self.assertEqual([], called, "停止后不再读答案")
 
 
 class DriverContractTest(unittest.TestCase):

@@ -66,7 +66,7 @@ def make_answerer(manifest, steps):
                                           manifest["frame_h"])
         table[question] = step["ai_answer"]
 
-    def answerer(question_text, options):
+    def answerer(question_text, options, miss=0):
         return table.get(question_text)
 
     return answerer
@@ -107,6 +107,14 @@ class FiveQuestionRunTest(unittest.TestCase):
             ocr=make_ocr(self.steps),
             answerer=make_answerer(self.manifest, self.steps),
             clock=self.clock.now, waiter=self.clock.advance)
+        self.stub_submit()
+
+    def stub_submit(self):
+        """回放镜头里没有“提交中”那一帧，提交轮询会在下一帧（判分页）上
+        立即返回 True；打桩以保持“10 步 = 5 题”的回放语义，真实轮询
+        行为见 tests/test_session_flow.py。
+        """
+        self.session._wait_and_submit = lambda timeout_s: True
 
     def test_runs_five_questions(self):
         answered = self.session.run(max_rounds=len(self.steps))
@@ -149,6 +157,7 @@ class FiveQuestionRunTest(unittest.TestCase):
             ocr=make_ocr(self.steps),
             answerer=make_answerer(self.manifest, self.steps),
             clock=self.clock.now, waiter=self.clock.advance)
+        session._wait_and_submit = lambda timeout_s: True
         self.assertEqual(2, session.run(max_rounds=len(self.steps)))
         self.assertIn("达到上限，自动停止", self.hooks.texts())
 
@@ -171,6 +180,7 @@ class GuardTest(unittest.TestCase):
             ocr=make_ocr(self.steps),
             answerer=answerer or make_answerer(self.manifest, self.steps),
             clock=self.clock.now, waiter=self.clock.advance)
+        self.session._wait_and_submit = lambda timeout_s: True
         return self.session
 
     def test_repeated_result_page_counted_once(self):
@@ -196,7 +206,7 @@ class GuardTest(unittest.TestCase):
     def test_answer_letter_missing_is_skipped(self):
         session = self.build(
             [self.questions[0], self.results[0]],
-            answerer=lambda question, options: "AD")
+            answerer=lambda question, options, miss=0: "AD")
         self.assertEqual(1, session.run(max_rounds=2))
         self.assertIn("答案字母 D 未找到对应选项，跳过", self.hooks.texts())
         # 只有两个动作：点选项 A、点判分页的按钮；不存在的 D 没有可点的位置
@@ -216,7 +226,7 @@ class GuardTest(unittest.TestCase):
 
     def test_no_answer_skips_round_and_keeps_clicking_safe(self):
         session = self.build([self.questions[0]],
-                             answerer=lambda question, options: None)
+                             answerer=lambda question, options, miss=0: None)
         self.assertFalse(session.run_once())
         self.assertIn("未读取到有效答案", self.hooks.texts())
         self.assertEqual([], self.adb.taps)
@@ -236,6 +246,7 @@ class GuardTest(unittest.TestCase):
             adb, run_config(), hooks, ocr=make_ocr(self.steps),
             answerer=make_answerer(self.manifest, self.steps),
             clock=clock.now, waiter=clock.advance)
+        session._wait_and_submit = lambda timeout_s: True
         self.assertEqual(1, session.run(max_rounds=2))
         self.assertIn("on_frame", hooks.texts())
         self.assertIn("on_stats", hooks.texts())
