@@ -44,7 +44,9 @@ Button {
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         font: control.font
-        color: control.secondary ? (control.enabled ? Theme.text : Theme.muted) : "#FFFFFF"
-        opacity: control.enabled ? 1.0 : 0.55
+        // 禁用态背景已是中性 pillBg，文字必须跟着退成 muted；
+        // 若继续用白字 + 半透明，浅色主题下就是白底白字（几乎不可见）
+        color: !control.enabled ? Theme.muted
+             : (control.secondary ? Theme.text : "#FFFFFF")
     }
 }

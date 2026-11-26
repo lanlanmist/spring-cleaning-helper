@@ -140,6 +140,50 @@ class ThemeAndComponentsTest(unittest.TestCase):
         keys = self.win.property("themeKeys").toVariant()
         self.assertEqual(list(keys), list(theme.THEME_ORDER))
 
+    def _theme_probe(self):
+        """用内联组件读 Theme 单例（QQmlEngine.singletonInstance 要 uri，目录 import 没有）。
+
+        关键两点：baseUrl 要落在 qml 目录里、import 写成 `"."`；写成绝对 URL
+        时 isReady() 会是 False 且 errors() 为空，很难查。同一个 engine 共享
+        同一个单例，所以这里的取值能反映 win 当前的主题。
+        """
+        src = ("import QtQuick\n"
+               "import \".\"\n"
+               "QtObject {\n"
+               "    property color bg: Theme.bg\n"
+               "    property color text: Theme.text\n"
+               "    property color ok: Theme.ok\n"
+               "    property color warn: Theme.warn\n"
+               "    property color error: Theme.error\n"
+               "}")
+        comp = QQmlComponent(self.engine)
+        comp.setData(src.encode("utf-8"),
+                     QUrl.fromLocalFile(os.path.join(qt_app._qml_dir(), "Probe.qml")))
+        self.assertTrue(comp.isReady(),
+                        "; ".join(e.toString() for e in comp.errors()))
+        self._keep = comp                              # 防 comp 被 GC 连带删对象
+        return comp.create()
+
+    def test_light_theme_palette(self):
+        """第 5 套 light：白卡 + 浅灰底，与深色四套互斥地切换。"""
+        self.win.setProperty("themeKey", "light")
+        self.assertEqual(self.win.property("themeName"), "MAA 浅色")
+        self.assertEqual(self.win.property("color").name(), "#f4f4f6")
+
+        probe = self._theme_probe()
+        self.assertEqual(probe.property("bg").name(), "#f4f4f6")
+        self.assertEqual(probe.property("text").name(), "#1a1a1c")
+        # 浅底上亮绿/亮红对比不足，必须换成加深版
+        self.assertEqual(probe.property("ok").name(), "#1b7f4b")
+        self.assertEqual(probe.property("warn").name(), "#a9640f")
+        self.assertEqual(probe.property("error").name(), "#c22f27")
+
+        # 切回深色：底变深、语义色回到共用常量
+        self.win.setProperty("themeKey", "ink")
+        self.assertEqual(probe.property("bg").name(), "#1a1a1c")
+        self.assertEqual(probe.property("ok").name(), "#4caf7d")
+        self.assertEqual(probe.property("error").name(), "#e5534b")
+
     def test_components_instantiate(self):
         """7 个组件逐个编译并创建，一个不能少。
 

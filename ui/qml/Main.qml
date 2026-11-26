@@ -5,7 +5,7 @@ import "."
 import "components"
 
 // 外壳首屏（S5.2 版）：左 72px 图标导航 + 内容区。
-// 四页真实内容在 S5.4 落地，这里先用一页"组件预览"把 7 个组件与 4 套主题
+// 四页真实内容在 S5.4 落地，这里先用一页"组件预览"把 7 个组件与 5 套主题
 // 摆在真机上验收——组件参数定稿后，四页只是拼装。
 ApplicationWindow {
     id: root
@@ -92,14 +92,25 @@ ApplicationWindow {
                         width: 24
                         height: 24
 
+                        // 双层色点：外圈是该主题的底色（浅色主题一眼能认出来，
+                        // 否则 light 与 ink 的强调色都是 #4A9EFF，两个点长得一样）
                         Rectangle {
                             anchors.centerIn: parent
-                            width: 16
-                            height: 16
-                            radius: 8
-                            color: Theme.palette[modelData].accent
-                            border.width: Theme.current === modelData ? 2 : 0
-                            border.color: Theme.text
+                            width: 18
+                            height: 18
+                            radius: 9
+                            color: Theme.palette[modelData].bg
+                            border.width: Theme.current === modelData ? 2 : 1
+                            border.color: Theme.current === modelData ? Theme.text
+                                                                    : Theme.palette[modelData].border
+
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 8
+                                height: 8
+                                radius: 4
+                                color: Theme.palette[modelData].accent
+                            }
                         }
 
                         MouseArea {

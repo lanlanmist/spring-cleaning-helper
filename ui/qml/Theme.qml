@@ -1,18 +1,24 @@
 pragma Singleton
 
-// 主题单例：4 套主题（键名与 Tk 的 ui_widgets.THEMES 一致）按 MAA 观感平移到深色。
+// 主题单例：5 套主题。前 4 套的键名与 Tk 的 ui_widgets.THEMES 一致，按 MAA 观感
+// 平移到深色；第 5 套 `light` 是 MAA 的浅色口径（白卡 + 浅灰底），Tk 侧没有对应项。
 //
 // 平移口径：MAA 的固定参数（底色 #1A1A1C / 卡片 #26262A / 圆角 8 / 强调 #4A9EFF）
-// 落在深色基座上，4 套主题只换中性色倾向与强调色——这样 params.json 的 ui_theme
+// 落在深色基座上，4 套深色只换中性色倾向与强调色——这样 params.json 的 ui_theme
 // 无需迁移，切主题仍是"整页换一套配色"，而不会一半浅色一半深色。
-// 语义色（ok/warn/error）四套共用：状态含义不该随主题变。
+//
+// 语义色（ok/warn/error）：含义不随主题变，但**色值要随底色变**——
+// 亮绿亮橙在浅底上对比不足 3:1，字会糊；所以浅色主题在 palette 里给加深版，
+// 深色四套不写这三个键、直接走下面的常量兜底。
 
 import QtQuick
 
 QtObject {
-    readonly property var keys: ["taupe", "ink", "graphite", "green"]
+    // 前 4 项的顺序不能动：ui/theme.index_of 与 Tk 侧都按这个次序取色点
+    readonly property var keys: ["taupe", "ink", "graphite", "green", "light"]
     readonly property var labels: ({
-        taupe: "暖驼棕", ink: "深墨蓝", graphite: "石墨炭黑", green: "深墨绿"
+        taupe: "暖驼棕", ink: "深墨蓝", graphite: "石墨炭黑", green: "深墨绿",
+        light: "MAA 浅色"
     })
 
     // 由 Main.qml 从 params.ui_theme 写入（见 ui/theme.py 的 normalize）
@@ -60,6 +66,16 @@ QtObject {
             pill_bg: "#2A3029", pill_border: "#363D35",
             check_border: "#465046", field_border: "#38403A",
             thumb: "#4A524B", thumb_hover: "#647067"
+        },
+        light: {                              // MAA 浅色：白卡 + 浅灰底，强调仍 #4A9EFF
+            bg: "#F4F4F6", card: "#FFFFFF", border: "#E2E2E7",
+            text: "#1A1A1C", ink: "#4C4C54", muted: "#85858F",
+            accent: "#4A9EFF", accent_dark: "#3579D0", accent_soft: "#E7F0FF",
+            pill_bg: "#ECECF0", pill_border: "#DEDEE4",
+            check_border: "#C8C8D0", field_border: "#DCDCE2",
+            thumb: "#C6C6CE", thumb_hover: "#AEAEB8",
+            // 浅底专用加深版：亮绿/亮橙/亮红在白底上读不清（< 4.5:1）
+            ok: "#1B7F4B", warn: "#A9640F", error: "#C22F27"
         }
     })
 
@@ -81,10 +97,10 @@ QtObject {
     readonly property color thumb: c.thumb
     readonly property color thumbHover: c.thumb_hover
 
-    // 语义色：四套主题共用
-    readonly property color ok: "#4CAF7D"
-    readonly property color warn: "#E0A33E"
-    readonly property color error: "#E5534B"
+    // 语义色：深色四套共用这组常量，浅色主题在 palette 里覆盖成加深版
+    readonly property color ok: c.ok !== undefined ? c.ok : "#4CAF7D"
+    readonly property color warn: c.warn !== undefined ? c.warn : "#E0A33E"
+    readonly property color error: c.error !== undefined ? c.error : "#E5534B"
     readonly property color info: accent
 
     // 尺寸与字号：MAA 观感固定参数
