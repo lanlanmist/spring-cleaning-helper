@@ -596,6 +596,35 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
   审计 `--last 3` **50 张**七项全 0；release 同步 4 个文件后 `--qt` 起得来（1.68s）、
   Tk 默认入口预热 0.5s；五套主题的真机图见证据目录
 
+#### 5.2c 浅色设为默认 + 色点重排（`v4-s5-theme-light-default`，2026-11-26）
+
+- **默认翻到 `light`**：三处一起改才生效——`ui/theme.DEFAULT_THEME`（归一化回落）、
+  `Theme.qml` 的 `current` 初值（没注入参数时的兜底）、`Theme.setKey` 的非法键回落；
+  `params.json` 的 `ui_theme` 也同步写 `light`，双击即浅色
+- **色点顺序**按“浅色优先”重排：`light → ink → taupe → graphite → green`。`THEME_ORDER`
+  从此是**展示顺序**，不再承担“与 Tk 平移”的契约；迁移契约单独放进 `theme.TK_KEYS`
+  （4 个键），`tk_keys()` 返回它。测试口径随之从“前 4 个相等”改成“Tk 的 4 个都在 +
+  Qt 多出的恰好是 light”
+- **Tk 会把默认值写坏**（本拍发现的真风险）：`ocr_app` 存盘用的是 `apply_theme()` 的返回值，
+  而 Tk 不认识 `light` 会回落 `taupe`——用户只要开过一次 Tk，`params.ui_theme` 就变成
+  `taupe`，Qt 下次启动不再是浅色。改法是把“请求键”与“生效键”分开：`_ui_theme_param`
+  （落盘用，可以是 `light`）/ `_ui_theme`（Tk 内部用，必在 `THEMES` 里）；`ui_panels`
+  换色时两个一起更新，`THEMES[self._ui_theme]` 这类下标因此不会 KeyError
+- 顺带纠正：`ink` 的注释从“默认”改成“深色原味，S5.2c 起默认改为 light”；`ui/app._load_theme`
+  的 docstring 同步成“回落 light”
+- 踩到的坑（release 复验三连，都在同一段脚本里）：
+  1. **子进程输出接管道会挂死**：Tk 拉起 adb/scrcpy，它们继承 stdout，父进程 `terminate()`
+     后管道仍不关闭，读端一直等到超时（本拍真卡了 180s）。改成写文件 + 轮询，
+     收尾 `taskkill /F /T`
+  2. **重定向到文件时 stdout 走 locale（GBK）**：按 UTF-8 读会得到替换字符，关键字匹配不上；
+     给子进程加 `PYTHONIOENCODING=utf-8`
+  3. 依然要 `-u`（被 kill 时缓冲区里的行会丢）
+- 验收：**431 tests OK**（+4：默认是 light、顺序、Tk 回落、QML 初值）；金标 rapid 8/8、
+  相似度 1.000；审计 `--last 3` **50 张**七项全 0；默认首屏实拍为浅色（`themeName`
+  “MAA 浅色”、窗口色 `#f4f4f6`），5 个色点逐点取像素复核 `light → ink → taupe →
+  graphite → green` 两图一致；Tk 开一次后 `params.ui_theme` 仍 `light`（请求 `light` /
+  生效 `taupe`），点色点切到 green 落盘同步；release 同步 5 文件后 `--qt` 1.67s、Tk 预热 0.83s
+
 ### S6 内置浏览器（功能 3）
 
 **存储与登录**：`QWebEngineProfile(persistentStoragePath=%LOCALAPPDATA%\CleanHelper\webprofile)` → cookie/localStorage 落盘，重启免登录。首启页列出 Kimi / DeepSeek / 豆包 / 通义千问 / 智谱清言 / 腾讯元宝 / 文心一言 / ChatGPT，点击即导航，记住上次站点。
@@ -770,6 +799,8 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s5-theme-b` | 2026-11-26 | 130 文件（**只补台账行**：自己这一行的 sha 由 git 提交携带；代码同上行；取证用临时脚本已删） | `_snapshots/v4-s5-theme-b.zip`（3205.8 KB，sha256 `45bad958…fa63eb98`） | `v4-s5-theme-b` | 同上 |
 | `v4-s5-theme-light` | 2026-11-26 | 130 文件（S5.2b：**追加第 5 套 `light` 浅色主题**——`Theme.qml` 4 套→5 套，ok/warn/error 改为「浅色在 palette 里覆盖、深色四套走常量兜底」；`ui/theme.py` 的 `THEME_ORDER` 5 项 + 新增 `tk_keys()`；`Main.qml` 色点改双层（外圈底色 + 内圈强调色）；`PrimaryButton` 禁用态文字改 muted、去掉 0.55 透明；`tests/test_ui_theme.py` 断言口径改「前 4 是 Tk 那 4 个」+ light 为 Qt 独有；`tests/test_qt_shell.py` 新增浅色调色板一条；`docs` §4 补 5.2b、§9.2 补一句） | `_snapshots/v4-s5-theme-light.zip`（3209.1 KB，sha256 `8275e674…d519f1`） | `v4-s5-theme-light` | 验收：**427 tests OK**（+2）；金标 rapid 8/8、相似度 1.000；审计最近 3 批 **50 张**七项全 0；五套主题真机图各一张并逐张取像素复核（bg/card 与 palette 逐项一致）；release 同步 4 文件后 `--qt` 1.68s、Tk 预热 0.5s；Tk 遇 `light` 回落 taupe 不崩；证据 `_snapshots/v4-s5-theme-light/` |
 | `v4-s5-theme-light-b` | 2026-11-26 | 130 文件（**只补台账行**：自己这一行的 sha 由此后一个 git 提交携带，本行所在的 zip 无法自含自身 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-theme-light-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-theme-light-b` | 同上 |
+| `v4-s5-theme-light-default` | 2026-11-26 | 130 文件（S5.2c：**默认翻到浅色 + 色点重排**——`ui/theme.py` 的 `THEME_ORDER` 改 `light` 首位、`ink` 次位，新增 `TK_KEYS` 常量、`DEFAULT_THEME="light"`；`Theme.qml` 的 keys / current 初值 / setKey 回落同步；`params.json` 的 `ui_theme` 写 `light`；`ocr_app` 引入 `_ui_theme_param`（请求键，落盘用）与 `_ui_theme`（生效键，必在 THEMES 里）分离，`ui_panels._switch_theme` 同步两者；`tests/test_ui_theme.py` 改断言口径 + 新增 3 条、`tests/test_qt_shell.py` 新增 QML 初值一条；`docs` §4 补 5.2c、§9.2 补一句） | `_snapshots/v4-s5-theme-light-default.zip`（3212.1 KB，sha256 `a8338569…cbff4d68`） | `v4-s5-theme-light-default` | 验收：**431 tests OK**（+4）；金标 rapid 8/8、相似度 1.000；审计最近 3 批 **50 张**七项全 0；默认首屏实拍浅色（`themeName` MAA 浅色 / 窗口色 `#f4f4f6`），5 个色点逐点取像素复核 `light → ink → taupe → graphite → green` 两图一致；Tk 开一次落盘仍 `light`（请求 `light` / 生效 `taupe`）、点色点切 green 落盘同步；release 同步 5 文件后 `--qt` 1.67s、Tk 预热 0.83s；证据 `_snapshots/v4-s5-theme-light-default/`（report + t/gold/audit/release_check/theme_pixels/tk_probe/newlines + 四张图） |
+| `v4-s5-theme-light-default-b` | 2026-11-26 | 130 文件（**只补台账行**：自己这一行的 sha 由此后一个 git 提交携带，本行所在的 zip 无法自含自身 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-theme-light-default-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-theme-light-default-b` | 同上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -990,6 +1021,8 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   + `qmldir` + `ui/theme.py` 归一化；`Main.qml` 先做成 NavRail + 组件预览页；MAA 观感参数见 §4 的 S5
   + *5.2b*（`v4-s5-theme-light`）追加第 5 套 `light`：白卡 + 浅灰底，语义色随底色加深；
     Tk 侧遇 `light` 静默回落（S5.5 删 Tk 后自然消失）
+  + *5.2c*（`v4-s5-theme-light-default`）把 `light` 升为默认（开箱浅色）；色点顺序改为
+    浅色 → 深色 → 其余三套；Tk 用“请求键 / 生效键”隔离，落盘不会被回落值覆盖
 - [ ] **S5.3 预览画布**：`PreviewItem(QQuickPaintedItem)`——numpy → `QImage`（不转 PIL）、
   `QPainter` 直画叠加层（OCR 框 / 选项竖带 / A-B-C 槽位 / 点击点 / 判态文字）；
   帧率目标 30fps、与 S4 的 `hooks.on_frame` 对接；验收：真机预览可见、叠加层与 Tk 版一致
