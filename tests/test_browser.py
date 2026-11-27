@@ -52,15 +52,20 @@ class BrowserModelTestBase(unittest.TestCase):
         return read_params(self.params_path)
 
 
-def sending_evaluator(result=pagejs.SENT_CLICK, leftover=""):
-    """`send_text` 会跑两次 JS（发送 + 回看输入框），按脚本区分回值。
+def sending_evaluator(result=pagejs.SENT_CLICK, leftover="",
+                      fill=pagejs.FILLED):
+    """按脚本区分 `send_text` 的三类调用：灌字 / 点发送 / 回看输入框。
 
-    靠 `if(!el)return null;` 认 `input_text_js`（`send_js` 遇到同样的
-    情况回的是 `no-input`，`probe_js` 里也没有这一句）。
+    - `fill_js` 末尾回 `filled`；
+    - `press_js` 里带着“找不到发送键就回 no-send”那句；
+    - `input_text_js` 靠 `if(!el)return null;` 认（`fill_js` 遇同样情况回的是
+      `no-input`，`probe_js` 里也没有这一句）。
     """
     def evaluator(script):
         if "if(!el)return null;" in script:
             return leftover
+        if "return '%s';})()" % pagejs.FILLED in script:
+            return fill
         return result
     return evaluator
 
@@ -153,13 +158,69 @@ class SendReadTest(BrowserModelTestBase):
         self.assertEqual(model.send_text("B"), pagejs.SENT_CLICK)
         self.assertTrue(any("点击发送键" in m for m in self.messages))
 
-    def test_send_logs_enter(self):
-        model = self.make_model(evaluator=sending_evaluator(pagejs.SENT_ENTER))
-        self.assertEqual(model.send_text("B"), pagejs.SENT_ENTER)
-        self.assertTrue(any("回车发送" in m for m in self.messages))
+    def test_fill_and_press_are_separate_js_calls(self):
+        """灌字与点击必须分两次跑：React 要趁中间这一拍重渲染（豆包真机结论）。"""
+        seen = []
+
+        def evaluator(script):
+            if "if(!el)return null;" in script:
+                return ""
+            if "return '%s';})()" % pagejs.FILLED in script:
+                seen.append("fill")
+                return pagejs.FILLED
+            seen.append("press")
+            return pagejs.SENT_CLICK
+
+        model = self.make_model(evaluator=evaluator)
+        self.assertEqual(model.send_text("B"), pagejs.SENT_CLICK)
+        self.assertEqual(seen, ["fill", "press"])
+
+    def test_waits_for_send_button_before_giving_up(self):
+        """豆包在输入框有字之前不渲染发送键：press_js 要重试几次再放弃。"""
+        state = {"press_calls": 0}
+
+        def evaluator(script):
+            if "if(!el)return null;" in script:
+                return ""
+            if "return '%s';})()" % pagejs.FILLED in script:
+                return pagejs.FILLED
+            state["press_calls"] += 1
+            if state["press_calls"] < 3:
+                return pagejs.NO_SEND
+            return pagejs.SENT_CLICK
+
+        model = self.make_model(evaluator=evaluator)
+        self.assertEqual(model.send_text("B"), pagejs.SENT_CLICK)
+        self.assertEqual(state["press_calls"], 3)
+        self.assertFalse(any("没能发出题目" in m for m in self.messages))
+
+    def test_fill_retries_until_input_appears(self):
+        """页面刚载入时输入框还没渲染：fill_js 多试几次再报 no-input。"""
+        state = {"fill_calls": 0}
+
+        def evaluator(script):
+            if "if(!el)return null;" in script:
+                return ""
+            if "return '%s';})()" % pagejs.FILLED in script:
+                state["fill_calls"] += 1
+                if state["fill_calls"] < 3:
+                    return pagejs.NO_INPUT
+                return pagejs.FILLED
+            return pagejs.SENT_CLICK
+
+        model = self.make_model(evaluator=evaluator)
+        self.assertEqual(model.send_text("B"), pagejs.SENT_CLICK)
+        self.assertEqual(state["fill_calls"], 3)
+
+    def test_send_without_any_send_button_is_no_send(self):
+        model = self.make_model(
+            evaluator=sending_evaluator(result=pagejs.NO_SEND))
+        self.assertEqual(model.send_text("B"), pagejs.NO_SEND)
+        self.assertTrue(any("没能发出题目" in m for m in self.messages))
 
     def test_send_failure_logs_reason(self):
-        model = self.make_model(evaluator=sending_evaluator(pagejs.NO_INPUT))
+        model = self.make_model(
+            evaluator=sending_evaluator(fill=pagejs.NO_INPUT))
         self.assertEqual(model.send_text("B"), pagejs.NO_INPUT)
         self.assertTrue(any("没能发出题目" in m for m in self.messages))
 
@@ -181,6 +242,8 @@ class SendReadTest(BrowserModelTestBase):
         def evaluator(script):
             if "if(!el)return null;" in script:
                 raise BrowserUnavailable("JS 执行超时（2.0s）")
+            if "return '%s';})()" % pagejs.FILLED in script:
+                return pagejs.FILLED
             return pagejs.SENT_CLICK
 
         model = self.make_model(evaluator=evaluator)

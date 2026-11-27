@@ -39,6 +39,12 @@ disabled`、DeepSeek 的 `aria-disabled=true`），拿它要求"稳定"的结果
 所以 `ui/browser.py:send_text` 点完之后会再看一眼输入框，字还在就改报
 `pagejs.NO_SEND`，本模块据此直接跳过本题并提示去登录，不白等一个上限。
 
+第三个真机坑（豆包 2026-11-27）：选择器命中的可能是**外层包装**，真正
+可点的 `<button>` 在它内部，click 只往上冒泡，等于点了没反应。`send_js`
+现在一律先往内部找 button 再派 pointerdown→click 五连。若这样还是发不出去
+（`NO_SEND`），说明不是“重发一次就好”的小毛病——本模块会调 `fatal` 回调
+让外壳立即停机，而不是一题一题地把同一题重发到失败上限。
+
 等待上限取 `config.ai_wait_ms`（参数页可调，默认 15s），超过就按"部分结果"
 交给提纯——与 S6a 的约定一致，不猜、不无限等。
 """
@@ -148,12 +154,15 @@ class BrowserAnswerSource:
     """把"问一次内置浏览器"组合成 `Session.answerer`。"""
 
     def __init__(self, browser, config, hooks=None, clock=None, sleep=None,
-                 log=None):
+                 log=None, should_stop=None, fatal=None):
         """
         browser: probe() / send_text(text) / read_reply() 三个方法
         config : 至少提供 prompt / ai_wait_ms
         sleep  : sleep(seconds) -> True 表示被要求停止（与项目其余部分同约定）
         clock  : clock() -> 秒（测试注入假时钟，不必真等）
+        should_stop: 额外的停止查询（外壳的 stop_event.is_set）
+        fatal  : fatal(message) —— 遇到“再试也没用”的错（比如题发不出去）就调它，
+                 由外壳停机；不注入则只记日志
         """
         self.browser = browser
         self.cfg = config
@@ -164,6 +173,8 @@ class BrowserAnswerSource:
         # 传绑方法会多一个 self 参数
         self._sleep = sleep or _default_sleep
         self._log_fn = log
+        self._should_stop = should_stop or (lambda: False)
+        self._fatal = fatal
 
     # ------------------------------------------------------------------
     # 入口
@@ -171,6 +182,8 @@ class BrowserAnswerSource:
     def __call__(self, question_text, options, miss=0):
         """发给内置浏览器并读回答案字母；读不到返回 None（上层换问法或跳过）。"""
         if not options:
+            return None
+        if self._should_stop():
             return None
         if not self._ensure_idle():
             return None
@@ -183,6 +196,10 @@ class BrowserAnswerSource:
                     if result == pagejs.NO_SEND else "")
             self._log("内置浏览器没能发出题目（%s），本题跳过。%s"
                       % (pagejs.describe(result), hint))
+            if result == pagejs.NO_SEND:
+                self._stop_run("内置浏览器发不出题目（点了发送键但输入框里的字"
+                               "没被收走），本次任务已停止。请到“AI 网页”页确认"
+                               "已登录、且页面上能手动把题发出去。")
             return None
 
         self._wait_started(baseline)
@@ -223,6 +240,8 @@ class BrowserAnswerSource:
     # ------------------------------------------------------------------
     def _ensure_idle(self):
         """上一轮还在生成就先等它结束；返回 False 表示被要求停止。"""
+        if self._should_stop():
+            return False
         if not self._probe_once().has_stop:
             return True
         self._log("页面仍在生成上一轮回答，先等它结束再发题…")
@@ -239,7 +258,7 @@ class BrowserAnswerSource:
         """短暂轮询"新回复是否开始"；只是为了让日志更好读，不改变判定。"""
         deadline = self._now() + STARTED_TIMEOUT_S
         for _ in range(STARTED_POLL_CAP):
-            if self._now() >= deadline:
+            if self._now() >= deadline or self._should_stop():
                 break
             probe = self._probe_once()
             if probe.has_stop or (probe.text and probe.text != baseline):
@@ -254,7 +273,8 @@ class BrowserAnswerSource:
         return AnswerWaiter(
             probe, clock=self._clock, sleep=self._sleep,
             poll_s=POLL_S, stable_polls=STABLE_POLLS,
-            timeout_s=self._timeout_s(), log=self._log)
+            timeout_s=self._timeout_s(), should_stop=self._should_stop,
+            log=self._log)
 
     def _timeout_s(self):
         """等待上限 = 参数页的 ai_wait_ms（手改成 0 也给 3s）。"""
@@ -320,3 +340,12 @@ class BrowserAnswerSource:
             self._log_fn(message)
             return
         emit(self._hooks, "on_log", message)
+
+    def _stop_run(self, message):
+        """“再试也没用”的错：通知外壳停机；外壳没接就只记日志。"""
+        if self._fatal is None:
+            return
+        try:
+            self._fatal(message)
+        except Exception:                           # noqa: BLE001 —— 不停机也要能收尾
+            pass

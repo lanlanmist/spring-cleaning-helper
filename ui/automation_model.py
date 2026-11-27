@@ -372,6 +372,16 @@ class AutomationModel(QObject):
             self._note("收到停止指令，正在安全退出…")
         self._stop.set()
 
+    def _fatal_stop(self, message):
+        """答案来源说“再试也没用”（比如题发不出去）：记一条原因后立刻停机。
+
+        在**工作线程**里被调用，`_note` 会转成信号回主线程，`_stop` 是
+        `threading.Event`，两者都不碰 QML 对象。少了这一条，同一题会按
+        “读不到答案”被重发，直到撞上失败上限才停，界面上看就是“卡住”。
+        """
+        self._note(message)
+        self._stop.set()
+
     def _set_running(self, flag):
         if bool(flag) == self._running:
             return
@@ -448,7 +458,8 @@ class AutomationModel(QObject):
             # 内置浏览器那条：不截图、不 OCR AI 窗口，只有发题 / 盯页面 / 读回复
             answerer = BrowserAnswerSource(
                 self._browser, cfg, hooks=LogHooks(self._note),
-                sleep=self._stop.wait)
+                sleep=self._stop.wait, should_stop=self._stop.is_set,
+                fatal=self._fatal_stop)
         else:
             bridge = AiBridge(
                 cfg,

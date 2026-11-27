@@ -89,13 +89,14 @@ def answer(text):
 
 class SourceTestCase(unittest.TestCase):
     def make(self, probes, reply="", send="clicked", cfg=None, clock=None,
-             logs=None, probe_error=None):
+             logs=None, probe_error=None, should_stop=None, fatal=None):
         browser = FakeBrowser(probes, reply=reply, send=send,
                               probe_error=probe_error)
         clock = clock or FakeClock()
         logs = logs if logs is not None else []
         source = BrowserAnswerSource(browser, cfg or Cfg(), clock=clock,
-                                     sleep=clock.sleep, log=logs.append)
+                                     sleep=clock.sleep, log=logs.append,
+                                     should_stop=should_stop, fatal=fatal)
         return source, browser, logs
 
 
@@ -284,6 +285,60 @@ class StopAndErrorTest(SourceTestCase):
         source = BrowserAnswerSource(browser, Cfg(), clock=clock,
                                      sleep=clock.sleep, log=lambda m: None)
         self.assertEqual(source("题干", OPTIONS), "A")
+
+
+class FatalStopTest(SourceTestCase):
+    """题发不出去不能“每轮重发同一题”直到撞失败上限：要立刻通知外壳停机。"""
+
+    def test_stop_before_anything_returns_none(self):
+        source, browser, _logs = self.make([idle()], should_stop=lambda: True)
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertEqual(browser.probe_calls, 0)
+        self.assertEqual(browser.sent, [])
+
+    def test_no_send_calls_fatal_once(self):
+        stops = []
+        source, browser, logs = self.make([idle()], send=pagejs.NO_SEND,
+                                         fatal=stops.append)
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertEqual(len(browser.sent), 1)
+        self.assertEqual(len(stops), 1)
+        self.assertIn("发不出题目", stops[0])
+        self.assertTrue(any("没能发出题目" in line for line in logs))
+
+    def test_no_input_is_not_fatal(self):
+        """找不到输入框（页面还没渲染完）可以再试，不升级成致命错误。"""
+        stops = []
+        source, _browser, _logs = self.make([idle()], send=pagejs.NO_INPUT,
+                                            fatal=stops.append)
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertEqual(stops, [])
+
+    def test_fatal_exception_does_not_escape(self):
+        def boom(_message):
+            raise RuntimeError("外壳已销毁")
+
+        source, _browser, _logs = self.make([idle()], send=pagejs.NO_SEND,
+                                           fatal=boom)
+        self.assertIsNone(source("题干", OPTIONS))
+
+    def test_stop_after_send_ends_wait_immediately(self):
+        """发送之后外壳要求停止：不等满一轮稳定判定，立刻交白卷。"""
+        flags = {"stop": False}
+
+        class Stops(FakeBrowser):
+            def send_text(self, text):
+                flags["stop"] = True
+                return super().send_text(text)
+
+        browser = Stops([idle(), generating()] + [answer("答案：B")] * 10)
+        clock = FakeClock()
+        source = BrowserAnswerSource(browser, Cfg(), clock=clock,
+                                    sleep=clock.sleep, log=lambda m: None,
+                                    should_stop=lambda: flags["stop"])
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertEqual(len(browser.sent), 1)
+        self.assertLess(browser.probe_calls, 5)
 
 
 class ComposeTest(SourceTestCase):

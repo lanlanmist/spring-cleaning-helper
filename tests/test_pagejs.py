@@ -88,13 +88,45 @@ class SendJsTest(unittest.TestCase):
         self.assertIn("isContentEditable", self.script)
 
     def test_clicks_send_then_falls_back_to_enter(self):
-        self.assertIn("btn.click()", self.script)
+        self.assertIn("t.click()", self.script)
         for event in ("keydown", "keypress", "keyup"):
             self.assertIn(event, self.script)
         self.assertIn(pagejs.SENT_CLICK, self.script)
         self.assertIn(pagejs.SENT_ENTER, self.script)
         self.assertIn(pagejs.NO_INPUT, self.script)
         self.assertIn(pagejs.UNSUPPORTED_INPUT, self.script)
+
+    def test_prefers_native_click_on_inner_button(self):
+        """真机公平对比（`_build/send_probe4`）：合成的 pointerdown→click 五连
+        对豆包没用（输入框里的 17 个字纹丝不动），只有原生 `click()` 才真能把
+        题发出去。所以 `.click` 是主路，`__fire` 只是 `.click` 不存在时的兜底。
+        """
+        self.assertIn("var t=__inner(btn)", self.script)
+        self.assertIn("typeof t.click==='function'", self.script)
+        self.assertIn("t.click();", self.script)
+        self.assertIn("else{__fire(t);}", self.script)
+
+    def test_finds_inner_button_before_clicking(self):
+        """豆包真机：选择器命中外层包装 div，真正的 <button> 在它内部。
+
+        在外层上 click 只会向上冒泡，内部按钮永远收不到，表现是“点了没反应”。
+        所以必须先往内部找 button（找不到再往上 closest），再派整套指针事件。
+        """
+        self.assertIn("function __inner(b)", self.script)
+        self.assertIn("querySelector('button')||b.closest('button')", self.script)
+        self.assertIn("[role=button]", self.script)
+
+    def test_dispatches_full_pointer_sequence(self):
+        """不少站点把提交挂在 pointerdown 上，只发 click 不够。"""
+        self.assertIn("function __fire(t)", self.script)
+        for event in ("pointerdown", "mousedown", "pointerup", "mouseup",
+                      "click"):
+            self.assertIn("'%s'" % event, self.script)
+        self.assertIn("window.PointerEvent", self.script)
+        self.assertIn("getBoundingClientRect", self.script)
+
+    def test_send_no_longer_clicks_the_wrapper_directly(self):
+        self.assertNotIn("{btn.click();", self.script)
 
     def test_text_is_json_encoded(self):
         """文本里有引号/换行也不能把脚本拼坏。"""
@@ -181,6 +213,45 @@ class SendOkTest(unittest.TestCase):
             self.assertFalse(pagejs.send_ok(value), repr(value))
 
 
+class FillPressTest(unittest.TestCase):
+    """真机发题走两步：`fill_js` 灌字，`press_js` 单独点发送。
+
+    挤在同一个脚本里时 React 还没重渲染（发送键未挂载 / onClick 闭包读旧文本），
+    点了等于没点——豆包真机 2026-11-27（`_build/send_probe5`）。
+    """
+
+    def setUp(self):
+        self.fill = pagejs.fill_js(SITE, "答案：B")
+        self.press = pagejs.press_js(SITE)
+
+    def test_fill_returns_filled_and_does_not_click(self):
+        self.assertTrue(self.fill.startswith("(function(){"))
+        self.assertTrue(self.fill.endswith("()"))
+        self.assertIn("return '%s';" % pagejs.FILLED, self.fill)
+        self.assertNotIn(".click()", self.fill)
+        self.assertNotIn("__fire", self.fill)
+
+    def test_fill_carries_text_and_input_selector(self):
+        self.assertIn("div[contenteditable='true']", self.fill)
+        self.assertIn(pagejs.NO_INPUT, self.fill)
+        self.assertIn(pagejs.UNSUPPORTED_INPUT, self.fill)
+        self.assertIn(json.dumps("答案：B", ensure_ascii=False), self.fill)
+
+    def test_press_only_presses(self):
+        self.assertTrue(self.press.startswith("(function(){"))
+        self.assertTrue(self.press.endswith("()"))
+        self.assertIn(pagejs.NO_SEND, self.press)
+        self.assertIn(pagejs.SENT_CLICK, self.press)
+        # 只管点发送：不灌字、不回 Enter
+        for marker in ("execCommand", "keydown", "KeyboardEvent"):
+            self.assertNotIn(marker, self.press)
+
+    def test_press_uses_inner_button_and_native_click(self):
+        self.assertIn("__inner(btn)", self.press)
+        self.assertIn("t.click()", self.press)
+        self.assertIn("button[type='submit']", self.press)
+
+
 class DescribeTest(unittest.TestCase):
     def test_every_result_has_chinese_name(self):
         for value in (pagejs.SENT_CLICK, pagejs.SENT_ENTER, pagejs.NO_INPUT,
@@ -203,7 +274,9 @@ class WithDefaultSitesTest(unittest.TestCase):
         for site in sites:
             for script in (pagejs.probe_js(site), pagejs.read_js(site),
                            pagejs.input_text_js(site),
-                           pagejs.send_js(site, "B")):
+                           pagejs.send_js(site, "B"),
+                           pagejs.fill_js(site, "B"),
+                           pagejs.press_js(site)):
                 self.assertIsInstance(script, str)
                 self.assertTrue(script.startswith("(function(){"))
                 self.assertTrue(script.endswith("()"))

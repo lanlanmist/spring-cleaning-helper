@@ -39,6 +39,19 @@ CALL_TIMEOUT_S = 2.0
 # 发送后再等这么久才回头看输入框：清空输入框是前端本地动作，1.2s 很宽松
 SEND_VERIFY_S = 1.2
 
+# 灌字与点发送必须分成两次 JS 调用：站点（React）要趁中间这一拍往返重渲染，
+# 否则发送键还没挂上去 / onClick 闭包读到的还是空文本（豆包真机 2026-11-27）。
+# 两头都可能还在渲染，所以各自短重试几次，不靠一个固定 sleep 猜。
+FILL_TRIES = 8
+FILL_RETRY_S = 0.5
+PRESS_TRIES = 8
+PRESS_POLL_S = 0.25
+# 灌完字到点发送之间空一拍：豆包是在输入框有字之后才把发送键挂上去的
+PRESS_SETTLE_S = 0.2
+# “点了但字还在”时整套重来的轮数：页面刚载入时按钮已存在但事件还没绑好，
+# 真机上见过点一次没反应、第二次才真的发出去（2026-11-27）
+SEND_ROUNDS = 3
+
 # params.json 里记住上次站点的键
 PARAM_SITE = "ai_site"
 PARAM_HIDDEN = "browser_hidden_during_run"
@@ -278,33 +291,70 @@ class BrowserModel(QObject):
                      send_enabled=data["send"])
 
     def send_text(self, text):
-        """灌文本并发送；返回 send_js 的回值，失败返回空串或 `no-send`。
+        """灌文本并发送；返回 pagejs 的回值，失败返回空串或 `no-*`。
 
-        `send_js` 的 "clicked" 只说明**点到了按钮**，不等于题目发出去了：
-        Kimi 未登录时点发送只会弹出登录面板，输入框里的字原封不动，回值
-        却仍是 clicked（真机 2026-11-27 校准）。所以点完再看一眼输入框——
-        字被收走了才算发出，否则改报 `no-send`，让上层跳过本题而不是白等。
+        分四步，每一步都有真机依据：
+
+        1. `fill_js` 只灌字，页面刚载入时输入框可能还没渲染，重试几次；
+        2. 空一拍再 `press_js` —— 豆包在输入框为空时不渲染发送键，灌字与点击
+           挤在同一帧里则 React 还没重渲染，点了等于没点；
+        3. 点完回头看输入框：`clicked` 只说明**点到了按钮**——Kimi 未登录时
+           点发送只弹登录面板（字原封不动），豆包页面刚载入时也见过“按钮在、
+           事件还没绑好”的情况，回值同样是 clicked；
+        4. 字还在就整套重来（最多 `SEND_ROUNDS` 轮），都不成才报 `no-send`，
+           让上层跳过本题而不是白等。
         """
         site = self.site()
         if site is None:
             return ""
         try:
-            result = self.call(pagejs.send_js(site, text))
+            for round_index in range(1, SEND_ROUNDS + 1):
+                filled = self._call_until(
+                    pagejs.fill_js(site, text), FILL_TRIES, FILL_RETRY_S,
+                    lambda value: value == pagejs.FILLED)
+                if filled != pagejs.FILLED:
+                    self._log("内置浏览器没能发出题目：%s"
+                              % pagejs.describe(filled))
+                    return filled
+                self._pause(PRESS_SETTLE_S)
+                result = self._call_until(
+                    pagejs.press_js(site), PRESS_TRIES, PRESS_POLL_S,
+                    pagejs.send_ok)
+                if not pagejs.send_ok(result):
+                    self._log("内置浏览器没能发出题目：%s"
+                              % pagejs.describe(result))
+                    return result if isinstance(result, str) else ""
+                if not self._input_has_text(site):
+                    self._log("题目已通过内置浏览器发送（%s）。"
+                              % pagejs.describe(result))
+                    return result
+                if round_index < SEND_ROUNDS:
+                    self._log("点了发送但输入框里的字还在，再试一次（第 %d/%d 轮）…"
+                              % (round_index + 1, SEND_ROUNDS))
         except BrowserUnavailable as e:
             self._log("内置浏览器发送失败：%s" % e)
             return ""
-        result = result if isinstance(result, str) else ""
-        if not pagejs.send_ok(result):
-            self._log("内置浏览器没能发出题目：%s" % pagejs.describe(result))
-            return result
-        if self._input_has_text(site):
-            self._log("内置浏览器没能发出题目：%s（输入框里的字没被收走，"
-                      "多半是登录态失效，请到“AI 网页”页登录后再试）"
-                      % pagejs.describe(pagejs.NO_SEND))
-            return pagejs.NO_SEND
-        self._log("题目已通过内置浏览器发送（%s）。"
-                  % pagejs.describe(result))
-        return result
+        self._log("内置浏览器没能发出题目：%s（输入框里的字没被收走，"
+                  "多半是登录态失效，请到“AI 网页”页登录后再试）"
+                  % pagejs.describe(pagejs.NO_SEND))
+        return pagejs.NO_SEND
+
+    def _call_until(self, script, tries, interval, accept):
+        """反复跑同一条脚本，直到 `accept(回值)` 为真或次数用完；返回最后一次回值。
+
+        `BrowserUnavailable` 直接向上抛：那是“浏览器没了”，重试也不会好转，
+        由 `send_text` 统一记一条日志后返回空串。
+        """
+        value = ""
+        for index in range(max(1, int(tries))):
+            value = self.call(script)
+            if not isinstance(value, str):
+                value = ""
+            if accept(value):
+                return value
+            if index + 1 < tries:
+                self._pause(interval)
+        return value
 
     def _input_has_text(self, site):
         """发送后回头看输入框：返回「是否还留着文字」。

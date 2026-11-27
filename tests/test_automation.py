@@ -220,6 +220,22 @@ class AutomationTest(unittest.TestCase):
         self.assertIn("收到停止指令，正在安全退出…", self.logs)
         self.assertTrue(wait_until(lambda: not model.running))
 
+    def test_fatal_stop_logs_then_stops_the_run(self):
+        """发不出去这种“再试也没用”的错：记一条原因并立刻停机。
+
+        少了这一步，同一题会按“读不到答案”被重发，直到撞上失败上限才停，
+        界面上看就是“卡住”（用户 2026-11-27 报障）。
+        """
+        model = self.make()
+        self.calibrate_all()
+        model._runner = lambda: None
+        model.start()
+
+        model._fatal_stop("内置浏览器发不出题目，本次任务已停止。")
+
+        self.assertTrue(model._stop.is_set())
+        self.assertIn("内置浏览器发不出题目，本次任务已停止。", self.logs)
+
     def test_second_start_is_refused_while_worker_alive(self):
         """上一轮还没退出时不许起第二条：两个循环会同时操作设备。"""
         model = self.make()

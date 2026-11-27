@@ -41,8 +41,10 @@ DEFAULT_SITES = (
         "name": "豆包",
         "url": "https://www.doubao.com/chat/",
         "input": ["textarea", "div[contenteditable='true']"],
-        "send": ["button[type='submit']", "div[class*='send']"],
-        "assistant": "[class*='message-content']",
+        "send": ["button[data-chat-action='send']",
+                 "button[data-testid='chat_input_send_button']",
+                 "button[type='submit']", "div[class*='send']"],
+        "assistant": "[class*='receive'] > div > div:first-child",
         "stop": ["[class*='stop']", "button[aria-label*='停止']"],
     },
     {
