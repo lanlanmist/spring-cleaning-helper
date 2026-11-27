@@ -181,19 +181,30 @@ class FourPagesTest(unittest.TestCase):
     def test_settings_toggles_follow_params(self):
         page = self.open_page("settings")
         toggles = self.children_of(page, "ToggleRow")
-        self.assertEqual(len(toggles), 5)
+        self.assertEqual(len(toggles), 6)
         params = self.models.params
-        self.assertEqual([t.property("checked") for t in toggles],
-                         [params.saveRecords, params.saveResultScreens,
-                          params.saveQuestionScreens, params.autoScroll,
-                          params.topmost])
+        # 按文字取而不是按顺序取：卡片增删（S6b-2 加了「AI 答案来源」）不该
+        # 把断言连带改位置
+        by_text = {t.property("text"): t for t in toggles}
+        expected = {
+            "保存题目与答案（md + xlsx）": params.saveRecords,
+            "保存每题判分截图": params.saveResultScreens,
+            "保存每题题目截图（排错用）": params.saveQuestionScreens,
+            "自动滚动到页末": params.autoScroll,
+            "窗口置顶": params.topmost,
+            "运行期间隐藏内置浏览器": params.browserHidden,
+        }
+        self.assertEqual(sorted(by_text), sorted(expected))
+        for text, checked in expected.items():
+            self.assertEqual(by_text[text].property("checked"), checked, text)
 
+        topmost = by_text["窗口置顶"]
         params.topmost = True
         self.app.processEvents()
-        self.assertTrue(toggles[4].property("checked"))
+        self.assertTrue(topmost.property("checked"))
         params.topmost = False
         self.app.processEvents()
-        self.assertFalse(toggles[4].property("checked"))
+        self.assertFalse(topmost.property("checked"))
 
     def test_settings_theme_writes_params_and_switches(self):
         """设置页改主题：Params.themeKey → Main.qml → Theme.current（并落盘）。"""
@@ -273,6 +284,7 @@ class FourPagesTest(unittest.TestCase):
 
     def test_quiz_run_buttons_are_wired(self):
         """S5.5：启动 / 停止 / 一键标定 / 四个单点按钮全部接在 Automation 上。"""
+        self.set_ai_mode("window")          # 标定按钮只属于外部窗口那条
         page = self.open_page("quiz")
         buttons = {b.property("text"): b
                    for b in self.children_of(page, "PrimaryButton")}
@@ -282,6 +294,31 @@ class FourPagesTest(unittest.TestCase):
         # 启动随时可点（缺什么由 Automation.start() 记日志）；停止只在运行中可点
         self.assertTrue(buttons["启动全自动任务"].property("enabled"))
         self.assertFalse(buttons["紧急停止 (Esc)"].property("enabled"))
+
+    def set_ai_mode(self, mode):
+        """切答案来源；用完还原（params.json 默认是 browser）。"""
+        params = self.models.params
+        previous = params.aiMode
+        params.aiMode = mode
+        self.app.processEvents()
+        self.addCleanup(setattr, params, "aiMode", previous)
+
+    def test_quiz_cards_follow_ai_mode(self):
+        """browser 模式看浏览器卡，window 模式才出现标定卡（两张不同时在屏上）。"""
+        page = self.open_page("quiz")
+        browser_card = page.findChild(QObject, "quizBrowserCard")
+        calib_card = page.findChild(QObject, "quizCalibrationCard")
+        self.assertIsNotNone(browser_card, "QuizPage 应有 objectName=quizBrowserCard")
+        self.assertIsNotNone(calib_card, "QuizPage 应有 objectName=quizCalibrationCard")
+
+        self.set_ai_mode("browser")
+        self.assertTrue(browser_card.property("visible"))
+        self.assertFalse(calib_card.property("visible"))
+
+        self.models.params.aiMode = "window"
+        self.app.processEvents()
+        self.assertFalse(browser_card.property("visible"))
+        self.assertTrue(calib_card.property("visible"))
 
     def test_quiz_start_without_device_logs_hint(self):
         """点“启动”走 Automation.start()：没有设备就把原因写进日志。"""
@@ -296,6 +333,7 @@ class FourPagesTest(unittest.TestCase):
 
     def test_quiz_calibration_text_follows_model(self):
         """标定状态文字与 `Automation.calibrationText` 同一个来源。"""
+        self.set_ai_mode("window")
         page = self.open_page("quiz")
         texts = [item.property("text")
                  for item in self.children_of(page, "Text")]

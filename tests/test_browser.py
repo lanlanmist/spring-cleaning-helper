@@ -34,7 +34,7 @@ def read_params(path):
 
 
 class BrowserModelTestBase(unittest.TestCase):
-    def make_model(self, params=None, evaluator=None):
+    def make_model(self, params=None, evaluator=None, pause=None):
         """建一份临时 params 与模型；日志收进 self.messages。"""
         tmp = tempfile.mkdtemp(prefix="cleanhelper-browser-")
         self.addCleanup(cleanup_dir, tmp)
@@ -42,12 +42,27 @@ class BrowserModelTestBase(unittest.TestCase):
         write_params(path, params if params is not None else {"ai_site": "kimi"})
         self.messages = []
         model = BrowserModel(params_path=path, log=self.messages.append,
-                             evaluator=evaluator)
+                             evaluator=evaluator,
+                             # 发送后校验前的等待在测试里不必真等
+                             pause=pause or (lambda seconds: None))
         self.params_path = path
         return model
 
     def written(self):
         return read_params(self.params_path)
+
+
+def sending_evaluator(result=pagejs.SENT_CLICK, leftover=""):
+    """`send_text` 会跑两次 JS（发送 + 回看输入框），按脚本区分回值。
+
+    靠 `if(!el)return null;` 认 `input_text_js`（`send_js` 遇到同样的
+    情况回的是 `no-input`，`probe_js` 里也没有这一句）。
+    """
+    def evaluator(script):
+        if "if(!el)return null;" in script:
+            return leftover
+        return result
+    return evaluator
 
 
 class SiteTest(BrowserModelTestBase):
@@ -134,19 +149,43 @@ class ProbeTest(BrowserModelTestBase):
 
 class SendReadTest(BrowserModelTestBase):
     def test_send_logs_click(self):
-        model = self.make_model(evaluator=lambda script: pagejs.SENT_CLICK)
+        model = self.make_model(evaluator=sending_evaluator())
         self.assertEqual(model.send_text("B"), pagejs.SENT_CLICK)
         self.assertTrue(any("点击发送键" in m for m in self.messages))
 
     def test_send_logs_enter(self):
-        model = self.make_model(evaluator=lambda script: pagejs.SENT_ENTER)
+        model = self.make_model(evaluator=sending_evaluator(pagejs.SENT_ENTER))
         self.assertEqual(model.send_text("B"), pagejs.SENT_ENTER)
         self.assertTrue(any("回车发送" in m for m in self.messages))
 
     def test_send_failure_logs_reason(self):
-        model = self.make_model(evaluator=lambda script: pagejs.NO_INPUT)
+        model = self.make_model(evaluator=sending_evaluator(pagejs.NO_INPUT))
         self.assertEqual(model.send_text("B"), pagejs.NO_INPUT)
         self.assertTrue(any("没能发出题目" in m for m in self.messages))
+
+    def test_clicked_but_text_left_in_box_is_no_send(self):
+        """Kimi 未登录：点到发送键了，但输入框里的字没被收走 —— 算没发出去。"""
+        model = self.make_model(evaluator=sending_evaluator(leftover="答案：B"))
+        self.assertEqual(model.send_text("答案：B"), pagejs.NO_SEND)
+        self.assertTrue(any("登录态失效" in m for m in self.messages))
+        self.assertFalse(any("题目已通过内置浏览器发送" in m
+                             for m in self.messages))
+
+    def test_empty_box_after_click_counts_as_sent(self):
+        """正常站点把字收走了（回空串）：这是一次成功的发送。"""
+        model = self.make_model(evaluator=sending_evaluator(leftover=""))
+        self.assertEqual(model.send_text("答案：B"), pagejs.SENT_CLICK)
+
+    def test_read_back_failure_does_not_veto_send(self):
+        """回看那一步读不到（超时/页面跳转）时不能吞掉已发出的题。"""
+        def evaluator(script):
+            if "if(!el)return null;" in script:
+                raise BrowserUnavailable("JS 执行超时（2.0s）")
+            return pagejs.SENT_CLICK
+
+        model = self.make_model(evaluator=evaluator)
+        self.assertEqual(model.send_text("答案：B"), pagejs.SENT_CLICK)
+        self.assertTrue(any("按已发送处理" in m for m in self.messages))
 
     def test_read_reply_cleans_toolbar(self):
         model = self.make_model(

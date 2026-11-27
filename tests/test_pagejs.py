@@ -105,6 +105,31 @@ class SendJsTest(unittest.TestCase):
         self.assertEqual(json.loads(encoded), tricky)
 
 
+class InputTextJsTest(unittest.TestCase):
+    """发送后回看输入框：只读、不写、不触发事件。"""
+
+    def setUp(self):
+        self.script = pagejs.input_text_js(SITE)
+
+    def test_reads_value_or_editable_text(self):
+        self.assertIn("el.value", self.script)
+        self.assertIn("isContentEditable", self.script)
+        self.assertIn("innerText", self.script)
+
+    def test_missing_input_returns_null_not_empty(self):
+        """“找不到输入框”与“输入框已清空”必须能分开——校验方靠这个区分。"""
+        self.assertIn("if(!el)return null;", self.script)
+        self.assertIn("return null;}", self.script)
+
+    def test_is_read_only(self):
+        for marker in ("execCommand", "dispatchEvent", ".click()",
+                       ".value=", "textContent="):
+            self.assertNotIn(marker, self.script)
+
+    def test_carries_input_selector(self):
+        self.assertIn("div[contenteditable='true']", self.script)
+
+
 class ParseProbeTest(unittest.TestCase):
     def test_normal_payload(self):
         raw = json.dumps({"stop": True, "send": False, "text": "最终答案：B"},
@@ -156,6 +181,19 @@ class SendOkTest(unittest.TestCase):
             self.assertFalse(pagejs.send_ok(value), repr(value))
 
 
+class DescribeTest(unittest.TestCase):
+    def test_every_result_has_chinese_name(self):
+        for value in (pagejs.SENT_CLICK, pagejs.SENT_ENTER, pagejs.NO_INPUT,
+                      pagejs.NO_SEND, pagejs.UNSUPPORTED_INPUT):
+            text = pagejs.describe(value)
+            self.assertTrue(text and text != value, repr(value))
+
+    def test_unknown_value_is_explained(self):
+        self.assertIn("无回值", pagejs.describe(""))
+        self.assertIn("无回值", pagejs.describe(None))
+        self.assertIn("something-else", pagejs.describe("something-else"))
+
+
 class WithDefaultSitesTest(unittest.TestCase):
     def test_every_default_site_builds_all_scripts(self):
         """8 个默认站点逐个拼一遍：选择器表与 JS 模板始终能对上。"""
@@ -164,6 +202,7 @@ class WithDefaultSitesTest(unittest.TestCase):
         self.assertEqual(len(sites), len(DEFAULT_SITES))
         for site in sites:
             for script in (pagejs.probe_js(site), pagejs.read_js(site),
+                           pagejs.input_text_js(site),
                            pagejs.send_js(site, "B")):
                 self.assertIsInstance(script, str)
                 self.assertTrue(script.startswith("(function(){"))

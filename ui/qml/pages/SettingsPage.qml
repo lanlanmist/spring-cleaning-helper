@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import ".."
 import "../components"
 
-// 设置页（V4 S5.4）：延时参数 + 保存选项 + 配色。
+// 设置页（V4 S5.4 起，S6b-2 加 AI 来源）：延时参数 + AI 来源 + 保存选项 + 配色。
 //
 // 绑定方向是**单向拉取 + 单向写回**，不是 `value: Params.xxx` 那种双向绑定：
 // QML 控件的属性一旦被用户拖动/点击就会打断绑定，之后再从 Python 改值
@@ -40,6 +40,8 @@ ColumnLayout {
             scrollToggle.checked = Params.autoScroll;
         if (topmostToggle.checked !== Params.topmost)
             topmostToggle.checked = Params.topmost;
+        if (hiddenToggle.checked !== Params.browserHidden)
+            hiddenToggle.checked = Params.browserHidden;
     }
 
     Component.onCompleted: pull()
@@ -145,6 +147,60 @@ ColumnLayout {
                     stepSize: 1
                     suffix: " 题"
                     onMoved: Params.questionLimit = Math.round(value)
+                }
+            }
+
+            // ---------- AI 答案来源 ----------
+            // 二选一用两个按钮而不是开关：开关表达“打开/关掉”，而这里换的是
+            // 两条不同管线，按钮上的选中态（实心）比轨道开合更好读。
+            Card {
+                width: parent.width
+                spacing: 8
+
+                Text {
+                    text: "AI 答案来源（写入 params.json 的 ai_mode）"
+                    color: Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                }
+
+                RowLayout {
+                    width: parent.width
+                    spacing: 8
+
+                    PrimaryButton {
+                        text: "内置浏览器"
+                        secondary: Params.aiMode !== "browser"
+                        onClicked: Params.aiMode = "browser"
+                    }
+
+                    PrimaryButton {
+                        text: "外部 AI 窗口"
+                        secondary: Params.aiMode !== "window"
+                        onClicked: Params.aiMode = "window"
+                    }
+
+                    Item { Layout.fillWidth: true }
+                }
+
+                Text {
+                    width: parent.width
+                    text: Params.aiMode === "browser"
+                          ? "题目发给“AI 网页”页里的会话，不需要标定；登录态存在本机 profile 里，切源不影响。"
+                          : "沿用旧路：截外部 AI 窗口 → 剪贴板 + OCR，需先在答题页完成三项标定。"
+                    color: Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                    wrapMode: Text.WordWrap
+                }
+
+                ToggleRow {
+                    id: hiddenToggle
+                    width: parent.width
+                    text: "运行期间隐藏内置浏览器"
+                    description: "只在“内置浏览器”来源下生效；页面与登录态不动"
+                    enabled: Params.aiMode === "browser"
+                    onToggled: function (on) { Params.browserHidden = on }
                 }
             }
 

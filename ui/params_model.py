@@ -6,7 +6,7 @@ Tk 侧是"控件值即真相"——要用参数就去读控件；QML 的控件�
 
     载入 → 校验/夹取 → 暴露成 Qt 属性 → 改动攒 800ms → 原子写回
 
-写回只碰**受管键**（界面管得到的 13 个），`ocr_engine`、`ui_window` 这类手调项
+写回只碰**受管键**（界面管得到的 15 个），`ocr_engine`、`ui_window` 这类手调项
 原样保留——与 Tk 的 `_write_params` 同口径，两个外壳交替启动不会互相抹键。
 
 为什么防抖用单发 QTimer 重启而不是攒队列：连续拖动滑条时只有最后一次落盘，
@@ -31,6 +31,13 @@ from ui import settings, theme
 PROMPT_KEY = "prompt"
 THEME_KEY = "ui_theme"
 SCRCPY_KEY = "scrcpy_options"
+MODE_KEY = "ai_mode"
+
+# AI 答案来源：内置浏览器（S6b 的真机路径）/ 外部窗口 + 剪贴板 + OCR（Tk 老路）
+MODE_BROWSER = "browser"
+MODE_WINDOW = "window"
+AI_MODES = (MODE_BROWSER, MODE_WINDOW)
+DEFAULT_AI_MODE = MODE_BROWSER
 
 # (属性名, params 键, 默认值, 下限, 上限)；量程与 QML 滑条一致，越界一律夹住
 INT_FIELDS = (
@@ -50,6 +57,7 @@ BOOL_FIELDS = (
     ("saveQuestionScreens", "save_question_screens", False),
     ("autoScroll", "auto_scroll_bottom", False),
     ("topmost", "window_topmost", False),
+    ("browserHidden", "browser_hidden_during_run", True),
 )
 
 # params 键 → 该键变化时该发的信号名（QML 的 notify 靠它逐项刷新）
@@ -64,6 +72,7 @@ _SIGNALS = {
     "save_question_screens": "saveQuestionScreensChanged",
     "auto_scroll_bottom": "autoScrollChanged",
     "window_topmost": "topmostChanged",
+    "browser_hidden_during_run": "browserHiddenChanged",
 }
 
 
@@ -82,6 +91,12 @@ def _parse_int(value, default):
 
 def _clamp(number, low, high):
     return max(low, min(high, number))
+
+
+def normalize_mode(value):
+    """AI 模式归一化；认不出返回 None（调用方保持原值，不覆写文件）。"""
+    text = str(value or "").strip().lower()
+    return text if text in AI_MODES else None
 
 
 def _parse_bool(value, default):
@@ -122,6 +137,8 @@ class ParamsModel(QObject):
     saveResultScreensChanged = Signal()
     saveQuestionScreensChanged = Signal()
     autoScrollChanged = Signal()
+    browserHiddenChanged = Signal()
+    aiModeChanged = Signal()
     scrcpyOptionsChanged = Signal()
 
     def __init__(self, path, parent=None, interval=PARAMS_SAVE_DEBOUNCE_MS):
@@ -130,6 +147,7 @@ class ParamsModel(QObject):
         self._data = {}
         self._invalid = set()      # 文件里有、但认不出的键；写回时跳过
         self._theme = theme.DEFAULT_THEME
+        self._mode = DEFAULT_AI_MODE
         self._scrcpy = []
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -165,6 +183,12 @@ class ParamsModel(QObject):
         self._theme = theme.from_params(raw)
         if THEME_KEY in raw and raw.get(THEME_KEY) != self._theme:
             self._invalid.add(THEME_KEY)
+        mode = normalize_mode(raw.get(MODE_KEY))
+        if mode is None:
+            mode = DEFAULT_AI_MODE
+            if MODE_KEY in raw:
+                self._invalid.add(MODE_KEY)
+        self._mode = mode
         picked = raw.get(SCRCPY_KEY)
         if not isinstance(picked, list):
             picked = list(DEFAULT_SCRCPY_OPTIONS)
@@ -180,6 +204,7 @@ class ParamsModel(QObject):
         data = dict(self._data)
         data[PROMPT_KEY] = self._data[PROMPT_KEY].strip()
         data[THEME_KEY] = self._theme
+        data[MODE_KEY] = self._mode
         data[SCRCPY_KEY] = list(self._scrcpy)
         data["app_version"] = APP_VERSION
         for key in self._invalid:
@@ -258,6 +283,8 @@ class ParamsModel(QObject):
                                      saveQuestionScreensChanged)
     autoScroll = _bool_prop("auto_scroll_bottom", autoScrollChanged)
     topmost = _bool_prop("window_topmost", topmostChanged)
+    browserHidden = _bool_prop("browser_hidden_during_run",
+                              browserHiddenChanged)
 
     # ------------------------------------------------------------------
     # 属性：文本 / 主题 / scrcpy 选项
@@ -291,6 +318,21 @@ class ParamsModel(QObject):
         self._touch(THEME_KEY)
 
     themeKey = Property(str, _get_theme, _set_theme, notify=themeKeyChanged)
+
+    def _get_mode(self):
+        return self._mode
+
+    def _set_mode(self, value):
+        """只认 browser / window；认不出就保持原值（不覆写文件）。"""
+        new = normalize_mode(value)
+        if new is None or new == self._mode:
+            return
+        self._mode = new
+        self._invalid.discard(MODE_KEY)
+        self.aiModeChanged.emit()
+        self._touch(MODE_KEY)
+
+    aiMode = Property(str, _get_mode, _set_mode, notify=aiModeChanged)
 
     def _get_scrcpy(self):
         return list(self._scrcpy)
@@ -345,4 +387,5 @@ class ParamsModel(QObject):
             getattr(self, signal_name).emit()
         self.promptChanged.emit()
         self.themeKeyChanged.emit()
+        self.aiModeChanged.emit()
         self.scrcpyOptionsChanged.emit()

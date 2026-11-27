@@ -112,6 +112,35 @@ class ParamsModelTest(ModelTestCase):
         self.assertEqual(model.questionLimit, DEFAULT_QUESTION_LIMIT)
         self.assertEqual(model.scrcpyOptions, list(DEFAULT_SCRCPY_OPTIONS))
         self.assertEqual(model.themeKey, theme.DEFAULT_THEME)
+        self.assertEqual(model.aiMode, "browser", "缺键时默认用内置浏览器")
+        self.assertTrue(model.browserHidden)
+
+    def test_ai_mode_round_trip(self):
+        self.write(dict(self.BASELINE, ai_mode="window"))
+        model = self.make()
+        self.assertEqual(model.aiMode, "window")
+        model.aiMode = "browser"
+        model.flush()
+        self.assertEqual(_read(self.path)["ai_mode"], "browser")
+
+    def test_unknown_ai_mode_is_not_written_back(self):
+        """认不出的模式只影响显示，不把人的手改抹成默认值。"""
+        self.write(dict(self.BASELINE, ai_mode="nope"))
+        model = self.make()
+        self.assertEqual(model.aiMode, "browser")
+        self.assertNotIn("ai_mode", model.updates())
+        model.flush()
+        self.assertEqual(_read(self.path)["ai_mode"], "nope")
+        model.aiMode = "also-nope"        # 设置认不出的值也不改（不主动覆写）
+        self.assertEqual(model.aiMode, "browser")
+
+    def test_browser_hidden_toggle_round_trip(self):
+        self.write(dict(self.BASELINE, browser_hidden_during_run=False))
+        model = self.make()
+        self.assertFalse(model.browserHidden)
+        model.browserHidden = True
+        model.flush()
+        self.assertTrue(_read(self.path)["browser_hidden_during_run"])
 
     def test_bad_value_is_not_written_back(self):
         """认不出的值只影响显示，写回时跳过——手改的 abc 不该被抹成默认值。"""

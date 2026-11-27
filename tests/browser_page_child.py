@@ -44,12 +44,23 @@ from PySide6.QtGui import QGuiApplication                      # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine                # noqa: E402
 
 import ui.app as qt_app                                        # noqa: E402
-from ui.browser import profile_paths                           # noqa: E402
+from core.answer import pagejs                                  # noqa: E402
+from ui.browser import profile_paths                            # noqa: E402
 
+# 假页面要像真站点一样“点发送就把输入框收走”：`send_text` 现在靠这个
+# 判定“真的发出去了”（未登录的 Kimi 点了也不清空，回值却是 clicked）。
 HTML = ("<html><body>"
         "<div id='a'>最终答案：B</div>"
         "<textarea id='q'></textarea>"
         "<button id='send'>发送</button>"
+        "<script>"
+        "document.getElementById('send').addEventListener('click',function(){"
+        "var q=document.getElementById('q');"
+        "if(!q.value.trim())return;"
+        "document.getElementById('a').textContent='最终答案：B';"
+        "q.value='';"
+        "});"
+        "</script>"
         "</body></html>")
 
 SITE = {
@@ -148,6 +159,8 @@ def main():
             probe = browser.probe()
             state["probe"] = [probe.has_stop, probe.send_enabled, probe.text]
             state["send"] = browser.send_text("hello")
+            state["input_after"] = browser.call(
+                pagejs.input_text_js(browser.site()))
             state["read"] = browser.read_reply()
             browser.setHidden(True)
             hidden = browser.probe()
@@ -185,6 +198,7 @@ def main():
         "probe_text": state.get("probe", [None, None, None])[2] == "最终答案：B",
         "probe_send_enabled": state.get("probe", [None, False])[1] is True,
         "send_clicked": state.get("send") == "clicked",
+        "input_cleared": state.get("input_after") == "",
         "read_text": state.get("read") == "最终答案：B",
         "hidden_still_reads": state.get("probe_hidden", [None, None, None])[2]
                               == "最终答案：B",

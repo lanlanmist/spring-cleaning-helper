@@ -5,14 +5,15 @@
 `QtWebEngineQuick.initialize()` 必须在 `QGuiApplication` 之前，而这里
 早就有 app 了（其它 Qt 测试建过），同进程再 initialize 是未定义行为。
 
-子进程里验证的六件事（少一件就说明外壳没接对）：
+子进程里验证的七件事（少一件就说明外壳没接对）：
   1. `browserLoader` 首次切到 AI 页才编译（`active` 由 `browserOpened` 驱动）；
   2. `WebEngineProfile` 的落盘路径确实来自 `browserProfilePath`，并真的
      生成了 Cookies 等文件（重启免登录的基础）；
   3. `probe()` 能读到页面上的最后一条助手消息；
-  4. `send_text()` 点中了发送键（返回 "clicked"）；
+  4. `send_text()` 点中了发送键（返回 "clicked"），且输入框真的被清空
+     （未登录的站点点了不清空，靠这一条才能不白等）；
   5. `read_reply()` 与 probe 文本一致；
-  6. `setHidden(True)` 之后仍能读到文本（"隐藏只是不显示，页面仍活着"）。
+  6. `setHidden(True)` 之后仍能读到文本（“隐藏只是不显示，页面仍活着”）。
 """
 
 import json
@@ -68,8 +69,8 @@ class BrowserPageEndToEndTest(unittest.TestCase):
 
         checks = payload["checks"]
         for name in ("view_found", "loaded", "probe_text", "send_clicked",
-                     "read_text", "hidden_still_reads", "profile_files",
-                     "no_qml_warnings"):
+                     "input_cleared", "read_text", "hidden_still_reads",
+                     "profile_files", "no_qml_warnings"):
             self.assertTrue(checks[name], name)
 
         # 登录态落在注入的路径下，而且真的写出了 cookie 库

@@ -4,15 +4,15 @@ import QtQuick.Layouts
 import ".."
 import "../components"
 
-// 答题页（V4 S5.4 起）：运行状态 + 外部 AI 标定 + AI 指令（prompt）。
+// 答题页（V4 S5.4 起，S6b-2 加内置浏览器来源）：运行状态 + 答案来源 + AI 指令。
 //
 // 页面上所有状态都来自 `Automation`（`ui/automation_model.py`）：
-// 标定四项是否就绪、在不在跑、已答几题、当前页面状态。页面自己不存，
-// 切页被 Loader 销毁也不丢。
+// 答案来源模式、在不在跑、已答几题、当前页面状态；外部 AI 窗口那条还要
+// 标定四项。页面自己不存，切页被 Loader 销毁也不丢。
 //
-// 两个运行按钮**始终可点**（运行中除外）：缺设备、缺标定、缺滚动位置都由
-// `Automation.start()` 判断并往日志页写一句——与 Tk 版一致，比禁用按钮
-// 更好排错（用户能看到"到底缺什么"）。
+// 两个运行按钮**始终可点**（运行中除外）：缺设备、缺标定/浏览器、缺滚动
+// 位置都由 `Automation.start()` 判断并往日志页写一句——与 Tk 版一致，比禁用
+// 按钮更好排错（用户能看到"到底缺什么"）。
 //
 // prompt 是唯一一处"每次敲键都写回"的控件：ParamsModel 的 800ms 防抖就是
 // 为它准备的（连续打字只落盘一次）。写回时带上等值判断，避免 pull() 把
@@ -21,6 +21,14 @@ ColumnLayout {
     id: page
 
     spacing: Theme.gap
+
+    // 切到 AI 网页页。不能硬写 root.currentPage：本页也会被单独载入（测试），
+    // 那时根窗口没有这个属性，赋值会抛 TypeError
+    function openBrowserPage() {
+        var win = page.Window.window;
+        if (win && typeof win.currentPage !== "undefined")
+            win.currentPage = "browser";
+    }
 
     function pull() {
         if (promptArea.text !== Params.prompt)
@@ -46,10 +54,13 @@ ColumnLayout {
         }
 
         Text {
-            text: "连上设备、标定外部 AI 窗口后即可全自动答题；每条题目发出前会拼上下面的指令。"
+            text: Automation.mode === "browser"
+                  ? "连上设备即可全自动答题：题目发给“AI 网页”页里的会话，读回复取字母；每条题目发出前会拼上下面的指令。"
+                  : "连上设备、标定外部 AI 窗口后即可全自动答题；每条题目发出前会拼上下面的指令。"
             color: Theme.muted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSmall
+            wrapMode: Text.WordWrap
         }
     }
 
@@ -73,8 +84,12 @@ ColumnLayout {
             }
 
             StatusPill {
-                text: Automation.calibrated ? "标定就绪" : "待标定"
-                tone: Automation.calibrated ? "ok" : "warn"
+                text: Automation.mode === "browser"
+                      ? (Browser.ready ? "浏览器就绪" : "浏览器未就绪")
+                      : (Automation.calibrated ? "标定就绪" : "待标定")
+                tone: (Automation.mode === "browser" ? Browser.ready
+                                                      : Automation.calibrated)
+                      ? "ok" : "warn"
             }
 
             Item { Layout.fillWidth: true }
@@ -111,10 +126,63 @@ ColumnLayout {
         }
     }
 
-    // ---------- 外部 AI 窗口标定 ----------
+    // ---------- 内置浏览器作答（默认来源） ----------
     Card {
+        objectName: "quizBrowserCard"
         Layout.fillWidth: true
         spacing: 10
+        visible: Automation.mode === "browser"
+
+        RowLayout {
+            width: parent.width
+            spacing: 10
+
+            Text {
+                text: "内置浏览器作答"
+                color: Theme.text
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+                font.bold: true
+            }
+
+            Item { Layout.fillWidth: true }
+
+            PrimaryButton {
+                text: "打开 AI 网页"
+                secondary: true
+                onClicked: page.openBrowserPage()
+            }
+        }
+
+        Text {
+            width: parent.width
+            text: Browser.siteName.length > 0
+                  ? "当前站点：" + Browser.siteName + "（" + Browser.status + "）"
+                  : Browser.status
+            color: Browser.ready ? Theme.muted : Theme.warn
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+            wrapMode: Text.WordWrap
+        }
+
+        Text {
+            width: parent.width
+            text: Params.browserHidden
+                  ? "运行期间会自动隐藏浏览器画面（页面与登录态保持），任务结束后自动恢复；可在设置页关掉。"
+                  : "运行期间浏览器保持可见，可在“AI 网页”页看到题目发出与回答过程。"
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+            wrapMode: Text.WordWrap
+        }
+    }
+
+    // ---------- 外部 AI 窗口标定（仅 window 模式） ----------
+    Card {
+        objectName: "quizCalibrationCard"
+        Layout.fillWidth: true
+        spacing: 10
+        visible: Automation.mode === "window"
 
         RowLayout {
             width: parent.width

@@ -1,0 +1,321 @@
+# -*- coding: utf-8 -*-
+"""BrowserAnswerSource（S6b）：一问一答的编排层，全部离线。
+
+假的 browser 给出"一串 Probe"，假时钟让 0.3s 轮询瞬间跑完，于是可以精确摆出
+真机上那几种容易读错的时序：
+
+- 正常：先停止键、再吐字、最后稳定；
+- 上一轮的回复还挂在页面上（发送键已可用）——不能拿它当新答案；
+- 页面一直不吐新回复——宁可交白卷，也不能把上一题答案再答一遍；
+- 上一轮还在生成就点了发送——先等它静下来；
+- 发送失败、被要求停止、探针抛异常。
+"""
+
+import unittest
+
+from config import AI_RETRY_TIP
+from core.answer import pagejs
+from core.answer.source import BrowserAnswerSource
+from core.answer.wait import Probe
+
+OPTIONS = {"A": {"text": "封装"}, "B": {"text": "继承"},
+           "C": {"text": "多态"}, "D": {"text": "重载"}}
+
+
+class Cfg:
+    """RunConfig 的最小替身：这两个字段是本模块唯一读的。"""
+
+    def __init__(self, prompt="请给出答案。", ai_wait_ms=15000):
+        self.prompt = prompt
+        self.ai_wait_ms = ai_wait_ms
+
+
+class FakeClock:
+    """虚拟时钟：sleep(n) 直接把时间往前推，轮询不必真等。"""
+
+    def __init__(self, stop_after=None):
+        self.now = 0.0
+        self._stop_after = stop_after
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        if self._stop_after is not None and self.now >= self._stop_after:
+            return True
+        return False
+
+
+class FakeBrowser:
+    """按顺序吐 Probe；列表空了就重复最后一个，模拟"页面停在那儿不动"。"""
+
+    def __init__(self, probes, reply="", send="clicked", probe_error=None):
+        self._probes = list(probes)
+        self._last = self._probes[0] if self._probes else Probe()
+        self.reply = reply
+        self.send_result = send
+        self.sent = []
+        self.probe_calls = 0
+        self._probe_error = probe_error
+
+    def probe(self):
+        self.probe_calls += 1
+        if self._probe_error is not None:
+            raise self._probe_error
+        if self._probes:
+            self._last = self._probes.pop(0)
+        return self._last
+
+    def send_text(self, text):
+        self.sent.append(text)
+        return self.send_result
+
+    def read_reply(self):
+        return self.reply
+
+
+def idle():
+    return Probe(has_stop=False, text="", send_enabled=True)
+
+
+def generating():
+    return Probe(has_stop=True, text="", send_enabled=False)
+
+
+def answer(text):
+    return Probe(has_stop=False, text=text, send_enabled=True)
+
+
+class SourceTestCase(unittest.TestCase):
+    def make(self, probes, reply="", send="clicked", cfg=None, clock=None,
+             logs=None, probe_error=None):
+        browser = FakeBrowser(probes, reply=reply, send=send,
+                              probe_error=probe_error)
+        clock = clock or FakeClock()
+        logs = logs if logs is not None else []
+        source = BrowserAnswerSource(browser, cfg or Cfg(), clock=clock,
+                                     sleep=clock.sleep, log=logs.append)
+        return source, browser, logs
+
+
+class SimpleFlowTest(SourceTestCase):
+    def test_normal_answer(self):
+        source, browser, logs = self.make([
+            idle(), generating(), generating(),
+            answer("答案是 B"), answer("答案是 B"), answer("答案是 B"),
+            answer("答案是 B"),
+        ])
+        self.assertEqual(source("下列哪个是面向对象的特征？", OPTIONS), "B")
+        self.assertTrue(browser.sent)
+        self.assertTrue(any("提取到答案：B" in line for line in logs))
+
+    def test_multi_choice_question_keeps_all_letters(self):
+        source, _browser, _logs = self.make([
+            idle(), generating(),
+            answer("正确答案：A、C"), answer("正确答案：A、C"),
+            answer("正确答案：A、C"),
+        ])
+        self.assertEqual(source("（多选题）以下哪些属于封装的好处？", OPTIONS),
+                         "AC")
+
+    def test_timeout_uses_partial_text(self):
+        """文本一直在长（永远不静默）→ 到上限，按部分结果提纯。"""
+        growing = [Probe(False, "最终答案：D" + "啊" * i, True)
+                   for i in range(40)]
+        source, _browser, logs = self.make([idle(), generating()] + growing,
+                                          cfg=Cfg(ai_wait_ms=3000))
+        self.assertEqual(source("题干", OPTIONS), "D")
+        self.assertTrue(any("到上限" in line for line in logs))
+
+    def test_unusable_reply_returns_none(self):
+        source, _browser, logs = self.make([
+            idle(), generating(),
+            answer("这道题需要结合上下文分析"),
+        ])
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertTrue(any("没有可用答案" in line for line in logs))
+
+    def test_empty_options_short_circuits(self):
+        source, browser, _logs = self.make([idle()])
+        self.assertIsNone(source("题干", {}))
+        self.assertEqual(browser.sent, [])
+
+    def test_options_as_plain_strings(self):
+        """选项也可能是 `{letter: "文本"}`（工具/脚本里常见），拼题面不能崩。"""
+        source, browser, _logs = self.make(
+            [idle(), generating()] + [answer("答案：B")] * 4)
+        self.assertEqual(source("题干", {"A": "封装", "B": "继承"}), "B")
+        self.assertEqual(browser.sent[0].splitlines()[2], "A. 封装")
+
+    def test_empty_reply_is_not_treated_as_stable(self):
+        """回复一直是空文本（首包未到 / 本题没答）：不能当稳定，要等到上限。"""
+        source, _browser, logs = self.make(
+            [idle(), generating()] + [Probe(False, "", True)] * 200,
+            cfg=Cfg(ai_wait_ms=3000))
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertTrue(any("没有可用答案" in line for line in logs))
+
+    def test_placeholder_text_is_not_taken_as_answer(self):
+        """文心一言的首包是“信息整理中”，网络等待期文本停滞，不能当最终答案。"""
+        source, _browser, logs = self.make(
+            [idle()] + [answer("信息整理中")] * 6 + [answer("答案是 B")] * 8)
+        self.assertEqual(source("题干", OPTIONS), "B")
+        self.assertFalse(any("信息整理中" in line and "没有可用答案" in line
+                             for line in logs))
+
+    def test_short_reply_with_letter_is_stable(self):
+        """短回复只要带选项字母就认：答案本身可能就是一个字母。"""
+        source, _browser, _logs = self.make([idle()] + [answer("B")] * 8)
+        self.assertEqual(source("题干", OPTIONS), "B")
+
+    def test_short_reply_without_letter_is_placeholder(self):
+        """短且不带任何选项字母的文本一律当占位词，不当答案。"""
+        source, _browser, logs = self.make(
+            [idle()] + [answer("正在搜索")] * 400, cfg=Cfg(ai_wait_ms=3000))
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertTrue(any("没有可用答案" in line for line in logs))
+
+
+class OldReplyGuardTest(SourceTestCase):
+    def test_old_reply_is_not_taken_for_new_answer(self):
+        """上一题答案是 A，页面上仍挂着它：必须等新回复，不能直接答 A。"""
+        source, _browser, _logs = self.make(
+            [idle()] + [answer("上一题的答案：A")] * 5
+            + [answer("本题答案：C")] * 6,
+            reply="上一题的答案：A")
+        self.assertEqual(source("题干", OPTIONS), "C")
+
+    def test_no_new_reply_gives_up_without_answering(self):
+        """整轮都没看到新文本：超时也不能把旧答案再答一遍。"""
+        source, _browser, logs = self.make(
+            [idle()] + [answer("上一题的答案：A")] * 400,
+            reply="上一题的答案：A", cfg=Cfg(ai_wait_ms=3000))
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertTrue(any("没等到新回复" in line for line in logs))
+
+    def test_send_disabled_does_not_block_stability(self):
+        """发送键在空输入框上是禁用的，不能因此每题都白等到超时。"""
+        source, _browser, logs = self.make([
+            idle(),
+            Probe(has_stop=False, text="", send_enabled=False),
+            Probe(has_stop=False, text="答案：C", send_enabled=False),
+            Probe(has_stop=False, text="答案：C", send_enabled=False),
+            Probe(has_stop=False, text="答案：C", send_enabled=False),
+        ])
+        self.assertEqual(source("题干", OPTIONS), "C")
+        self.assertTrue(any("稳定" in line for line in logs))
+
+    def test_empty_baseline_skips_guard(self):
+        """页面上还没有任何回复（第一题）：不设闸，正常判稳定。"""
+        source, _browser, _logs = self.make([
+            idle(), generating(),
+            answer("答案：A"), answer("答案：A"), answer("答案：A"),
+        ], reply="")
+        self.assertEqual(source("题干", OPTIONS), "A")
+
+
+class IdleGateTest(SourceTestCase):
+    def test_waits_for_previous_round_to_finish(self):
+        logs = []
+        source, browser, _logs = self.make([
+            Probe(has_stop=True, text="正在写上一题", send_enabled=False),
+            Probe(has_stop=False, text="正在写上一题", send_enabled=True),
+            Probe(has_stop=False, text="正在写上一题", send_enabled=True),
+            Probe(has_stop=False, text="正在写上一题", send_enabled=True),
+        ] + [answer("本题答案：B")] * 6, reply="正在写上一题", logs=logs)
+        self.assertEqual(source("题干", OPTIONS), "B")
+        self.assertTrue(any("先等它结束" in line for line in logs))
+        self.assertEqual(browser.sent[0].splitlines()[-1], "D. 重载")
+
+    def test_stop_during_idle_wait_returns_none(self):
+        source, browser, _logs = self.make([
+            Probe(has_stop=True, text="正在写", send_enabled=False),
+        ] * 50, clock=FakeClock(stop_after=0.5))
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertEqual(browser.sent, [])
+
+
+class StopAndErrorTest(SourceTestCase):
+    def test_stop_during_wait_returns_none(self):
+        source, _browser, _logs = self.make([
+            idle(), generating(), generating(),
+        ] * 50, clock=FakeClock(stop_after=2.0))
+        self.assertIsNone(source("题干", OPTIONS))
+
+    def test_send_failure_returns_none(self):
+        source, browser, logs = self.make([idle()], send="no-input")
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertEqual(len(browser.sent), 1)
+        self.assertTrue(any("没能发出题目" in line for line in logs))
+
+    def test_no_send_hints_login(self):
+        """输入框里的字没被收走（未登录）→ 直接跳过本题，并提示去登录。"""
+        source, browser, logs = self.make([idle()], send=pagejs.NO_SEND)
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertEqual(len(browser.sent), 1)
+        self.assertTrue(any("登录态可能已失效" in line for line in logs))
+
+    def test_probe_exception_is_treated_as_generating(self):
+        source, _browser, logs = self.make(
+            [idle()], probe_error=RuntimeError("页面导航中"),
+            cfg=Cfg(ai_wait_ms=3000))
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertTrue(any("按仍在生成处理" in line for line in logs))
+
+    def test_send_exception_returns_none(self):
+        class Broken(FakeBrowser):
+            def send_text(self, text):
+                raise RuntimeError("JS 超时")
+
+        browser = Broken([idle()])
+        clock = FakeClock()
+        source = BrowserAnswerSource(browser, Cfg(), clock=clock,
+                                     sleep=clock.sleep, log=lambda m: None)
+        self.assertIsNone(source("题干", OPTIONS))
+
+    def test_read_reply_exception_degrades_to_empty(self):
+        class Broken(FakeBrowser):
+            def read_reply(self):
+                raise RuntimeError("读不到")
+
+        browser = Broken([idle()] + [generating()] + [answer("答案：A")] * 4)
+        clock = FakeClock()
+        source = BrowserAnswerSource(browser, Cfg(), clock=clock,
+                                     sleep=clock.sleep, log=lambda m: None)
+        self.assertEqual(source("题干", OPTIONS), "A")
+
+
+class ComposeTest(SourceTestCase):
+    def test_prompt_question_and_options_order(self):
+        source, browser, _logs = self.make(
+            [idle(), generating()] + [answer("答案：A")] * 4)
+        source("题干在这里", OPTIONS)
+        lines = browser.sent[0].splitlines()
+        self.assertEqual(lines[0], "请给出答案。")
+        self.assertEqual(lines[1], "题干在这里")
+        self.assertEqual(lines[2], "A. 封装")
+        self.assertNotIn(AI_RETRY_TIP, browser.sent[0])
+
+    def test_miss_appends_retry_tip(self):
+        source, browser, _logs = self.make(
+            [idle(), generating()] + [answer("答案：A")] * 4)
+        source("题干", OPTIONS, miss=1)
+        self.assertIn(AI_RETRY_TIP, browser.sent[0])
+        self.assertTrue(browser.sent[0].endswith(AI_RETRY_TIP))
+
+    def test_empty_prompt_is_skipped(self):
+        source, browser, _logs = self.make(
+            [idle(), generating()] + [answer("答案：A")] * 4, cfg=Cfg(prompt=""))
+        source("题干", OPTIONS)
+        self.assertEqual(browser.sent[0].splitlines()[0], "题干")
+
+    def test_timeout_follows_ai_wait_ms(self):
+        source, _browser, _logs = self.make([idle()], cfg=Cfg(ai_wait_ms=20000))
+        self.assertEqual(source._timeout_s(), 20.0)
+        source2, _b2, _l2 = self.make([idle()], cfg=Cfg(ai_wait_ms=0))
+        self.assertEqual(source2._timeout_s(), 3.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

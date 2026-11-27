@@ -14,6 +14,16 @@ Tk 时代这些散在 `ocr_app.py` 与 `calibration.py` 里，Qt 侧收成一个
 
 `runner` 与 `ready` 是给测试的注入口：`runner` 顶替整段 Session 运行，
 `ready` 顶替 OCR 预热闸门。
+
+S6b 起多了一个维度：**答案来源**（`params.ai_mode`）。
+
+- `browser`（默认）：题目发给内置浏览器（`core/answer/source.py`），
+  不需要标定外部窗口，只要 `Browser.ready`；运行期间按
+  `browser_hidden_during_run` 把浏览器画面藏起来（页面与登录态不动）。
+- `window`：Tk 时代的外部 AI 窗口 + 剪贴板 + OCR，仍需三项标定与滚动位。
+
+模式在 `start()` 里定格到 `self._run_mode`，工作线程不再回头看模型（与参数
+快照同口径）。
 """
 
 import threading
@@ -24,9 +34,16 @@ import config
 from app_state import (STATE_GROUP_END, STATE_QUESTION, STATE_RESULT,
                        STATE_SUBMITTED, STATE_UNKNOWN, RunConfig)
 from core.aibridge import AiAnswerSource, AiBridge
+from core.answer.source import BrowserAnswerSource
 from core.app import RunWorkspace, build_session
 from core.hooks import LogHooks, SessionHooks
 from core import ocr as ocr_pool
+
+# 答案来源。默认内置浏览器：不需要标定，外部门窗那条只是留给没有 WebEngine 的机器
+MODE_BROWSER = "browser"
+MODE_WINDOW = "window"
+MODES = (MODE_BROWSER, MODE_WINDOW)
+DEFAULT_MODE = MODE_BROWSER
 
 # 标定步骤：键名同时是 `_pick` 里的字段名后缀
 STEPS = ("page", "input", "send", "scroll")
@@ -76,6 +93,7 @@ class AutomationModel(QObject):
     answeredChanged = Signal()
     stateTextChanged = Signal()
     calibrationChanged = Signal()
+    modeChanged = Signal()
 
     # 工作线程 → GUI 线程
     _noteRequested = Signal(str)
@@ -84,7 +102,7 @@ class AutomationModel(QObject):
     _finished = Signal()
 
     def __init__(self, params=None, devices=None, capture=None, log=None,
-                 adb=None, ready=None, runner=None, parent=None):
+                 adb=None, ready=None, runner=None, browser=None, parent=None):
         super().__init__(parent)
         self._params = params
         self._devices = devices
@@ -92,6 +110,10 @@ class AutomationModel(QObject):
         self._adb = adb
         self._ready = ready
         self._runner = runner
+        self._browser = browser
+        # 本次运行是不是我们自己把浏览器藏起来的；不是就不去动它
+        self._hid_browser = False
+        self._run_mode = DEFAULT_MODE
 
         self._running = False
         self._answered = 0
@@ -120,6 +142,9 @@ class AutomationModel(QObject):
         self._statsRequested.connect(self._on_stats)
         self._stateRequested.connect(self._on_state)
         self._finished.connect(self._on_finished)
+        # 设置页改 AI 模式时刷新答题页的提示（Params 模型是真相，这里只转发）
+        if params is not None and hasattr(params, "aiModeChanged"):
+            params.aiModeChanged.connect(self.modeChanged)
 
     # ------------------------------------------------------------------
     # 属性
@@ -138,6 +163,24 @@ class AutomationModel(QObject):
         return STATE_LABELS.get(self._state, "待机")
 
     stateText = Property(str, _get_state_text, notify=stateTextChanged)
+
+    def _get_mode(self):
+        """当前 AI 模式；认不出（手改的值）按内置浏览器处理。"""
+        value = getattr(self._params, "aiMode", DEFAULT_MODE) \
+            if self._params is not None else DEFAULT_MODE
+        text = str(value or "").strip().lower()
+        return text if text in MODES else DEFAULT_MODE
+
+    mode = Property(str, _get_mode, notify=modeChanged)
+
+    def _browser_ready(self):
+        """内置浏览器是否已挂上页面（`Browser.ready`）。"""
+        if self._browser is None:
+            return False
+        try:
+            return bool(getattr(self._browser, "ready", False))
+        except Exception:                      # noqa: BLE001 —— 外部对象不可靠
+            return False
 
     def _has(self, value):
         return value is not None
@@ -291,15 +334,24 @@ class AutomationModel(QObject):
         if not self._connected():
             self._note("请先连接 adb 设备。")
             return
-        if not self.calibrated:
-            self._note("请先完成“外部 AI 窗口标定”的三项内容。")
-            return
-        if self._auto_scroll() and not self._scroll:
-            self._note("已勾选“自动滚动到页末”，请先设定滚动位置，或取消勾选。")
-            return
+        mode = self.mode
+        if mode == MODE_BROWSER:
+            if not self._browser_ready():
+                self._note("内置浏览器尚未就绪，请先到“AI 网页”页等页面载入完成。")
+                return
+        else:
+            if not self.calibrated:
+                self._note("请先完成“外部 AI 窗口标定”的三项内容。")
+                return
+            if self._auto_scroll() and not self._scroll:
+                self._note("已勾选“自动滚动到页末”，请先设定滚动位置，或取消勾选。")
+                return
 
         cfg = self._snapshot()
+        self._run_mode = mode
         self._note(">>> OCR 引擎：%s" % ocr_pool.engine_name())
+        self._note(">>> 答案来源：%s"
+                   % ("内置浏览器" if mode == MODE_BROWSER else "外部 AI 窗口"))
         self._cfg = cfg
         self._stop = threading.Event()
         self._stats = {"answered": 0}
@@ -307,6 +359,7 @@ class AutomationModel(QObject):
         self.answeredChanged.emit()
         self._workspace = RunWorkspace.open(config.SHOT_DIR, cfg, self._note)
         self._set_running(True)
+        self._apply_hidden(True)
         self._worker = threading.Thread(target=self._work, name="qt-automation",
                                         daemon=True)
         self._worker.start()
@@ -327,8 +380,44 @@ class AutomationModel(QObject):
 
     @Slot()
     def _on_finished(self):
+        # 先还回浏览器（日志在 setHidden 里），再复位 running：
+        # 否则界面上会出现“已结束但仍看不见浏览器”的一瞬
+        self._apply_hidden(False)
         self._set_running(False)
         self._note("任务已结束。")
+
+    def _apply_hidden(self, flag):
+        """按 `browser_hidden_during_run` 藏 / 还浏览器。
+
+        只负责“本次运行自己藏的那一次”还回去：用户在这次运行期间手动
+        动过隐藏状态，也不会被本方法覆盖成反向。
+        """
+        browser = self._browser
+        if browser is None:
+            return
+        if not flag:
+            if not self._hid_browser:
+                return
+            self._hid_browser = False
+            try:
+                browser.setHidden(False)
+            except Exception as e:                 # noqa: BLE001 —— 不拦收尾
+                self._note("恢复浏览器显示失败：%s" % e)
+            return
+        if self._run_mode != MODE_BROWSER:
+            return
+        try:
+            want = bool(browser.hidden_during_run())
+        except Exception as e:                     # noqa: BLE001
+            self._note("读取“运行期间隐藏浏览器”开关失败：%s" % e)
+            return
+        if not want:
+            return
+        try:
+            browser.setHidden(True)
+            self._hid_browser = True
+        except Exception as e:                     # noqa: BLE001
+            self._note("隐藏内置浏览器失败：%s" % e)
 
     # ------------------------------------------------------------------
     # 工作线程
@@ -355,16 +444,22 @@ class AutomationModel(QObject):
         cfg = self._cfg
         hooks = AutomationHooks(self)
         workspace = self._workspace
-        bridge = AiBridge(
-            cfg,
-            hooks=LogHooks(self._note),
-            waiter=self._stop.wait,
-            should_stop=self._stop.is_set,
-            shot_saver=(workspace.ai_shot_saver(self._stats)
-                        if workspace is not None else None))
-        answerer = AiAnswerSource(
-            bridge, cfg, roi=self._roi, input_pos=self._input,
-            send_pos=self._send, scroll_pos=self._scroll, hooks=hooks)
+        if self._run_mode == MODE_BROWSER:
+            # 内置浏览器那条：不截图、不 OCR AI 窗口，只有发题 / 盯页面 / 读回复
+            answerer = BrowserAnswerSource(
+                self._browser, cfg, hooks=LogHooks(self._note),
+                sleep=self._stop.wait)
+        else:
+            bridge = AiBridge(
+                cfg,
+                hooks=LogHooks(self._note),
+                waiter=self._stop.wait,
+                should_stop=self._stop.is_set,
+                shot_saver=(workspace.ai_shot_saver(self._stats)
+                            if workspace is not None else None))
+            answerer = AiAnswerSource(
+                bridge, cfg, roi=self._roi, input_pos=self._input,
+                send_pos=self._send, scroll_pos=self._scroll, hooks=hooks)
         return build_session(
             self._service(), cfg, hooks, answerer=answerer,
             workspace=workspace, stop_event=self._stop,

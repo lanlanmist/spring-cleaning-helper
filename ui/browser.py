@@ -23,6 +23,7 @@
 
 import os
 import threading
+import time
 
 from PySide6.QtCore import Property, QObject, QThread, Qt, Signal, Slot
 
@@ -34,6 +35,9 @@ from ui import settings
 
 # JS 往返的默认上限：正常 1~2ms，2s 已经是很宽松的"页面卡死"判据
 CALL_TIMEOUT_S = 2.0
+
+# 发送后再等这么久才回头看输入框：清空输入框是前端本地动作，1.2s 很宽松
+SEND_VERIFY_S = 1.2
 
 # params.json 里记住上次站点的键
 PARAM_SITE = "ai_site"
@@ -79,12 +83,14 @@ class BrowserModel(QObject):
     _evalRequested = Signal(int, str)
 
     def __init__(self, params_path=None, log=None, evaluator=None,
-                 timeout_s=CALL_TIMEOUT_S, parent=None):
+                 timeout_s=CALL_TIMEOUT_S, pause=None, parent=None):
         super().__init__(parent)
         self._params_path = params_path or config.PARAMS_FILE
         self._log = log or (lambda text: None)
         self._evaluator = evaluator
         self._timeout = timeout_s
+        # 发送后校验前的短暂等待；测试注入 `lambda s: None` 免得真等
+        self._pause = pause or time.sleep
 
         self._sites, self._site_errors = normalize_sites(
             settings.read_params(self._params_path).get("ai_sites"))
@@ -272,7 +278,13 @@ class BrowserModel(QObject):
                      send_enabled=data["send"])
 
     def send_text(self, text):
-        """灌文本并发送；返回 send_js 的回值，失败返回空串。"""
+        """灌文本并发送；返回 send_js 的回值，失败返回空串或 `no-send`。
+
+        `send_js` 的 "clicked" 只说明**点到了按钮**，不等于题目发出去了：
+        Kimi 未登录时点发送只会弹出登录面板，输入框里的字原封不动，回值
+        却仍是 clicked（真机 2026-11-27 校准）。所以点完再看一眼输入框——
+        字被收走了才算发出，否则改报 `no-send`，让上层跳过本题而不是白等。
+        """
         site = self.site()
         if site is None:
             return ""
@@ -282,12 +294,31 @@ class BrowserModel(QObject):
             self._log("内置浏览器发送失败：%s" % e)
             return ""
         result = result if isinstance(result, str) else ""
-        if pagejs.send_ok(result):
-            self._log("题目已通过内置浏览器发送（%s）。"
-                      % ("点击发送键" if result == pagejs.SENT_CLICK else "回车发送"))
-        else:
-            self._log("内置浏览器没能发出题目：%s" % (result or "未知原因"))
+        if not pagejs.send_ok(result):
+            self._log("内置浏览器没能发出题目：%s" % pagejs.describe(result))
+            return result
+        if self._input_has_text(site):
+            self._log("内置浏览器没能发出题目：%s（输入框里的字没被收走，"
+                      "多半是登录态失效，请到“AI 网页”页登录后再试）"
+                      % pagejs.describe(pagejs.NO_SEND))
+            return pagejs.NO_SEND
+        self._log("题目已通过内置浏览器发送（%s）。"
+                  % pagejs.describe(result))
         return result
+
+    def _input_has_text(self, site):
+        """发送后回头看输入框：返回「是否还留着文字」。
+
+        读不到（浏览器不可用 / 输入框没了）一律按 False——宁可相信发出去了，
+        也不要因为一次读数失败就白白跳过一道题。
+        """
+        self._pause(SEND_VERIFY_S)
+        try:
+            current = self.call(pagejs.input_text_js(site))
+        except BrowserUnavailable as e:
+            self._log("发送后读不到输入框（按已发送处理）：%s" % e)
+            return False
+        return isinstance(current, str) and bool(current.strip())
 
     def read_reply(self):
         """只读最后一条助手消息（发送前的空窗判断用）。"""

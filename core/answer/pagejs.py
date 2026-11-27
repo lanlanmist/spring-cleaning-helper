@@ -92,6 +92,24 @@ def read_js(site):
     )
 
 
+def input_text_js(site):
+    """只读输入框当前内容（`send_text` 事后校验「字有没有被收走」）。
+
+    读不到输入框返回 JSON 的 null（Python 侧是 None），已清空返回空串——
+    两者含义不同，调用方不能混为一谈。
+    """
+    return (
+        "(function(){%s"
+        "var el=__q(%s);"
+        "if(!el)return null;"
+        "var tag=(el.tagName||'').toUpperCase();"
+        "if(tag==='TEXTAREA'||tag==='INPUT')return el.value||'';"
+        "if(el.isContentEditable)return el.innerText||el.textContent||'';"
+        "return null;})()"
+        % (_helper(), _selectors(site, "input"))
+    )
+
+
 def send_js(site, text):
     """把 text 灌进输入框并发送，全程纯 JS，不碰剪贴板也不碰鼠标。
 
@@ -177,3 +195,19 @@ def clean_reply(text):
 def send_ok(result):
     """`send_js` 的回值是否表示"确实发出去了"。"""
     return result in (SENT_CLICK, SENT_ENTER)
+
+
+# 回值 → 日志里那句中文。真机上光看 `no-send` 不知道要干什么，
+# 写清楚"找不到输入框"和"点了没发出去"是两件事。
+RESULT_NAMES = {
+    SENT_CLICK: "点击发送键",
+    SENT_ENTER: "回车发送",
+    NO_INPUT: "页面上找不到输入框",
+    NO_SEND: "点了发送键但没发出去",
+    UNSUPPORTED_INPUT: "输入框类型不认识",
+}
+
+
+def describe(result):
+    """`send_js` 的回值 → 一句中文说明（日志与提示用）。"""
+    return RESULT_NAMES.get(result) or ("未知原因：%s" % (result or "无回值"))

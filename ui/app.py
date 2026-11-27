@@ -8,7 +8,8 @@
    QGuiApplication 更轻，冷启少一截）；
 2. 建六个模型（`Params` / `Logs` / `Devices` / `Capture` / `Automation` /
    `Browser`）挂到根上下文，QML 五页只读它们、只调它们的槽——状态不在
-   控件里，切页（Loader 销毁控件）也不会丢；
+   控件里，切页（Loader 销毁控件）也不会丢。`Automation` 拿到 `Browser`
+   后，运行期间才能按开关藏页面、并把题目发给内置浏览器（S6b-2）；
 3. 从 `ui/qml/Main.qml` 载入窗口——路径按 `__file__` 定位，PyInstaller
    onedir 打包后 QML 跟着 `ui/qml` 一起进包，S9 不用再改；
 4. 把 `params.json` 的 `ui_theme` 归一化后注入 QML（`initialThemeKey`），
@@ -91,10 +92,12 @@ def bind_models(engine, params_path=None, threaded=True, adb=None):
     devices = device_model.DeviceModel(log=logs.append, adb=adb, params=params,
                                        threaded=threaded)
     capture = capture_module.CaptureController()
-    automation = automation_model.AutomationModel(
-        params=params, devices=devices, capture=capture, log=logs.append)
+    # 先建浏览器：自动化的答案来源要拿它（S6b-2 起 browser 是默认来源）
     browser = browser_module.BrowserModel(
         params_path=params_path or config.PARAMS_FILE, log=LogRelay(logs))
+    automation = automation_model.AutomationModel(
+        params=params, devices=devices, capture=capture, log=logs.append,
+        browser=browser)
     context = engine.rootContext()
     context.setContextProperty("Params", params)
     context.setContextProperty("Logs", logs)

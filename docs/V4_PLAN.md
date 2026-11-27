@@ -905,9 +905,38 @@ S6b 会同时引入"新的渲染进程"和"新的判定逻辑"两个未知数。
 `BrowserPage.qml`（281 行）+ `Main.qml` 常驻 `browserLoader`（切页不销毁，`evalTag` 记号验证）+
 WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.0ms）+ profile 落
 `%LOCALAPPDATA%\CleanHelper\webprofile`（端到端生成 34 文件含 Cookies）；**600 tests OK**；
-真实入口 QML 载入 1.23s，点开 AI 页到 Kimi 首页渲染完 4.5s。上面那行验收里的
+真实入口 QML 载入 1.23s，点开 AI 页到 Kimi 首页渲染完 4.5s。
+
+**S6b-2 落地**（`v4-s6b2-answer-wiring`，2026-11-27）：把浏览器接到 `Session` 上。
+
+- `params.ai_mode` ∈ {`browser`（默认）, `window`}：browser 模式不要求标定、不截图、不走 OCR，
+  `_build_session()` 把 answerer 换成 `BrowserAnswerSource`；window 模式仍是原来的外部窗口那套。
+  另一条受管键 `browser_hidden_during_run` 控制运行期是否把浏览器画面藏起来（`setHidden`，
+  页面与登录态不动），`_on_finished` 先还浏览器再复位 `running`。
+- 设置页加「AI 答案来源」卡（两颗按钮二选一 + 隐藏开关，选 window 时灰掉）；答题页按模式切换
+  副标题 / 状态胶囊 / 卡片（browser 显示站点与「打开 AI 网页」，window 显示标定四项）。
+- 真机上摸出三条 S6a 离线测试看不到的结论，都已写进代码：
+  1. **发送键的可用性不能当“这一轮结束了”**：空输入框时 Kimi 是
+     `class="send-button-container disabled"`、DeepSeek 是 `aria-disabled=true`，拿它要求稳定
+     的结果是每题白等到上限（45s）。`_FreshProbe` 因此把 `send_enabled` 一律按 True 看，
+     稳定只靠“无停止键 + 文本不再变”（`wait.py` 语义不变，S6a 测试不受影响）。
+  2. **`send_ok` 会谎报**：未登录时 `btn.click()` 只弹出登录面板，输入框里的字原封不动，
+     回值却仍是 `clicked`。`BrowserModel.send_text` 点完之后再读一次输入框（`pagejs.input_text_js`），
+     字还在就改报 `no-send`，`BrowserAnswerSource` 据此跳过本题并提示去登录——单题 1.4s
+     收敛，不再白等一个上限（修前 5 题各 48.3s）。
+  3. **流式首包是占位词**：文心一言先吐“信息整理中”，网络等待期文本停滞 0.6s，
+     “连续两次轮询不变”会把占位词当答案。`_FreshProbe` 加 `SETTLE_S=0.9` 静默窗，并把
+     “比 12 字短、且一个选项字母都没有”的文本按占位词处理。
+- 8 个默认站点的登录态盘点（`_build/s6b2_sites.py`）：Kimi / DeepSeek / 豆包 / 通义千问 /
+  智谱清言 / 腾讯元宝**未登录**，文心一言**已登录**，ChatGPT 载入失败（网络不通）。
+  未登录站点的正确行为已验：每题 1.4s 判失败并提示登录，不吞题、不白等。
+- 验收：**646 tests OK**（600+46）；真机**文心一言连问 5 题 5/5**（A / B / C / D / ABD，
+  3.2~5.5s，含多选）；`start()` → `hidden=True` → `stop()` → `hidden=False` 通过；
+  `_build/s6b2_smoke.py` 支持 `--site` 与 `--login-wait`，登录后可一键重跑。
+
+上面那行验收里的
 “登录重启不丢 / 连问 5 题 / 平均等待 / 隐藏模式无人值守 / 人工接管”需要接线后才有场景，
-随 S6b-2 一起验，本拍不勾。
+文字上由本拍覆盖；**“重启后登录不丢”仍待用户在已登录站点上重启一次确认**。
 
 ### S7 超能模式（功能 5）
 
@@ -1049,6 +1078,7 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
 | `v4-s6-answer-rules-b` | 2026-11-27 | 144 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s6-answer-rules-b.zip`（3264.7 KB，sha256 `fa97cae4…f37a43f2`） | `v4-s6-answer-rules-b` | 同上 |
 | `v4-s6b-browser-shell` | 2026-11-27 | 151 文件（S6b-1：**内置浏览器外壳**——新增 `ui/qml/pages/BrowserPage.qml` 281 行（站点 chips + `WebEngineProfile` + JS 属性通道 + 隐藏遮罩）/ `ui/browser.py` 358 行（站点、跨线程 call、hidden、detach、profile 路径）/ `core/answer/pagejs.py` 178 行（probe / read / send 三类脚本拼接）/ `tests/test_pagejs.py` / `tests/test_browser.py` / `tests/test_browser_page.py` / `tests/browser_page_child.py`；`Main.qml` 加第五页 AI 网页与常驻 `browserLoader`（切页不销毁）；`ui/app.py` 在 `QGuiApplication` 之前初始化 WebEngine 并注入 `Browser` 与两条 profile 路径；`params.json` 加 `ai_site` / `browser_hidden_during_run`；**不接线 AutomationModel**，真机 5 题留 S6b-2） | `_snapshots/v4-s6b-browser-shell.zip`（3289.8 KB，sha256 `6a66d3cc…1c0ca4d1`） | `v4-s6b-browser-shell` | 验收：**600 tests OK**（554+46）；离线端到端 1 test / 2.627s、10 项 checks 全 true（compile 1221ms / loaded 1217ms / total 1225ms）；真机冒烟 `pass=true`、`same_object=true`（打 `evalTag=424242` 记号切页再切回仍在）、`warnings=[]`、点开 AI 页到 Kimi 首页渲染完 4.5s、切回 0.81s、profile 落 `%LOCALAPPDATA%\CleanHelper\webprofile`（端到端生成 34 文件含 Cookies）；真实入口 `ui.app.run()` exit 0 / QML 载入 1.23s；WebEngine import 156.8ms + initialize 0.0ms；证据 `_snapshots/v4-s6b-browser-shell/`（report + tests/e2e/gui/run/newlines + 两张实拍） |
 | `v4-s6b-browser-shell-b` | 2026-11-27 | 151 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s6b-browser-shell-b.zip`（3291.0 KB，sha256 `02e7e016…e90e69ab`） | `v4-s6b-browser-shell-b` | 同上 |
+| `v4-s6b2-answer-wiring` | 2026-11-27 | 153 文件（S6b-2：**内置浏览器接到答题流程**——新增 `core/answer/source.py`（`BrowserAnswerSource`）与 `tests/test_answer_source.py`；`params.ai_mode` ∈ {`browser`（默认）, `window`} 与 `browser_hidden_during_run` 两条受管键；`AutomationModel` 双模式（browser 不要求标定、不截图、不走 OCR）+ 运行期隐藏与结束恢复；设置页「AI 答案来源」卡、答题页按模式切换；`pagejs.input_text_js` + `send_text` 发送后回读输入框（`NO_SEND`）；`source.py` 加 `SETTLE_S=0.9` 静默窗与占位词判定、`_wait_started` 改判据；`params.json` 默认 `browser`） | `_snapshots/v4-s6b2-answer-wiring.zip`（3309.3 KB，sha256 `f1068b79…92cf2cb6`） | `v4-s6b2-answer-wiring` | 验收：**646 tests OK**（600+46）；金标 rapid 8/8、相似度 1.000；真机**文心一言连问 5 题 5/5**（A/B/C/D/ABD，3.2~5.5s，含多选）、`start()`→`hidden=True`→`stop()`→`hidden=False` 通过；8 站登录态盘点仅文心一言已登录；未登录站点单题 1.4s 收敛（修前 48.3s/题）；证据 `_snapshots/v4-s6b2-answer-wiring/`（report + t_full/gold/newlines/sites/smoke + 5 份探针日志 + 两份脚本） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1294,12 +1324,12 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   本拍不改运行期行为
 - [x] **S6b-1 内置浏览器外壳**（2026-11-27，`v4-s6b-browser-shell`）：`BrowserPage.qml` + 常驻
   `browserLoader` + WebEngine 在 `QGuiApplication` 之前初始化 + profile 落 `%LOCALAPPDATA%`；
-  `hidden` / `setHidden` 与 JS 属性通道打通；**600 tests OK**；切页不销毁有机器证据；
-  真机 5 题与真实登录重启验完再勾 S6b 整条
-- 之后：**S6b-2 接线**（`AiAnswerSource` 接 `BrowserModel`、运行时置 `hidden`、
-  Kimi/DeepSeek 真登录重启不丢、连问 5 题 5/5、平均等待 <8s；预计
-  包体积 +165 MB，冷启要重新量）→
-  S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
+  `hidden` / `setHidden` 与 JS 属性通道打通；**600 tests OK**；切页不销毁有机器证据
+- [x] **S6b-2 接线**（2026-11-27，`v4-s6b2-answer-wiring`）：`params.ai_mode` 双模式 +
+  `BrowserAnswerSource` 接线 + 运行期隐藏/恢复 + 设置页与答题页按模式切换；
+  **646 tests OK**；真机文心一言 **5/5**（A/B/C/D/ABD，3.2~5.5s）；真机又摸出三条
+  判定缺陷（发送键可用性不可作结束信号、`send_ok` 谎报、流式占位词）并修掉
+- 之后：S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
 
 ### 9.3 挂账不改
 

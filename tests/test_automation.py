@@ -18,12 +18,13 @@ from PySide6.QtGui import QGuiApplication   # noqa: E402
 
 from ui.automation_model import AutomationModel   # noqa: E402
 from ui.capture import CaptureController         # noqa: E402
+from core.answer.source import BrowserAnswerSource  # noqa: E402
 
 
 class FakeParams:
     """ParamsModel 的属性面（自动化只读这几个）。"""
 
-    def __init__(self, auto_scroll=False):
+    def __init__(self, auto_scroll=False, ai_mode="window"):
         self.prompt = "只回字母"
         self.aiWait = 3000
         self.clickResponse = 800
@@ -34,6 +35,7 @@ class FakeParams:
         self.saveResultScreens = False
         self.saveQuestionScreens = False
         self.autoScroll = auto_scroll
+        self.aiMode = ai_mode
 
 
 class FakeAdb:
@@ -50,6 +52,25 @@ class FakeDevices:
 
     def service(self):
         return self._adb
+
+
+class FakeBrowser:
+    """BrowserModel 的属性面：自动化只碰 ready / hidden_during_run / setHidden。"""
+
+    def __init__(self, ready=True, hidden_during_run=True):
+        self.ready = ready
+        self.hidden = False
+        self.calls = []
+        self.siteName = "Kimi"
+        self.status = "已载入：Kimi"
+        self._want_hidden = hidden_during_run
+
+    def hidden_during_run(self):
+        return self._want_hidden
+
+    def setHidden(self, flag):
+        self.calls.append(bool(flag))
+        self.hidden = bool(flag)
 
 
 def wait_until(predicate, timeout=3.0):
@@ -69,13 +90,14 @@ class AutomationTest(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QGuiApplication.instance() or QGuiApplication([])
 
-    def make(self, auto_scroll=False, connected=True):
-        self.params = FakeParams(auto_scroll=auto_scroll)
+    def make(self, auto_scroll=False, connected=True, mode="window",
+             browser=None):
+        self.params = FakeParams(auto_scroll=auto_scroll, ai_mode=mode)
         self.logs = []
         self.capture = CaptureController(scale=1.0)
         self.model = AutomationModel(
             params=self.params, devices=FakeDevices(connected),
-            capture=self.capture, log=self.logs.append)
+            capture=self.capture, log=self.logs.append, browser=browser)
         self.addCleanup(self.model.stop)
         return self.model
 
@@ -223,6 +245,72 @@ class AutomationTest(unittest.TestCase):
         model._runner = lambda: model._statsRequested.emit(7)
         model.start()
         self.assertTrue(wait_until(lambda: model.answered == 7))
+
+    # ------------------------------------------------------------------
+    # 答案来源：内置浏览器（S6b-2）
+    # ------------------------------------------------------------------
+    def test_mode_reads_params(self):
+        """模式以 params.aiMode 为准；认不出的值按内置浏览器算。"""
+        model = self.make(mode="browser")
+        self.assertEqual(model.mode, "browser")
+        self.params.aiMode = "window"
+        self.assertEqual(model.mode, "window")
+        self.params.aiMode = "bogus"
+        self.assertEqual(model.mode, "browser")
+
+    def test_browser_mode_requires_ready_browser(self):
+        model = self.make(mode="browser", browser=FakeBrowser(ready=False))
+        model.start()
+        self.assertFalse(model.running)
+        self.assertIn("内置浏览器尚未就绪，请先到“AI 网页”页等页面载入完成。",
+                      self.logs)
+
+    def test_browser_mode_skips_calibration(self):
+        """browser 模式不信标定：没标过也能起，只要浏览器就绪。"""
+        model = self.make(mode="browser", browser=FakeBrowser())
+        self.assertFalse(model.calibrated)
+        model._runner = lambda: None
+        model.start()
+        self.assertTrue(model.running)
+        self.assertTrue(wait_until(lambda: not model.running))
+        self.assertIn(">>> 答案来源：内置浏览器", self.logs)
+
+    def test_browser_hidden_during_run_and_restored(self):
+        browser = FakeBrowser(hidden_during_run=True)
+        model = self.make(mode="browser", browser=browser)
+        model._runner = lambda: None
+        model.start()
+        self.assertTrue(browser.hidden, "启动后应藏起浏览器画面")
+        self.assertTrue(wait_until(lambda: not model.running))
+        self.assertEqual(browser.calls, [True, False], "结束后应恢复显示")
+        self.assertFalse(browser.hidden)
+
+    def test_browser_stays_visible_when_switch_off(self):
+        browser = FakeBrowser(hidden_during_run=False)
+        model = self.make(mode="browser", browser=browser)
+        model._runner = lambda: None
+        model.start()
+        self.assertTrue(wait_until(lambda: not model.running))
+        self.assertEqual(browser.calls, [])
+
+    def test_window_mode_never_touches_browser(self):
+        browser = FakeBrowser(hidden_during_run=True)
+        model = self.make(mode="window", browser=browser)
+        self.calibrate_all()
+        model._runner = lambda: None
+        model.start()
+        self.assertTrue(wait_until(lambda: not model.running))
+        self.assertEqual(browser.calls, [])
+
+    def test_browser_mode_builds_browser_answer_source(self):
+        browser = FakeBrowser()
+        model = self.make(mode="browser", browser=browser)
+        model._runner = lambda: None
+        model.start()
+        self.assertTrue(wait_until(lambda: not model.running))
+        session = model._build_session()
+        self.assertIsInstance(session.answerer, BrowserAnswerSource)
+        self.assertIs(session.answerer.browser, browser)
 
 
 if __name__ == "__main__":
