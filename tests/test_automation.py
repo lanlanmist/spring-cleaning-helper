@@ -1,0 +1,229 @@
+# -*- coding: utf-8 -*-
+"""自动化模型（V4 S5.5）：标定流程、启动前置条件、线程收尾与停止。
+
+`runner` 与 `ready` 是本模块专为测试留的注入口：不真的建 Session、不等
+OCR，只测“点了启动会发生什么、什么时候才允许再启动”。真流程在
+`tests/test_session_flow.py` 里已经用 FakeAdb 跑过。
+"""
+
+import os
+import time
+import unittest
+
+# 与 test_capture 同理：整进程只能有一个 Qt 应用实例，且必须是 QGuiApplication
+# （test_qt_pages / test_preview_item 建的就是它）。
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtGui import QGuiApplication   # noqa: E402
+
+from ui.automation_model import AutomationModel   # noqa: E402
+from ui.capture import CaptureController         # noqa: E402
+
+
+class FakeParams:
+    """ParamsModel 的属性面（自动化只读这几个）。"""
+
+    def __init__(self, auto_scroll=False):
+        self.prompt = "只回字母"
+        self.aiWait = 3000
+        self.clickResponse = 800
+        self.step = 150
+        self.scrollSettle = 600
+        self.questionLimit = 30
+        self.saveRecords = False
+        self.saveResultScreens = False
+        self.saveQuestionScreens = False
+        self.autoScroll = auto_scroll
+
+
+class FakeAdb:
+    serial = "S1"
+
+
+class FakeDevices:
+    """DeviceModel 的属性面 + 共用的 adb 实例。"""
+
+    def __init__(self, connected=True, adb=None):
+        self.connected = connected
+        self.serial = "S1"
+        self._adb = adb if adb is not None else FakeAdb()
+
+    def service(self):
+        return self._adb
+
+
+def wait_until(predicate, timeout=3.0):
+    """转事件循环直到条件成立（信号跨线程排队，不转循环就等不到）。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        QGuiApplication.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.01)
+    QGuiApplication.processEvents()
+    return predicate()
+
+
+class AutomationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QGuiApplication.instance() or QGuiApplication([])
+
+    def make(self, auto_scroll=False, connected=True):
+        self.params = FakeParams(auto_scroll=auto_scroll)
+        self.logs = []
+        self.capture = CaptureController(scale=1.0)
+        self.model = AutomationModel(
+            params=self.params, devices=FakeDevices(connected),
+            capture=self.capture, log=self.logs.append)
+        self.addCleanup(self.model.stop)
+        return self.model
+
+    def calibrate_all(self, auto_scroll=False):
+        """走完一遍一键标定（覆盖层不真开，直接提交结果）。"""
+        model = self.model
+        model.calibrateAll()
+        model._capture.submitRegion(0, 0, 800, 600)
+        model._capture.submitPoint(100, 200)
+        model._capture.submitPoint(300, 400)
+        if auto_scroll:
+            model._capture.submitPoint(500, 600)
+
+    # ------------------------------------------------------------------
+    # 标定
+    # ------------------------------------------------------------------
+    def test_calibrate_all_walks_three_steps(self):
+        model = self.make()
+        model.calibrateAll()
+        self.assertTrue(self.capture.is_open())
+        self.assertFalse(self.capture.point_mode(), "第一步应是矩形框选")
+
+        self.capture.submitRegion(0, 0, 800, 600)
+        self.assertTrue(self.capture.is_open())
+        self.assertTrue(self.capture.point_mode(), "第二步应是取点")
+
+        self.capture.submitPoint(100, 200)
+        self.assertTrue(self.capture.is_open())
+        self.capture.submitPoint(300, 400)
+
+        self.assertFalse(self.capture.is_open(), "三步走完应自己收起")
+        self.assertTrue(model.calibrated)
+        self.assertEqual((100, 200), model._input)
+        self.assertEqual((300, 400), model._send)
+        self.assertEqual(1, self.logs.count("标定完成：%s" % model.calibrationText))
+
+    def test_calibrate_all_adds_scroll_when_auto_scroll(self):
+        model = self.make(auto_scroll=True)
+        model.calibrateAll()
+        self.capture.submitRegion(0, 0, 800, 600)
+        self.capture.submitPoint(100, 200)
+        self.capture.submitPoint(300, 400)
+        self.assertTrue(self.capture.is_open(), "勾了自动滚动应还有第四步")
+        self.capture.submitPoint(500, 600)
+        self.assertEqual((500, 600), model._scroll)
+        self.assertTrue(model.calibrated)
+
+    def test_single_step_calibration(self):
+        """单独点某一项只走那一步，不牵动其他项。"""
+        model = self.make()
+        model.calibrateInput()
+        self.assertTrue(self.capture.point_mode())
+        self.capture.submitPoint(10, 20)
+        self.assertFalse(self.capture.is_open())
+        self.assertEqual((10, 20), model._input)
+        self.assertIsNone(model._roi)
+        self.assertFalse(model.calibrated)
+
+    def test_cancel_clears_the_queue(self):
+        model = self.make()
+        model.calibrateAll()
+        self.capture.submitRegion(0, 0, 800, 600)
+        self.capture.cancel()          # 在“输入框”那步取消
+        self.assertFalse(self.capture.is_open())
+        self.assertEqual([], model._queue)
+        self.assertIn("标定已取消。", self.logs)
+        # 取消后不残留待办：再点“一键标定”应从页面区重新开始
+        model.calibrateAll()
+        self.assertFalse(self.capture.point_mode())
+
+    # ------------------------------------------------------------------
+    # 启动前置条件
+    # ------------------------------------------------------------------
+    def test_start_requires_device(self):
+        model = self.make(connected=False)
+        model.start()
+        self.assertFalse(model.running)
+        self.assertIn("请先连接 adb 设备。", self.logs)
+
+    def test_start_requires_calibration(self):
+        model = self.make()
+        model.start()
+        self.assertFalse(model.running)
+        self.assertIn("请先完成“外部 AI 窗口标定”的三项内容。", self.logs)
+
+    def test_start_requires_scroll_when_auto_scroll(self):
+        model = self.make(auto_scroll=True)
+        self.calibrate_all(auto_scroll=False)     # 只标了前三项
+        model.start()
+        self.assertFalse(model.running)
+        self.assertIn("已勾选“自动滚动到页末”，请先设定滚动位置，或取消勾选。",
+                      self.logs)
+
+    # ------------------------------------------------------------------
+    # 运行与停止
+    # ------------------------------------------------------------------
+    def test_start_and_finish_resets_running(self):
+        model = self.make()
+        self.calibrate_all()
+        model._runner = lambda: None          # 线程立刻返回
+        model.start()
+        self.assertTrue(model.running)
+        self.assertTrue(wait_until(lambda: not model.running),
+                        "线程退出后 running 应复位")
+        self.assertIn(">>> 自动化任务已启动。", self.logs)
+        self.assertIn("任务已结束。", self.logs)
+
+    def test_stop_releases_the_worker(self):
+        model = self.make()
+        self.calibrate_all()
+
+        def runner():
+            while not model._stop.wait(0.01):
+                pass
+
+        model._runner = runner
+        model.start()
+        self.assertTrue(model.running)
+        model.stop()
+        self.assertIn("收到停止指令，正在安全退出…", self.logs)
+        self.assertTrue(wait_until(lambda: not model.running))
+
+    def test_second_start_is_refused_while_worker_alive(self):
+        """上一轮还没退出时不许起第二条：两个循环会同时操作设备。"""
+        model = self.make()
+        self.calibrate_all()
+        gate = []
+
+        def runner():
+            while not model._stop.wait(0.01):
+                pass
+
+        model._runner = runner
+        model.start()
+        model.start()
+        self.assertIn("上一轮任务尚未完全退出，请稍候再启动。", self.logs)
+        gate.append(1)
+        model.stop()
+        self.assertTrue(wait_until(lambda: not model.running))
+
+    def test_running_counts_are_reported(self):
+        """`on_stats` 从工作线程来，经信号回 GUI 线程改属性。"""
+        model = self.make()
+        self.calibrate_all()
+        model._runner = lambda: model._statsRequested.emit(7)
+        model.start()
+        self.assertTrue(wait_until(lambda: model.answered == 7))
+
+
+if __name__ == "__main__":
+    unittest.main()

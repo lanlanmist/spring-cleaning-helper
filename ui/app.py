@@ -1,44 +1,49 @@
 # -*- coding: utf-8 -*-
-"""Qt 外壳引导（V4 S5.1 起，S5.2 加主题，S5.3 加预览画布，S5.4 加四页）。
+"""Qt 外壳引导（V4 S5.1 起，S5.4 加四页，S5.5 起接管自动化）。
 
-当前做七件事：
+当前做八件事：
 
 1. 起 `QGuiApplication`（不是 QApplication：目前没有 QtWidgets 控件，
    QGuiApplication 更轻，冷启少一截）；
-2. 建三个模型（`ParamsModel` / `LogModel` / `DeviceModel`）挂到根上下文，
-   QML 四页只读它们、只调它们的槽——状态不在控件里，切页（Loader 销毁
-   控件）也不会丢；
+2. 建五个模型（`Params` / `Logs` / `Devices` / `Capture` / `Automation`）
+   挂到根上下文，QML 四页只读它们、只调它们的槽——状态不在控件里，
+   切页（Loader 销毁控件）也不会丢；
 3. 从 `ui/qml/Main.qml` 载入窗口——路径按 `__file__` 定位，PyInstaller
    onedir 打包后 QML 跟着 `ui/qml` 一起进包，S9 不用再改；
 4. 把 `params.json` 的 `ui_theme` 归一化后注入 QML（`initialThemeKey`），
    由 `Main.qml` 写进 `Theme.current`——颜色本体只存在于 Theme.qml，
    Python 侧不抄一份色值；
 5. 套窗口状态：`params.json` 的 `ui_window`（上次关在哪、多大）与
-   `window_topmost`（Tk 时代就有的置顶键，两个外壳共用）；设置页的置顶
-   开关改动时即时套上去；
+   `window_topmost`（Tk 时代就有的置顶键）；设置页的置顶开关改动时
+   即时套上去；
 6. 启动真机预览：`ui/preview_source.py` 的后台线程截帧 → QML 里
    `PreviewItem` 画；设备页连上哪台就把预览切到哪台；
-7. 退出时把几何与挂起的参数写回 `params.json`，与 Tk 的原子写同口径。
+7. 后台预热 OCR 模型（启动即加载，别让那 20~30 秒挤进第一题），
+   并把全局 Esc 接到 `Automation.stop()`（keyboard 库可选，没有就只
+   在窗口内生效）；
+8. 退出时把几何与挂起的参数写回 `params.json`，与 Tk 的原子写同口径。
 
 打印的 `[qt] QML 载入 …s` 是给 S5 的「冷启首帧 < 1.5s」验收留的数。
 """
 
 import os
 import sys
+import threading
 import time
 
 # 直接 import 本模块（不经过 main.py --qt）时也跳过 Tk 专用的 DPI 设置；
 # 必须在 import config 之前——config 在导入时就调 SetProcessDPIAware。
 os.environ.setdefault("CLEANHELPER_QT_SHELL", "1")
 
-from PySide6.QtCore import QCoreApplication, QObject, Qt, QUrl   # noqa: E402
+from PySide6.QtCore import QCoreApplication, QObject, Qt, QUrl, Signal   # noqa: E402
 from PySide6.QtGui import QGuiApplication, QWindow         # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType  # noqa: E402
 
 import config                                              # noqa: E402
-from ui import (device_model, log_model, params_model,    # noqa: E402
-                preview_source, settings, theme)
-from ui.preview_item import PreviewItem                    # noqa: E402
+from ui import (automation_model, device_model, log_model,  # noqa: E402
+                params_model, preview_source, settings, theme)
+from ui import capture as capture_module                    # noqa: E402
+from ui.preview_item import PreviewItem                     # noqa: E402
 
 APP_TITLE = "大扫除小助手"
 # QML 入口文件名；窗口默认尺寸写在 QML 里，与 ui/settings.py 的 DEFAULT_W/H 对齐
@@ -50,37 +55,48 @@ qmlRegisterType(PreviewItem, "CleanHelper", 1, 0, "PreviewItem")
 
 
 class ShellModels:
-    """三个 QObject 模型的持有者。
+    """五个 QObject 模型的持有者。
 
     `setContextProperty` 不接管所有权：Python 侧必须自己留一份引用，
     否则模型被 GC 后 QML 里的 `Params` / `Logs` / `Devices` 就成了野指针。
-    所以 `bind_models()` 把三者包在一个对象里交回调用方，由调用方活到退出。
+    所以 `bind_models()` 把五者包在一个对象里交回调用方，由调用方活到退出。
     """
 
-    __slots__ = ("params", "logs", "devices")
+    __slots__ = ("params", "logs", "devices", "capture", "automation")
 
-    def __init__(self, params, logs, devices):
+    def __init__(self, params, logs, devices, capture, automation):
         self.params = params
         self.logs = logs
         self.devices = devices
+        self.capture = capture
+        self.automation = automation
 
 
 def bind_models(engine, params_path=None, threaded=True, adb=None):
-    """建三个模型并挂到 QML 根上下文（`Params` / `Logs` / `Devices`）。
+    """建五个模型并挂到 QML 根上下文（`Params` / `Logs` / `Devices` /
+    `Capture` / `Automation`）。
 
     测试也走这里：`tests/test_qt_shell.py` 与 `tests/test_qt_pages.py` 都靠它
     拿到与真机同一套模型，否则四页 QML 里一句 `Params.xxx` 就是 ReferenceError。
     `threaded=False` 让 adb 在工作线程外同步跑（测试不想等 join）。
+
+    `Capture` 此刻还没有覆盖层窗口（Main.qml 还没载入），`run()` 载入后
+    再 `capture.attach(...)`；没有覆盖层时标定只报“不可用”，不会崩。
     """
     logs = log_model.LogModel()
     params = params_model.ParamsModel(params_path or config.PARAMS_FILE)
     devices = device_model.DeviceModel(log=logs.append, adb=adb, params=params,
                                        threaded=threaded)
+    capture = capture_module.CaptureController()
+    automation = automation_model.AutomationModel(
+        params=params, devices=devices, capture=capture, log=logs.append)
     context = engine.rootContext()
     context.setContextProperty("Params", params)
     context.setContextProperty("Logs", logs)
     context.setContextProperty("Devices", devices)
-    return ShellModels(params, logs, devices)
+    context.setContextProperty("Capture", capture)
+    context.setContextProperty("Automation", automation)
+    return ShellModels(params, logs, devices, capture, automation)
 
 
 def _qml_dir():
@@ -205,6 +221,76 @@ def _apply_topmost(window, on):
     _rebuild_native(window, bool(on))
 
 
+class LogRelay(QObject):
+    """工作线程 → 日志页的一条消息。
+
+    `LogModel` 只在 GUI 线程改；预热线程与全局 Esc 钩子都活在别处，
+    统一走信号排队（AutoConnection 跨线程自动转队列）。
+    """
+
+    message = Signal(str)
+
+    def __init__(self, logs, parent=None):
+        super().__init__(parent)
+        self.message.connect(logs.append)
+
+    def __call__(self, text):
+        self.message.emit(text)
+
+
+def _start_ocr_warmup(note):
+    """后台预热 OCR 模型（与 Tk 版同节奏）。
+
+    懒加载后模型不再拖住启动，但不预热的话那 20~30 秒会挤到第一题里，
+    用户看到的是“点了启动没反应”。预热失败只记日志，不拦住程序。
+    """
+    def worker():
+        note("OCR 引擎预热开始（首次加载模型，可能需要数十秒，"
+             "期间窗口可正常操作）…")
+        from core import ocr
+        ok, seconds, error = ocr.warm_up()
+        if ok:
+            note("OCR 引擎预热完成，耗时 %.1fs。" % seconds)
+        else:
+            note("OCR 引擎预热失败（%.1fs）：%s" % (seconds, error))
+
+    thread = threading.Thread(target=worker, name="qt-ocr-warmup", daemon=True)
+    thread.start()
+    return thread
+
+
+def _setup_global_esc(models):
+    """把全局 Esc 接到 `Automation.stop()`；keyboard 库缺了就只留窗口内。
+
+    与 Tk 版一致：不拦截按键（`suppress=False`），没装 keyboard 也能用
+    按钮与窗口内的 Esc 停止。
+    """
+    try:
+        import keyboard
+    except ImportError:
+        models.logs.append("未安装 keyboard 库，Esc 仅在本窗口聚焦时生效。")
+        return None
+    try:
+        hotkey = keyboard.add_hotkey(
+            "esc", lambda: models.automation.stop(), suppress=False)
+    except Exception as e:                      # noqa: BLE001 —— 钩子装不上不致命
+        models.logs.append("全局 Esc 监听启用失败：%s" % e)
+        return None
+    models.logs.append("已启用全局 Esc 监听（不拦截按键）。")
+    return hotkey
+
+
+def _release_hotkey(hotkey):
+    """退出前摘掉全局热键（不摘会让钩子线程拖住解释器退出）。"""
+    if hotkey is None:
+        return
+    try:
+        import keyboard
+        keyboard.remove_hotkey(hotkey)
+    except Exception:                           # noqa: BLE001 —— 退出了就算了
+        pass
+
+
 def run(argv=None):
     """进程入口（`main.py --qt` 调这里）。返回进程退出码。"""
     argv = list(sys.argv if argv is None else argv)
@@ -230,6 +316,8 @@ def run(argv=None):
 
     window = engine.rootObjects()[0]
     _apply_state(window, config.PARAMS_FILE)
+    # 框选器：Main.qml 里那个全屏覆盖层窗口，载入后才能交出去
+    models.capture.attach(window.findChild(QObject, "captureOverlay"))
     source = _start_preview(window, app)
     _follow_device(models, source)
     models.params.topmostChanged.connect(
@@ -238,8 +326,15 @@ def run(argv=None):
     # 挂起的参数改动（800ms 还没到）与 scrcpy 子进程都在退出前收尾
     app.aboutToQuit.connect(models.params.flush)
     app.aboutToQuit.connect(models.devices.stop)
+    app.aboutToQuit.connect(models.automation.stop)
 
-    models.logs.append("[qt] 外壳已就绪：设备 / 答题 / 日志 / 设置四页（S5.4）")
+    relay = LogRelay(models.logs)
+    hotkey = _setup_global_esc(models)
+    app.aboutToQuit.connect(lambda: _release_hotkey(hotkey))
+
+    models.logs.append("[qt] 外壳已就绪：设备 / 答题 / 日志 / 设置四页（S5.5）")
     # 启动即刷新一次设备列表：Tk 时代也是这个节奏，用户不用先点刷新
     models.devices.refresh()
+    # 预热放在首帧之后：先让窗口出来，再谈模型加载
+    _start_ocr_warmup(relay)
     return app.exec()

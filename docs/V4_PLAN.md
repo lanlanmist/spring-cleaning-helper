@@ -747,6 +747,45 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
   --turn-screen-off --max-fps 60 --video-bit-rate 16M`、设备设置 `svc power stayon usb` 成功；
   退出时 `ui_window=(370,116,1180,800)` 落盘、18 个键一个不少
 
+- **S5.5a 框选器 + 自动化接线**（Qt 侧先行，Tk 尚未删）：
+  - 新增 `ui/qml/CaptureOverlay.qml`：全屏无边框置顶 `Window`，`MouseArea` 画橡皮筋
+    （红虚线 + 半透明填充 + `宽 × 高` 读数），`pointMode` 时改为点一下取点，
+    `hint` 显示操作说明，Esc 取消
+  - 新增 `ui/capture.py`：`CaptureController` 四个信号（`regionPicked` / `pointPicked` /
+    `cancelled` / `note`），把 QML 的**逻辑像素**乘 `devicePixelRatio` 换成物理像素
+    （`pyautogui` / `mss` 要的是屏幕物理坐标）；反向拖拽自动归一、跨度 < 8 视为误触
+    按取消处理、关闭后的迟到提交直接丢弃
+  - 新增 `ui/automation_model.py`：`AutomationModel` + `AutomationHooks`。标定队列
+    （页面 → 输入框 → 发送键 → 滚动位）由 `_advance()` 串起来，任一环取消就整队清空；
+    `start()` 四项前置检查（上一轮未退 / 未连设备 / 标定不全 / 勾了自动滚动却没设
+    滚动位）都只记日志、不进运行态；线程收尾靠 `_work()` 的 `finally` 发 `_finished`
+    复位 `running`，`stop()` 只置 `stop_event`，这样"停止"不会假放行下一次启动
+  - `ui/device_model.py` 新增 `service()`：自动化和设备页必须共用同一个 `AdbService`
+    ——serial 挂在实例上，另起一个会拿到没有 serial 的空壳
+  - `ui/app.py`：`ShellModels` 加 `capture` / `automation`；`LogRelay` 把工作线程的
+    `note` 排队回 GUI 线程再写 `LogModel`；启动时后台线程 `core.ocr.warm_up()`；
+    `keyboard.add_hotkey("esc")` 做全局停止（覆盖层与主窗口都抢焦点，只有系统级
+    钩子兜得住）；退出时 `aboutToQuit` 停自动化、卸钩子
+  - `ui/qml/pages/QuizPage.qml` 重写：运行控制卡（连接 / 状态 / 标定三个 `StatusPill`，
+    运行中显示"已答 N 题"与 serial）+ 外部 AI 标定卡（一键标定 + 四项单项标定，未齐时
+    摘要走 warn 色）+ prompt 卡（`fillHeight`）；S5.4 那两个"故意禁用"的按钮已通电
+  - **排查结论五：QML `Window` 的半透明会失效**。`color: "#40000000"` 首帧正常，
+    一拖拽整屏就变亮；换 `color: "transparent"` + 内部半透明 `Rectangle` 更彻底
+    （完全不暗）。可靠做法是 `color: "#000000"` + Python 侧 `window.setOpacity(0.4)`
+    ——Windows 分层窗口的原生不透明度，与 Tk 的 `attributes("-alpha", 0.3)` 同一机制，
+    拖拽重绘不影响
+  - **排查结论六：一个进程只能有一种 Qt 应用对象**。`test_capture` / `test_automation`
+    起初用 `QCoreApplication`，跑到 `test_preview_item` 再建 `QGuiApplication` 时
+    进程直接崩（`EXIT 3221226505` / `0xC0000409`，输出停在 `test_antialias_on_still_draws`）。
+    两个新测试统一改 `QGuiApplication` + `QT_QPA_PLATFORM=offscreen`
+  - 验收：**511 tests OK**（+21：`test_capture.py` 8 条 + `test_automation.py` 11 条 +
+    `test_qt_pages.py` 用 3 条替换 1 条）；金标 rapid 8/8、题干相似度 1.000；审计最近
+    3 批 **50 张**七项全 0；真机真实鼠标从 (300,300) 拖到 (900,800) 得
+    `_roi=(300,300,900,800)`，截图可见 40% 黑遮罩 + 红虚框（标注 600 × 500）+ 绿提示条；
+    标定链路 `(200,200,900,700)` / `(400,500)` / `(500,600)` → `calibrated=True`；
+    无设备时 `start()` 只记日志、`running=False`；**本机 `adb devices` 为空，任务级
+    真机验收与冷启复测留到 S5.5b**
+
 ### S6 内置浏览器（功能 3）
 
 **存储与登录**：`QWebEngineProfile(persistentStoragePath=%LOCALAPPDATA%\CleanHelper\webprofile)` → cookie/localStorage 落盘，重启免登录。首启页列出 Kimi / DeepSeek / 豆包 / 通义千问 / 智谱清言 / 腾讯元宝 / 文心一言 / ChatGPT，点击即导航，记住上次站点。
@@ -927,6 +966,8 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s5-preview-canvas-b` | 2026-11-26 | 133 文件（**只补台账行**：自己这一行的 sha 由此后一个 git 提交携带，本行所在的 zip 无法自含自身 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-preview-canvas-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-preview-canvas-b` | 同上 |
 | `v4-s5-four-pages` | 2026-11-26 | 142 文件（S5.4：**四页**——新增 `ui/params_model.py` / `ui/log_model.py` / `ui/device_model.py` / `ui/qml/pages/{DevicePage,QuizPage,LogPage,SettingsPage}.qml`、`tests/test_qt_models.py`、`tests/test_qt_pages.py`；`Main.qml` 改成 NavRail + `Loader` 懒加载 + 常驻 272px 预览栏并删掉组件预览页；`ui/app.py` 新增 `bind_models()`、`_apply_state` 补置顶重建的标题栏 hint 与几何回补、`_follow_device` 改走 `switch()`；`ui/preview_source.py` 新增 `switch()`（换设备不再在 GUI 线程 join）并顺带修 `start()` 的重启判断；`tests/test_qt_shell.py` +3、`tests/test_preview_item.py` +2；`docs` §4 补 5.4） | `_snapshots/v4-s5-four-pages.zip`（3261.4 KB，sha256 `791f0866…2a5eb0`） | `v4-s5-four-pages` | 验收：**490 tests OK**（+35）；金标 rapid 8/8、相似度 1.000；审计最近 3 批 **50 张**七项全 0；首屏只编译设备页、QML 载入 1.16~1.21s；四页真机实拍（设备页列出 `PCT_AL10 / 46HDU19821003257` 与 6 个开关按 params 勾 4 个 + 预览 1080x2310；答题页 prompt 同源、按钮禁用；日志页 `LogPanel` 铺满 788；设置页 5 滑条 / 5 开关 / 5 色点完整）；修掉用户报的两个真缺陷：置顶重建丢标题栏（修前 `0x-69FC0000` 四按钮全 0 → 修后 `0x-69310000`，运行中连切三次样式/几何/置顶位都对）、点「连接」时 GUI 线程 join 预览线程（外部 300ms 量法 2/60 → 进程内 100ms 打点 283 次 tick、最大 125ms、>300ms 0 次），scrcpy 参数 `--stay-awake --turn-screen-off --max-fps 60 --video-bit-rate 16M`；退出落盘 `ui_window=(370,116,1180,800)`、18 键齐全；证据 `_snapshots/v4-s5-four-pages/`（report + t/gold/audit/qt_boot/style_topmost_on/topmost_live/connect_ui/newlines + 四页实拍五张） |
 | `v4-s5-four-pages-b` | 2026-11-26 | 142 文件（**只补台账行**：自己这一行的 sha 由此后一个 git 提交携带，本行所在的 zip 无法自含自身 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-four-pages-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-four-pages-b` | 同上 |
+| `v4-s5-selector` | 2026-11-27 | 147 文件（S5.5a：**框选器 + 自动化接线**——新增 `ui/qml/CaptureOverlay.qml`（全屏无边框置顶 `Window` + 橡皮筋 + 取点模式 + Esc 取消）/ `ui/capture.py`（`CaptureController`：逻辑像素 × `devicePixelRatio`、反向拖拽归一、跨度 <8 按取消、迟到提交丢弃）/ `ui/automation_model.py`（`AutomationModel` + `AutomationHooks`：标定队列、四项启动前置检查、`finally` 复位 `running`、注入 `runner`/`ready` 可测）/ `tests/test_capture.py` / `tests/test_automation.py`；`ui/qml/pages/QuizPage.qml` 重写（运行控制卡 + 标定卡 + prompt 卡，两个运行按钮通电）；`Main.qml` 加 Esc `Shortcut` 与覆盖层实例；`ui/app.py` 注入 `capture`/`automation` + `LogRelay` 跨线程转发 + OCR 后台预热 + 全局 Esc 钩子 + `aboutToQuit` 收尾；`ui/device_model.py` 加 `service()`；`tests/test_qt_pages.py` 3 条替换 1 条；`docs` §4 补 5.5a、§9.2 拆 S5.5a/b） | `_snapshots/v4-s5-selector.zip`（3281.9 KB，sha256 `a66def93…d26c66c2`） | `v4-s5-selector` | 验收：**511 tests OK**（+21）；金标 rapid 8/8、相似度 1.000；审计最近 3 批 **50 张**七项全 0；真机鼠标 (300,300)→(900,800) 得 `_roi=(300,300,900,800)`，40% 黑遮罩 + 红虚框（600 × 500）+ 绿提示条可见；标定 `(200,200,900,700)`/`(400,500)`/`(500,600)` → `calibrated=True`；无设备时 `start()` 只记日志 `running=False`；**`adb devices` 为空，任务级验收与冷启留到 S5.5b**；证据 `_snapshots/v4-s5-selector/`（report + t/gold/audit/newlines + 七张截图） |
+| `v4-s5-selector-b` | 2026-11-27 | 147 文件（**只补台账行**：自己这一行的 sha 由此后一个 git 提交携带，本行所在的 zip 无法自含自身 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-selector-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-selector-b` | 同上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1162,8 +1203,10 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
     左侧 72px 图标栏（空间留给右侧常驻预览）；`preview_source` 原来 `stop(1.0)` 再
     `start` 换设备，S5.4 收尾改成 `switch()`（主线程不再 join）；置顶重建原生窗口时
     必须补齐标题栏四个 hint，否则右上角三个按钮全没
-- [ ] **S5.5 切默认入口**：删 Tk 全套 + 80 行 QML 框选器顶上；`main.py` 默认走 Qt；
-  复测冷启首帧（当前 1.58s 冷 / 1.29s 热，Packaged 后要 < 1.5s）
+- [x] **S5.5a 框选器 + 自动化接线**（2026-11-27，`v4-s5-selector`）：`CaptureOverlay.qml` + `ui/capture.py` + `ui/automation_model.py`；
+  答题页两个运行按钮通电、标定四项可走；Tk 仍在（下一步删）
+- [ ] **S5.5b 切默认入口**：删 Tk 全套；`main.py` 默认走 Qt；复测冷启首帧
+  （当前 1.58s 冷 / 1.29s 热，Packaged 后要 < 1.5s）
 - 之后：S6 内置浏览器（含 `core/answer/extract.py` 四层提取、稳定判定替代固定 15s）→
   S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
 

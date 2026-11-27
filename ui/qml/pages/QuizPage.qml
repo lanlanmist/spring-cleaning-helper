@@ -4,11 +4,15 @@ import QtQuick.Layouts
 import ".."
 import "../components"
 
-// 答题页（V4 S5.4）：运行状态 + AI 指令（prompt）。
+// 答题页（V4 S5.4 起）：运行状态 + 外部 AI 标定 + AI 指令（prompt）。
 //
-// 运行控制的两个按钮**故意保持禁用**：启动一次任务除了参数还要先完成
-// "外部 AI 窗口标定"（三个坐标 + 可选滚动位置），那套框选器在 S5.5 用
-// QML 重写后才落地；现在放一个能点但只会报错的按钮比禁用更糟。
+// 页面上所有状态都来自 `Automation`（`ui/automation_model.py`）：
+// 标定四项是否就绪、在不在跑、已答几题、当前页面状态。页面自己不存，
+// 切页被 Loader 销毁也不丢。
+//
+// 两个运行按钮**始终可点**（运行中除外）：缺设备、缺标定、缺滚动位置都由
+// `Automation.start()` 判断并往日志页写一句——与 Tk 版一致，比禁用按钮
+// 更好排错（用户能看到"到底缺什么"）。
 //
 // prompt 是唯一一处"每次敲键都写回"的控件：ParamsModel 的 800ms 防抖就是
 // 为它准备的（连续打字只落盘一次）。写回时带上等值判断，避免 pull() 把
@@ -42,13 +46,14 @@ ColumnLayout {
         }
 
         Text {
-            text: "每条题目发出前会拼上这里的指令，告诉外部 AI 该用什么格式回答。"
+            text: "连上设备、标定外部 AI 窗口后即可全自动答题；每条题目发出前会拼上下面的指令。"
             color: Theme.muted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSmall
         }
     }
 
+    // ---------- 运行控制 ----------
     Card {
         Layout.fillWidth: true
         spacing: 12
@@ -63,15 +68,21 @@ ColumnLayout {
             }
 
             StatusPill {
-                text: "待机"
-                tone: "idle"
-                withDot: false
+                text: Automation.stateText
+                tone: Automation.running ? "busy" : "idle"
+            }
+
+            StatusPill {
+                text: Automation.calibrated ? "标定就绪" : "待标定"
+                tone: Automation.calibrated ? "ok" : "warn"
             }
 
             Item { Layout.fillWidth: true }
 
             Text {
-                text: Devices.serial.length > 0 ? Devices.serial : "—"
+                text: Automation.running
+                      ? "已答 " + Automation.answered + " 题"
+                      : (Devices.serial.length > 0 ? Devices.serial : "—")
                 color: Theme.muted
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.fontSmall
@@ -84,13 +95,79 @@ ColumnLayout {
 
             PrimaryButton {
                 text: "启动全自动任务"
-                enabled: false
+                enabled: !Automation.running
+                onClicked: Automation.start()
             }
 
             PrimaryButton {
                 text: "紧急停止 (Esc)"
                 secondary: true
-                enabled: false
+                danger: true
+                enabled: Automation.running
+                onClicked: Automation.stop()
+            }
+
+            Item { Layout.fillWidth: true }
+        }
+    }
+
+    // ---------- 外部 AI 窗口标定 ----------
+    Card {
+        Layout.fillWidth: true
+        spacing: 10
+
+        RowLayout {
+            width: parent.width
+            spacing: 10
+
+            Text {
+                text: "外部 AI 窗口标定"
+                color: Theme.text
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+                font.bold: true
+            }
+
+            Item { Layout.fillWidth: true }
+
+            PrimaryButton {
+                text: "一键标定"
+                secondary: true
+                enabled: !Automation.running
+                onClicked: Automation.calibrateAll()
+            }
+        }
+
+        RowLayout {
+            width: parent.width
+            spacing: 8
+
+            PrimaryButton {
+                text: "AI 页面区"
+                secondary: true
+                enabled: !Automation.running
+                onClicked: Automation.calibratePage()
+            }
+
+            PrimaryButton {
+                text: "输入框"
+                secondary: true
+                enabled: !Automation.running
+                onClicked: Automation.calibrateInput()
+            }
+
+            PrimaryButton {
+                text: "发送键"
+                secondary: true
+                enabled: !Automation.running
+                onClicked: Automation.calibrateSend()
+            }
+
+            PrimaryButton {
+                text: "滚动位置"
+                secondary: true
+                enabled: !Automation.running
+                onClicked: Automation.calibrateScroll()
             }
 
             Item { Layout.fillWidth: true }
@@ -98,8 +175,15 @@ ColumnLayout {
 
         Text {
             width: parent.width
-            text: "启动逻辑排在 S5.5：要先有「外部 AI 窗口标定」的框选器（框选 AI 页面 / 输入框 / 发送键 / 滚动位置），"
-                  + "否则任务无处发题。设备连接与参数已经就绪，框选器落地后这两个按钮即接线。"
+            text: Automation.calibrationText
+            color: Automation.calibrated ? Theme.muted : Theme.warn
+            font.family: Theme.monoFamily
+            font.pixelSize: Theme.fontSmall
+        }
+
+        Text {
+            width: parent.width
+            text: "标定只在本次运行有效（不写盘）：框选时屏幕会变成半透明，拖出矩形或用鼠标点一下，按 Esc 取消。"
             color: Theme.muted
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSmall

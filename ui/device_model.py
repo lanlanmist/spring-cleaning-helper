@@ -106,6 +106,14 @@ class DeviceModel(QObject):
             return item["serial"], item["model"]
         return None
 
+    def service(self):
+        """当前 AdbService 实例（首次调用时建）。
+
+        自动化（`ui/automation_model.py`）必须借用同一份实例：serial 是连在
+        实例上的，另起一个 AdbService 会拿到没有 serial 的空壳。
+        """
+        return self._service()
+
     # ------------------------------------------------------------------
     # 动作
     # ------------------------------------------------------------------

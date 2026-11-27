@@ -62,6 +62,22 @@ ApplicationWindow {
         function onThemeKeyChanged() { root.themeKey = Params.themeKey }
     }
 
+    // 窗口内 Esc：紧急停止（全局热键在 ui/app.py 里另接）。
+    // 框选器打开时覆盖层自己抢焦点，它的 Esc 是“取消标定”，两者不冲突。
+    Shortcut {
+        sequence: "Esc"
+        context: Qt.WindowShortcut
+        enabled: typeof Automation !== "undefined" && Automation.running
+        onActivated: Automation.stop()
+    }
+
+    // 全屏标定覆盖层（S5.5）：独立顶层窗口，默认隐藏；
+    // 由 ui/capture.py 在标定时显示，坐标也回到那里做像素换算。
+    CaptureOverlay {
+        id: captureOverlay
+        objectName: "captureOverlay"
+    }
+
     RowLayout {
         anchors.fill: parent
         spacing: 0

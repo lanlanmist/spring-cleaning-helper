@@ -244,13 +244,35 @@ class FourPagesTest(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(area.property("text"), "只回数字")
 
-    def test_quiz_run_buttons_are_disabled(self):
-        """S5.5 才接线（缺 AI 窗口框选器），现在必须是禁用态而不是假装能跑。"""
+    def test_quiz_run_buttons_are_wired(self):
+        """S5.5：启动 / 停止 / 一键标定 / 四个单点按钮全部接在 Automation 上。"""
         page = self.open_page("quiz")
-        buttons = self.children_of(page, "PrimaryButton")
-        self.assertEqual(len(buttons), 2)
-        for button in buttons:
-            self.assertFalse(button.property("enabled"), button.property("text"))
+        buttons = {b.property("text"): b
+                   for b in self.children_of(page, "PrimaryButton")}
+        for label in ("启动全自动任务", "紧急停止 (Esc)", "一键标定",
+                      "AI 页面区", "输入框", "发送键", "滚动位置"):
+            self.assertIn(label, buttons)
+        # 启动随时可点（缺什么由 Automation.start() 记日志）；停止只在运行中可点
+        self.assertTrue(buttons["启动全自动任务"].property("enabled"))
+        self.assertFalse(buttons["紧急停止 (Esc)"].property("enabled"))
+
+    def test_quiz_start_without_device_logs_hint(self):
+        """点“启动”走 Automation.start()：没有设备就把原因写进日志。"""
+        page = self.open_page("quiz")
+        self.models.logs.clear()
+        self.addCleanup(self.models.logs.clear)
+        buttons = {b.property("text"): b
+                   for b in self.children_of(page, "PrimaryButton")}
+        QMetaObject.invokeMethod(buttons["启动全自动任务"], "clicked")
+        self.app.processEvents()
+        self.assertIn("请先连接 adb 设备", self.models.logs.dump())
+
+    def test_quiz_calibration_text_follows_model(self):
+        """标定状态文字与 `Automation.calibrationText` 同一个来源。"""
+        page = self.open_page("quiz")
+        texts = [item.property("text")
+                 for item in self.children_of(page, "Text")]
+        self.assertIn(self.models.automation.calibrationText, texts)
 
     # ------------------------------------------------------------------
     # 日志页：模型是真相
