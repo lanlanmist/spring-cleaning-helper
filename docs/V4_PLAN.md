@@ -815,7 +815,45 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
     真机 `connected=True`、`46HDU19821003257`、`1080x2310 密度 480`、预览出帧、
     设备页与答题页实拍正常；release 目录残留的 9 个 Tk 文件一并删除
 
-### S6 内置浏览器（功能 3）
+### S6a 提取 / 站点 / 稳定判定（纯逻辑层）
+
+**为什么拆两拍、且先做这一半**：WebEngine 是 S6 里唯一会改变"启动路径 /
+测试环境 / 包体积"的变量（本机 `Qt6WebEngineCore.dll` **147.3 MB**，加 4 个
+`.pak` 共 12 MB，再加独立的 `QtWebEngineProcess.exe` 子进程），让它独占一拍
+才测得干净；提取层与判定层是纯函数，能完全离线回归，而且 S6b 的验收标准
+（连问 5 题 5/5、平均等待 < 8s）本身就以它们为前提。反过来先做浏览器页的话，
+S6b 会同时引入"新的渲染进程"和"新的判定逻辑"两个未知数。
+
+- 新增 `core/answer/`（4 个文件，零第三方依赖，不 import Qt）：
+  - `extract.py`：四层提取——L1 显式答案取**最后一个**匹配、L2 整行只剩
+    字母取**最后一行**、L3 被预处理吃掉（`**B**` → `B`、`### 答案：B` → L1）、
+    L4 行内提及。候选必须**全部**落在本题选项里，含越界字母整条作废；四层
+    全败返回 `None`。判断题按选项文本识别（先否定后肯定，"不正确"里含
+    "正确"），字母规则兜底
+  - `sites.py`：8 个站点的选择器表（Kimi / DeepSeek / 豆包 / 通义千问 /
+    智谱清言 / 腾讯元宝 / 文心一言 / ChatGPT）；`normalize_sites` 坏一条丢
+    一条、全坏退回内置表；`pick_site` 按 id 取、找不到取第一个
+  - `wait.py`：`AnswerWaiter` 稳定判定——无停止键 + 发送键可用 + 文本长度
+    连续 2 次不变（0.6s 静默），不早于 0.8s，硬上限 20s；`probe` 抛异常
+    按"仍在生成"处理，绝不误判稳定
+- **与 S6 原规则的两处偏离**（理由写在 docstring 与测试里）：
+  - L4 不实现裸 `B.`：`B. 继承` 既可能是答案也可能只是复述选项，文本上
+    不可区分；只认 `选项 B` / `选 B` 这类有引导词的写法
+  - L4 增加两个否定判据：出现 `A. 封装` 这类**列举**、或 `A 和 B` 这类
+    **并列**就整层放弃。"选项 A. 封装、B. 继承"只出现一次引导词，
+    光数提及会误判成只提到 A
+- 语料 `tests/data/ai_replies/cases.json` 27 条（构造，`source` 字段标注
+  来源）；S6b 真机跑完后由 tools 从 `logs/ai_replies/` 导出替换，测试不改
+- 新增测试 57 条：`test_extract` 26 / `test_ai_sites` 17 / `test_answer_wait` 14
+- 本拍**不改动运行期行为**（没有一处 import 接进 `Session` 或 UI），
+  真机验收随 S6b
+- 验收：**554 tests OK**（497 + 57）；语料 **27/27 = 1.000**（要求 ≥95%），
+  6 条负例全部未猜出；等待时间模拟（回复就绪 → 收工）：2.0s→2.70s、
+  5.0s→5.70s、9.0s→9.60s、18.0s→18.60s
+
+### S6b 内置浏览器（功能 3）
+
+> S6a 已落地纯逻辑层（上一节）；本节剩下的 WebEngine 部分排进 S6b。选择器目前是首版候选，S6b 逐站真机校准后回填。
 
 **存储与登录**：`QWebEngineProfile(persistentStoragePath=%LOCALAPPDATA%\CleanHelper\webprofile)` → cookie/localStorage 落盘，重启免登录。首启页列出 Kimi / DeepSeek / 豆包 / 通义千问 / 智谱清言 / 腾讯元宝 / 文心一言 / ChatGPT，点击即导航，记住上次站点。
 
@@ -999,6 +1037,7 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s5-selector-b` | 2026-11-27 | 147 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-selector-b.zip`（3281.9 KB，sha256 `517da35c…0c439333`） | `v4-s5-selector-b` | 同上 |
 | `v4-s5-tk-removed` | 2026-11-27 | 136 文件（S5.5b：**切默认入口**——删 9 个 Tk 模块（`ocr_app` / `ocr_app_tk` / `ui_panels` / `ui_widgets` / `gui_selectors` / `calibration` / `device` / `vision` / `ai_bridge`）+ 2 个测试（`test_tk_shell` / `test_ai_bridge`）；`main.py` 30 行只走 `ui.app.run`（`--qt` 仅兼容）；`config.py` 去 `SetProcessDPIAware`；`ui/theme.py` 去 `TK_KEYS`/`tk_keys()`；`ui/app.py` 去 `CLEANHELPER_QT_SHELL` 并给首帧日志补 `flush`；`tools/backfill_answers.py` 改走 `core.vision.Vision`；`tools/sync_release.py` 白名单收 11 项；另清 11 处"Tk 还在"的过时注释；`docs` §4 补 5.5b、§9.2 勾掉 S5.5b） | `_snapshots/v4-s5-tk-removed.zip`（3243.7 KB，sha256 `5ec725d6…8325a98d`） | `v4-s5-tk-removed` | 验收：**497 tests OK**（511−14）；金标 rapid 8/8、相似度 1.000；审计最近 3 批 **50 张**七项全 0；`import` 级残留 0 条；冷启首帧 **1.70s**（QML 载入 1.22s）/ 热 **1.25s**（0.73s）、`--qt` 兼容 1.29s（上一轮 1.58s / 1.29s）；真机 `connected=True` `1080x2310 密度 480`、预览出帧、设备页与答题页实拍正常；证据 `_snapshots/v4-s5-tk-removed/`（report + t/gold/audit/residue/boot ×3/newlines + 五张图） |
 | `v4-s5-tk-removed-b` | 2026-11-27 | 136 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-tk-removed-b.zip`（3243.7 KB，sha256 `54b9f4a3…71f78cff`） | `v4-s5-tk-removed-b` | 同上 |
+| `v4-s6-answer-rules` | 2026-11-27 | 144 文件（S6a：**纯逻辑层**——新增 `core/answer/`（`extract` 四层提取 + `sites` 8 站适配器 + `wait` 稳定判定）、三个测试与语料 27 条；不改运行期行为，S6b 才接 WebEngine） | `_snapshots/v4-s6-answer-rules.zip`（3264.6 KB，sha256 `537dfb9d…5b3a0a54`） | `v4-s6-answer-rules` | 验收：**554 tests OK**（497+57）；语料 **27/27 = 1.000**（要求 ≥95%，负例 6 条全未猜出）；等待模拟 2s→2.70s / 5s→5.70s / 9s→9.60s / 18s→18.60s；证据 `_snapshots/v4-s6-answer-rules/`（report + full/stats/newlines/verify_docs） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1239,7 +1278,11 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
 - [x] **S5.5b 切默认入口**（2026-11-27，`v4-s5-tk-removed`）：删 Tk 全套 9 个模块 + 2 个测试；
   `main.py` 只走 Qt（`--qt` 仅兼容）；复测冷启首帧 **1.70s** / 热 **1.25s**
   （上一轮 1.58s / 1.29s；冷启多出的 0.12s 与热启相当，属首帧前的固定开销，Packaged 后要 < 1.5s）
-- 之后：S6 内置浏览器（含 `core/answer/extract.py` 四层提取、稳定判定替代固定 15s）→
+- [x] **S6a 提取 / 站点 / 稳定判定**（2026-11-27，`v4-s6-answer-rules`）：新增 `core/answer/`
+  三模块 + 测试 57 条 + 语料 27 条；语料 **27/27 = 1.000**（要求 ≥95%，负例全未猜出）；
+  本拍不改运行期行为
+- 之后：**S6b 内置浏览器**（WebEngine 外壳 + 登录态持久化 + JS 注入 + 稳定判定接线；预计
+  包体积 +165 MB，冷启要重新量）→
   S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
 
 ### 9.3 挂账不改
