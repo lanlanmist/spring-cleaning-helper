@@ -288,7 +288,7 @@ class BrowserModel(QObject):
             # JS 回值不是预期的 JSON（页面导航中/被拦截）→ 当作还在生成
             return Probe(has_stop=True, text="", send_enabled=False)
         return Probe(has_stop=data["stop"], text=pagejs.clean_reply(data["text"]),
-                     send_enabled=data["send"])
+                     send_enabled=data["send"], count=data["count"])
 
     def send_text(self, text):
         """灌文本并发送；返回 pagejs 的回值，失败返回空串或 `no-*`。

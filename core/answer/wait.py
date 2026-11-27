@@ -30,18 +30,27 @@ STOPPED = "stopped"
 
 
 class Probe:
-    """一次轮询看到的三件事。字段顺序即位置参数顺序，测试里写起来短。"""
+    """一次轮询看到的事。字段顺序即位置参数顺序，测试里写起来短。
 
-    __slots__ = ("has_stop", "text", "send_enabled")
+    `count` 是页面上助手消息的条数（2026-11-27 整组回归后加的）：相邻两题
+    答案一样时，新回复的文本与上一题完全相同，只有条数记得住"又多了一条"。
+    不认识这个字段的站点/测试给默认 0 就行。
+    """
 
-    def __init__(self, has_stop=False, text="", send_enabled=True):
+    __slots__ = ("has_stop", "text", "send_enabled", "count")
+
+    def __init__(self, has_stop=False, text="", send_enabled=True, count=0):
         self.has_stop = bool(has_stop)
         self.text = str(text or "")
         self.send_enabled = bool(send_enabled)
+        try:
+            self.count = max(0, int(count or 0))
+        except (TypeError, ValueError):
+            self.count = 0
 
     def __repr__(self):
-        return "Probe(has_stop=%r, len=%d, send=%r)" % (
-            self.has_stop, len(self.text), self.send_enabled)
+        return "Probe(has_stop=%r, len=%d, send=%r, count=%d)" % (
+            self.has_stop, len(self.text), self.send_enabled, self.count)
 
 
 def _default_sleep(seconds):

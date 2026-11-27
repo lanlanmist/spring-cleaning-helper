@@ -93,11 +93,16 @@ class _FreshProbe:
 
     除了改探针，还记两件事：
 
-    - `changed`：整轮下来一次都没看见文本变化，说明页面根本没吐新回复，
+    - `changed`：整轮下来一次都没看见新回复，说明页面根本没吐新回复，
       这时超时返回的"部分文本"其实是**上一题的答案**——宁可交白卷也不能
       拿它充数，由调用方看 `changed` 拦下；
     - 文本最后一次变动的时刻：流式回答中间会有停顿，占位词（“信息整理中”）
       也会停在那里，所以还要再静默 `SETTLE_S` 才算稳定。
+
+    “有没有新回复”靠两件事合起来判：文本变了，**或者**助手消息的条数变多了
+    （`count`）。只看文本会在相邻两题答案相同时误判成“没回复”——2026-11-27
+    整组回归第 3、4 题都答 A，豆包 1 秒就回了新回复，却因文本与上一题
+    一字不差而被重试三次后停机。条数给 0（老站点不返回）时退回只看文本。
 
     两种文本一律不算稳定：空文本（首包未到），以及“很短又不带任何选项
     字母”的文本（站点的占位词）。
@@ -106,9 +111,10 @@ class _FreshProbe:
     拿它当"生成结束"会在每题都白等到超时（真机校准时才发现）。
     """
 
-    def __init__(self, owner, baseline, letters=None, now=None):
+    def __init__(self, owner, baseline, letters=None, now=None, count=0):
         self._owner = owner
         self._baseline = baseline
+        self._baseline_count = int(count or 0)
         self._letters = [str(x) for x in (letters or ()) if str(x)]
         self._now = now or (lambda: 0.0)
         self.changed = False
@@ -128,14 +134,17 @@ class _FreshProbe:
         if current.text != self._last:
             self._last = current.text
             self._changed_at = now
-        if current.text and current.text != self._baseline:
+        grew = current.count > self._baseline_count
+        if grew or (current.text and current.text != self._baseline):
             self.changed = True
-        stale = bool(self._baseline) and current.text == self._baseline
+        stale = (bool(self._baseline) and current.text == self._baseline
+                 and not grew)
         quiet_for = 0.0 if self._changed_at is None else now - self._changed_at
         unsettled = (stale or not current.text or quiet_for < SETTLE_S
                      or self._placeholder(current.text))
         return Probe(has_stop=True if unsettled else current.has_stop,
-                     text=current.text, send_enabled=True)
+                     text=current.text, send_enabled=True,
+                     count=current.count)
 
 
 class _IdleProbe:
@@ -185,10 +194,12 @@ class BrowserAnswerSource:
             return None
         if self._should_stop():
             return None
-        if not self._ensure_idle():
+        before = self._ensure_idle()
+        if before is None:
             return None
 
         baseline = self._reply_text()
+        baseline_count = before.count
         text = self._compose(question_text, options, miss)
         result = self._send(text)
         if not pagejs.send_ok(result):
@@ -202,10 +213,10 @@ class BrowserAnswerSource:
                                "已登录、且页面上能手动把题发出去。")
             return None
 
-        self._wait_started(baseline)
+        self._wait_started(baseline, baseline_count)
         started = self._now()
         fresh = _FreshProbe(self, baseline, letters=options.keys(),
-                            now=self._now)
+                            now=self._now, count=baseline_count)
         status, reply = self._make_waiter(fresh).run()
         waited = self._now() - started
         if status == STOPPED:
@@ -239,29 +250,36 @@ class BrowserAnswerSource:
     # 发送 / 等待
     # ------------------------------------------------------------------
     def _ensure_idle(self):
-        """上一轮还在生成就先等它结束；返回 False 表示被要求停止。"""
+        """上一轮还在生成就先等它结束；返回发送前的最后一帧 probe。
+
+        返回 None 表示被要求停止。这一帧同时充当“有没有新回复”的基线：
+        它的 `count`（页面上已经几条助手消息）比文本可靠——相邻两题答案
+        都是 A 时，新回复的文本与上一题一模一样，只有条数会多一条。
+        """
         if self._should_stop():
-            return False
-        if not self._probe_once().has_stop:
-            return True
+            return None
+        probe = self._probe_once()
+        if not probe.has_stop:
+            return probe
         self._log("页面仍在生成上一轮回答，先等它结束再发题…")
         status, _text = self._make_waiter(_IdleProbe(self)).run()
         if status == STOPPED:
-            return False
+            return None
         if status == STABLE:
             self._log("上一轮已结束，继续发题。")
         else:
             self._log("等上一轮超过上限，仍按当前状态发题。")
-        return True
+        return self._probe_once()
 
-    def _wait_started(self, baseline):
+    def _wait_started(self, baseline, baseline_count=0):
         """短暂轮询"新回复是否开始"；只是为了让日志更好读，不改变判定。"""
         deadline = self._now() + STARTED_TIMEOUT_S
         for _ in range(STARTED_POLL_CAP):
             if self._now() >= deadline or self._should_stop():
                 break
             probe = self._probe_once()
-            if probe.has_stop or (probe.text and probe.text != baseline):
+            if (probe.has_stop or probe.count > baseline_count
+                    or (probe.text and probe.text != baseline)):
                 self._log("页面已开始回应，等待生成结束…")
                 return True
             if self._sleep(STARTED_POLL_S):

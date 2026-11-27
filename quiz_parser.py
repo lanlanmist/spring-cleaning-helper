@@ -389,7 +389,7 @@ def _extend_tail_options(options, zone, frame_w, frame_h, used=None,
 
 
 def _attribute_rows(anchors, rows, row_gap, layout=DEFAULT_LAYOUT):
-    """把正文行归属到最近的选项锚点，返回 {字母: 拼好的文本}。
+    """把正文行归属到选项，返回 {字母: 拼好的文本}。
 
     anchors: [(字母, y)] 选项行的 y 锚点；
     rows: 待归属的正文行（调用方已按来源筛过、尚未归属的）。
@@ -397,14 +397,36 @@ def _attribute_rows(anchors, rows, row_gap, layout=DEFAULT_LAYOUT):
     的 SQL 题，A 的正文被折成 "...9500,120" 与 "00" 两行，第二次
     修复只改了槽位路径，实际生效的却是前缀路径——两处各写一遍就会
     差半拍。按 y 排序后再归属，折行的片段才按阅读顺序拼。
+
+    归属按**区间**算，不看“谁离我最近”：同一天整组回归的第 2 题，C 折成
+    4 行，第 4 行（"gs;"）距 C 的锚点 120px、距下一项 D 的锚点只有 60px，
+    “最近”规则把它塞到了 D 前面（导出成 "D. gs; D:SELECT …"）；第 3 题
+    的 D 也折成 4 行，第 4 行（"department"）超出 0.6 倍行距被直接丢掉。
+    选项是自上而下的块，锚点到下一个锚点之间就是它的地盘；只有最后
+    一项没有下一锚点截断，另用一整倍行距挡住页脚。
     """
     texts = {letter: "" for letter, _ in anchors}
     if not anchors or not rows:
         return texts
+    ordered = sorted(anchors, key=lambda a: a[1])
+    tolerance = row_gap * 0.25          # 正文行比锚点略高也算本项（同一行）
+    last_letter = ordered[-1][0]
     for r in sorted(rows, key=lambda row: row["y"]):
-        nearest = min(anchors, key=lambda a: abs(a[1] - r["y"]))
-        if abs(nearest[1] - r["y"]) <= row_gap * layout.row_gap_match_ratio:
-            texts[nearest[0]] = _append_text(texts[nearest[0]], r["text"])
+        y = r["y"]
+        picked = None
+        for letter, anchor_y in ordered:
+            if y + tolerance < anchor_y:
+                break
+            picked = (letter, anchor_y)
+        if picked is None:
+            # 比第一个锚点还高：只有贴得够近才收（整行被 OCR 抬高的情形）
+            nearest = min(ordered, key=lambda a: abs(a[1] - y))
+            if abs(nearest[1] - y) > row_gap * layout.row_gap_match_ratio:
+                continue
+            picked = nearest
+        elif picked[0] == last_letter and y - picked[1] > row_gap:
+            continue
+        texts[picked[0]] = _append_text(texts[picked[0]], r["text"])
     return texts
 
 

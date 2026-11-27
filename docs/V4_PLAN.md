@@ -957,6 +957,41 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
   → 点复制 → compose，A/B/C/D 四段文本完整、取回 `SELECT * FROM employees WHERE salary > 10000;`；
   拼好的题面真的发给豆包，**答 B**（期望 B，1.5s 判稳定）。
 
+**S6b-3 落地**（`v4-doubao-send-fix`，2026-11-27）：换到豆包后“发得出题、读得到回复、停得下来”。
+
+- 豆包的发送键命中外层包装、且灌字与点击挤在同一帧里（React 还没重渲染），点了等于没点。
+  `pagejs` 拆成 `fill_js`（只灌字）+ `press_js`（等一拍再点），`BrowserModel.send_text`
+  改四步循环（等输入框 → 空一拍 → 等发送键 → 复核后重来，`SEND_ROUNDS=3`）；
+  `send_js` 降为探针兜底，`__inner`/`__fire` 提供合成指针的替代路径。
+- 发不出去时不再“每题重试到失败上限”而卡住：`AutomationModel._fatal_stop()` 直接置停止位。
+- 回复选择器改为 `[class*='receive'] > div > div:first-child`（修前命中的是含
+  `--conversation-message-content-padding-right` 的空布局节点，永远读不到正文）。
+- 验收：**663 tests OK**（646+17）；真机豆包连问 **5/5**（9.7 / 5.0 / 4.9 / 4.5 / 5.2s）；
+  叫停 → 返回 **0.1s**。
+
+**S6b-5 收口**（`v4-s6b5-batch-regress`，2026-11-27）：browser 模式**整组真机回归**。
+
+- 验收工具 `_build/batch_regress.py` 走产品路径（QML → 设备页连接 → `build_session` →
+  `Session.run()`），段 A 连跑 N 题、段 B 启动 5s 后叫停；`TapDevice` 记录每次点击
+  （时间/名字/坐标/成败），报告汇总状态迁移、每题判分与导出目录。题目随机，所以验的是
+  **模块接缝**（题面解析 → 发题 → 盯页 → 点选项 → 判分 → 翻页 → 组末 → 统计 → 导出），
+  不依赖抽到代码块题。
+- 第一轮 6/6、导出 md/xlsx 与统计一致、叫停 2.0s；但导出的 **md 反向暴露两处折行归属缺陷**
+  （第 2 题 C 的 `gs;` 被塞到 D 前面、第 3 题 D 的 `department` 被丢掉）。根因是“最近锚点 +
+  `row_gap*0.6` 半径”：折到第 4 行时它离下一项更近、或超出半径。`_attribute_rows` 改为
+  **区间归属**（最后一个 `anchor_y ≤ y + 0.25*row_gap` 的锚点，末项另用一整倍行距挡页脚），
+  加 2 条 TDD 测试并用真机截图做确定性回放（`_build/replay_opts.py`）验证。
+- 第二轮跑到第 4 题卡住：**相邻两题答案都是 A**，豆包 1 秒就回了 `答案：A`，但新回复文本与
+  页面上挂着的上一题一字不差，`_FreshProbe` 的 `stale = 文本与基线相同` 永不解除 → 三次
+  “没等到新回复” → `fatal` 停机（诊断脚本 `_build/doubao_diag.py` 证明豆包侧完全正常）。
+  修法是把“有没有新回复”从“文本是否不同”改成“**助手消息条数是否增加**”：
+  `probe_js` 返回加 `count:nodes.length` → `parse_probe` 解析 → `wait.Probe` 加 `count` 字段 →
+  `_FreshProbe.stale` 要求“文本相同**且**条数没增”，条数增了也算 `changed`；`_ensure_idle`
+  顺手把发送前的最后一帧交出来当基线（不多打一次探针）；不返回 `count` 的站点自动退回旧行为。
+- 验收：**692 tests OK**（688+4）；金标 rapid **8/8**、相似度 1.000；真机第三轮 **6/6**、
+  答错 0、叫停 **0.2s**，序列 A / A / D / A / B / A（含相邻同答案），两次命中代码块「复制」
+  按钮，导出 6 题 / xlsx 7 行 × 6 列，状态迁移 13 次含 `group_end` 与「再来一组」。
+
 上面那行验收里的
 “登录重启不丢 / 连问 5 题 / 平均等待 / 隐藏模式无人值守 / 人工接管”需要接线后才有场景，
 文字上由本拍覆盖；**“重启后登录不丢”仍待用户在已登录站点上重启一次确认**。
@@ -1107,6 +1142,8 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
 | `v4-doubao-send-fix-b` | 2026-11-27 | 153 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本已删） | `_snapshots/v4-doubao-send-fix-b.zip`（3315.9 KB，sha256 `10b0d832…f285dcf`） | `v4-doubao-send-fix-b` | 同上 |
 | `v4-code-block-copy` | 2026-11-27 | 155 文件（S6b-4：**题干带代码块的题**——新增 `core/codeblock.py`（`find_copy_buttons` 整行白名单 + 中心 x ≥ 0.55 屏宽、`compose` 题干 + `CODE_NOTE` + 原文并清 `EDGE_CUT_TIP/NOTE`、`read_clipboard`/`write_clipboard` + `SENTINEL` 哨兵）；`core/session.py` 加 `clipboard`/`clipboard_write` 注入与 `_grab_code_blocks` / `_mark_clipboard` / `_read_clipboard` / `_wait_clipboard`；`quiz_parser.py` 修两处丢字（`WATERMARK_RE` 的 `\b\d{5,}\b` 把含 11000/10500/12000/10000 的选项正文整行当水印、`_append_text` 的头部重复判定吃掉折行尾数 `00`）+ 新增 `_attribute_rows` 把“竖带槽位”与“前缀拟合”两条归属路径收成一份；测试 +23） | `_snapshots/v4-code-block-copy.zip`（3325.6 KB，sha256 `76789b25…c92755`） | `v4-code-block-copy` | 验收：**686 tests OK**（663+23）；金标 paddle 8/8、相似度 1.000；真机那张 SQL 题选项从 `A:'00' B:'' C:'9000,9500' D:''` 恢复成四段完整文本，点题目代码块右上角「复制」**0.11s** 从电脑剪贴板取回 `SELECT * FROM employees WHERE salary > 10000;`；拼好的题面真的发给豆包 **两次都答 B**（发送 6.6 / 9.8s，等待各 1.5s 判稳定）；证据 `_snapshots/v4-code-block-copy/`（report + copy_probe/parse_probe/code_probe2/doubao_code 的 py 与 txt + code_ai_text/code_case.json/now.png） |
 | `v4-code-block-copy-b` | 2026-11-27 | 155 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本已删） | `_snapshots/v4-code-block-copy-b.zip`（3326.3 KB，sha256 `960ee6cb…2aab0529`） | `v4-code-block-copy-b` | 同上 |
+| `v4-s6b5-batch-regress` | 2026-11-27 | 155 文件（S6b-5：**browser 模式整组真机回归**——取证脚本 `_build/batch_regress.py`（不进快照；产品路径 QML → 连接 → `build_session` → `Session.run()`，段 A 连跑 N 题 + 段 B 启动 5s 叫停，`TapDevice` 记点击）；`quiz_parser._attribute_rows` 改**区间归属**（末项另用一整倍行距挡页脚）；`core/answer/pagejs.py` 的 `probe_js` 返回加 `count` + `parse_probe` 解析；`core/answer/wait.Probe` 加 `count` 字段；`core/answer/source.py` 的 `_FreshProbe`/`_wait_started` 认条数、`_ensure_idle` 交出发送前最后一帧当基线；`ui/browser.py` 透传 `count`；测试 +4（`test_parse_option_recovery.MultiRowOptionTest` 2 条、`test_answer_source.SameAnswerTwiceTest` 2 条）+ `test_pagejs` 补 2 条与 count 口径） | `_snapshots/v4-s6b5-batch-regress.zip`（3331.8 KB，sha256 `92cfff80…6792577e`） | `v4-s6b5-batch-regress` | 验收：**692 tests OK**（688+4）；金标 rapid **8/8**、相似度 1.000；审计最近 3 批 **14 张**七项全 0；真机整组 **6/6**（A/A/D/A/B/A，含相邻同答案与两次代码块「复制」）、叫停 **0.2s**、导出 md 6 题 / xlsx 7 行 × 6 列与统计一致；三处真缺陷：折行选项归属（区间规则）、相邻同答案被判“没回复”（改用消息条数）均为真机先暴露再修在根上 |
+| `v4-s6b5-batch-regress-b` | 2026-11-27 | 155 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本留在 `_build` 不进快照） | `_snapshots/v4-s6b5-batch-regress-b.zip`（大小与 sha256 见 git 提交） | `v4-s6b5-batch-regress-b` | 同上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1357,6 +1394,17 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   `BrowserAnswerSource` 接线 + 运行期隐藏/恢复 + 设置页与答题页按模式切换；
   **646 tests OK**；真机文心一言 **5/5**（A/B/C/D/ABD，3.2~5.5s）；真机又摸出三条
   判定缺陷（发送键可用性不可作结束信号、`send_ok` 谎报、流式占位词）并修掉
+- [x] **S6b-3 豆包发送修复**（2026-11-27，`v4-doubao-send-fix`）：灌字与点发送拆两次 JS +
+  四步循环复核（`SEND_ROUNDS=3`）+ 发不出去就 `fatal` 停机 + 回复选择器改
+  `[class*='receive'] > div > div:first-child`；**663 tests OK**；真机豆包 **5/5**、叫停 0.1s
+- [x] **S6b-4 代码块取回**（2026-11-27，`v4-code-block-copy`）：`core/codeblock.py` 点题目
+  代码块「复制」取原文（剪贴板哨兵防“复制了但内容相同”）+ 修两处选项丢字 + 归属规则收成一份；
+  **686 tests OK**；真机取回 `SELECT * FROM employees WHERE salary > 10000;` 并答对 B
+- [x] **S6b-5 整组真机回归**（2026-11-27，`v4-s6b5-batch-regress`）：browser 模式 6 题整组（含组末
+  「再来一组」）+ 叫停，题目随机所以验模块接缝；两轮暴露的缺陷都修在根上——折行选项归属改
+  **区间规则**（`_attribute_rows`）、“新回复”判定改用**助手消息条数**（`Probe.count`，相邻两题
+  同答案不再误判“没回复”）；**692 tests OK**、金标 8/8；真机 **6/6**（A/A/D/A/B/A，含两次代码块
+  「复制」）、叫停 0.2s、导出 md/xlsx 与统计一致
 - 之后：S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
 
 ### 9.3 挂账不改

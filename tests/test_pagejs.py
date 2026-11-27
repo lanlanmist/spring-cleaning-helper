@@ -46,7 +46,7 @@ class ProbeJsTest(unittest.TestCase):
         self.assertTrue(script.startswith("(function(){"))
         self.assertTrue(script.endswith("()"))
         self.assertIn("JSON.stringify", script)
-        for key in ("stop", "send", "text"):
+        for key in ("stop", "send", "text", "count"):
             self.assertIn(key, script)
 
     def test_carries_all_three_selector_groups(self):
@@ -167,12 +167,25 @@ class ParseProbeTest(unittest.TestCase):
         raw = json.dumps({"stop": True, "send": False, "text": "最终答案：B"},
                          ensure_ascii=False)
         self.assertEqual(pagejs.parse_probe(raw),
-                         {"stop": True, "send": False, "text": "最终答案：B"})
+                         {"stop": True, "send": False, "text": "最终答案：B",
+                          "count": 0})
 
     def test_non_string_values(self):
         raw = json.dumps({"stop": 1, "send": 0, "text": 42})
         self.assertEqual(pagejs.parse_probe(raw),
-                         {"stop": True, "send": False, "text": ""})
+                         {"stop": True, "send": False, "text": "",
+                          "count": 0})
+
+    def test_count_of_assistant_messages(self):
+        """条数是“有没有新回复”的唯一可靠凭据（相邻两题答案一样时文本不变）。"""
+        raw = json.dumps({"stop": False, "send": True, "text": "答案：A",
+                          "count": 4})
+        self.assertEqual(pagejs.parse_probe(raw)["count"], 4)
+
+    def test_missing_or_bad_count_is_zero(self):
+        for extra in ({}, {"count": None}, {"count": "x"}, {"count": -2}):
+            raw = json.dumps(dict({"text": "答案：A"}, **extra))
+            self.assertEqual(pagejs.parse_probe(raw)["count"], 0, repr(extra))
 
     def test_bad_values_are_none(self):
         """导航中/被拦截时 runJavaScript 可能回 None 或半截串，一律当读不到。"""

@@ -216,6 +216,39 @@ class OldReplyGuardTest(SourceTestCase):
         self.assertEqual(source("题干", OPTIONS), "A")
 
 
+class SameAnswerTwiceTest(SourceTestCase):
+    """连续两题答案相同（都答 A）：新回复与上一题一字不差，也必须认。
+
+    真机 2026-11-27 整组回归的实际事故：第 3 题答 A、第 4 题答案也是 A，
+    豆包发出后 1 秒就回了 "答案：A"，但新回复的文本与页面上挂着的上一题
+    答复完全相同，被判成"没等到新回复"，重试三次后停机。
+
+    可靠的凭据是助手消息的**条数**：新回复会多出一条，文本却可能不变。
+    """
+
+    def test_same_text_new_message_is_accepted(self):
+        source, _browser, logs = self.make([
+            # 发送前：页面上挂着上一题的 "答案：A"（助手消息共 3 条）
+            Probe(False, "答案：A", True, 3),
+            # 发出后新消息出现（第 4 条），还在生成
+            Probe(True, "答案：A", False, 4),
+            # 生成结束：文本与上一题一样，但条数变了
+            Probe(False, "答案：A", True, 4),
+            Probe(False, "答案：A", True, 4),
+            Probe(False, "答案：A", True, 4),
+        ], reply="答案：A")
+        self.assertEqual(source("题干", OPTIONS), "A")
+        self.assertFalse(any("没等到新回复" in line for line in logs))
+
+    def test_same_text_without_new_message_still_gives_up(self):
+        """条数一直没变：文本再像也不能当新答案（不设闸也不能白答旧题）。"""
+        source, _browser, logs = self.make(
+            [Probe(False, "答案：A", True, 3)] * 400,
+            reply="答案：A", cfg=Cfg(ai_wait_ms=3000))
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertTrue(any("没等到新回复" in line for line in logs))
+
+
 class IdleGateTest(SourceTestCase):
     def test_waits_for_previous_round_to_finish(self):
         logs = []

@@ -319,6 +319,72 @@ class NumericOptionTest(unittest.TestCase):
         self.assertIn("9000, 11000, 10500,9500,12000", question)
 
 
+class MultiRowOptionTest(unittest.TestCase):
+    """真机 2026-11-27 整组回归：选项折成 3~4 行时的归属。
+
+    SQL 选项在窄框里折行，一个选项能占四行。旧规则“归属到最近的锚点、
+    距离不超过 row_gap×0.6”在两种情况下出错：
+
+    1. C 折到第 4 行（第 2 题的 "gs;"）：距 C 的锚点 120px，距下一项 D
+       的锚点只有 60px，于是被塞到 D 前面，导出成 "D. gs; D:SELECT …"；
+    2. D 折到第 4 行（第 3 题的 "department"）：距 D 的锚点 150px，
+       超出 0.6 倍行距，整行被丢掉。
+
+    选项是自上而下的块，锚点到下一个锚点之间就是它的地盘。
+    """
+
+    def _page_with_long_c(self):
+        rows = head("[题目：]在用户行为分析中，统计每日独立",
+                    "访客数（UV）的SQL，正确写法是？")
+        rows += [line(MARKER_X, 700, MARKER_X + 57, 730, "A."),
+                 line(230, 700, 960, 730, "A:SELECT DATE(access_time),CO"),
+                 line(230, 740, 960, 770, "UNT(DISTINCT user_id) FROM lo"),
+                 line(230, 780, 960, 810, "gs GROUP BY DATE(access_tim"),
+                 line(230, 820, 300, 850, "e);"),
+                 line(MARKER_X, 1000, MARKER_X + 44, 1030, "B."),
+                 line(230, 1000, 743, 1030, "B:SELECT access_time,COUNT(u"),
+                 line(230, 1040, 700, 1070, "ser_id) FROM logs;"),
+                 line(MARKER_X, 1240, MARKER_X + 44, 1270, "C."),
+                 line(230, 1240, 960, 1270, "C:SELECT DATE(access_time),CO"),
+                 line(230, 1280, 960, 1310, "UNT(user_id) OVER(PARTITION"),
+                 line(230, 1320, 960, 1350, "BY DATE(access_time)) FROM lo"),
+                 line(230, 1360, 300, 1390, "gs;"),
+                 line(MARKER_X, 1420, MARKER_X + 44, 1450, "D."),
+                 line(230, 1420, 960, 1450, "D:SELECT access_time,COUNT(D")]
+        return rows + tail(1560)
+
+    def test_fourth_row_stays_with_its_option(self):
+        """C 的第 4 行 "gs;" 离 D 更近，但仍属于 C。"""
+        _q, options = parse_question_page(self._page_with_long_c(), W, H)
+        self.assertTrue(options["C"]["text"].endswith("FROM lo gs;"),
+                        options["C"]["text"])
+        self.assertTrue(options["D"]["text"].startswith("SELECT access_time"),
+                        options["D"]["text"])
+
+    def _page_with_long_d(self):
+        rows = head("[题目：]某公司统计员工绩效时，需排除平",
+                    "均分低于80的部门。正确的SQL写法是（）")
+        rows += [line(MARKER_X, 760, MARKER_X + 57, 790, "A."),
+                 line(230, 760, 960, 790, "A:SELECT department FROM sco"),
+                 line(230, 800, 900, 830, "res GROUP BY department WHE"),
+                 line(MARKER_X, 1040, MARKER_X + 44, 1070, "B."),
+                 line(230, 1040, 960, 1070, "B:SELECT department FROM sco"),
+                 line(MARKER_X, 1160, MARKER_X + 44, 1190, "C."),
+                 line(230, 1160, 960, 1190, "C:SELECT department FROM sco"),
+                 line(MARKER_X, 1340, MARKER_X + 44, 1370, "D."),
+                 line(230, 1340, 960, 1370, "D:SELECT department FROM sc"),
+                 line(230, 1390, 960, 1420, "ores GROUP BY department WH"),
+                 line(230, 1440, 960, 1470, "ERE AVG(score) >= 80 ORDER BY"),
+                 line(230, 1490, 430, 1520, "department")]
+        return rows + tail(1640)
+
+    def test_last_option_keeps_its_tail(self):
+        """D 的第 4 行 "department" 超出旧半径，也要收回。"""
+        _q, options = parse_question_page(self._page_with_long_d(), W, H)
+        self.assertTrue(options["D"]["text"].endswith("ORDER BY department"),
+                        options["D"]["text"])
+
+
 class WatermarkNoiseTest(unittest.TestCase):
     """水印判定：只有整行纯长数字串才是水印（真机 2026-11-27）。"""
 

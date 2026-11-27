@@ -84,10 +84,13 @@ def _click_helper():
 
 
 def probe_js(site):
-    """探测一次页面状态：停止键在不在、发送键可不可用、最后一条回复多长。
+    """探测一次页面状态：停止键在不在、发送键可不可用、最后一条回复多长、共有几条。
 
-    返回 JSON 字符串：`{"stop":bool,"send":bool,"text":str}`。
-    ——正好是 `core/answer/wait.py:Probe` 要的三个字段。
+    返回 JSON 字符串：`{"stop":bool,"send":bool,"text":str,"count":int}`。
+    前三个字段是 `core/answer/wait.py:Probe` 的原有字段；`count` 是页面上
+    助手消息的条数——连续两题的答案相同时（都答 "答案：A"），光看文本
+    分不出“新回复”和“上一题还挂着”，只有多出来一条才是真凭据
+    （2026-11-27 整组回归的真实事故）。
     """
     return (
         "(function(){%s"
@@ -100,7 +103,8 @@ def probe_js(site):
         "text=(last.innerText||last.textContent||'');}"
         "var enabled=!!send&&!send.disabled"
         "&&send.getAttribute('aria-disabled')!=='true';"
-        "return JSON.stringify({stop:!!stop,send:enabled,text:text});})()"
+        "return JSON.stringify({stop:!!stop,send:enabled,text:text,"
+        "count:nodes.length});})()"
         % (_helper(), _selectors(site, "stop"), _selectors(site, "send"),
            json.dumps(site.get("assistant") if isinstance(site, dict) else None,
                       ensure_ascii=False)
@@ -230,10 +234,13 @@ def press_js(site):
 
 
 def parse_probe(raw):
-    """`probe_js` 的回值 → `{"stop":bool,"send":bool,"text":str}`；坏值 None。
+    """`probe_js` 的回值 → `{"stop":bool,"send":bool,"text":str,"count":int}`；坏值 None。
 
     页面导航中 JS 可能返回 None 或半截字符串，这里一律当"读不到"，
     由 `wait.py` 按"仍在生成"处理，绝不把半截当最终答案。
+
+    `count`（助手消息条数）缺省或给坏了都给 0：老站点/老脚本不返回这个
+    字段，调用方按“条数没变”处理，退回到原来只看文本的判定。
     """
     if not isinstance(raw, str) or not raw.strip():
         return None
@@ -244,9 +251,14 @@ def parse_probe(raw):
     if not isinstance(data, dict):
         return None
     text = data.get("text")
+    try:
+        count = max(0, int(data.get("count") or 0))
+    except (TypeError, ValueError):
+        count = 0
     return {"stop": bool(data.get("stop")),
             "send": bool(data.get("send")),
-            "text": text if isinstance(text, str) else ""}
+            "text": text if isinstance(text, str) else "",
+            "count": count}
 
 
 def clean_reply(text):
