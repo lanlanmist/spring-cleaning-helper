@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """PC 侧 AI 交互（V4 S4.3）：发题、滚到页末、读答案。
 
-从 `ai_bridge.AiBridgeMixin` 搬出来，外部依赖收成三样：
+从 Tk 时代的 `AiBridgeMixin` 搬出来（该类随 S5.5b 删除），外部依赖收成三样：
 
 - `DesktopDriver`：剪贴板 / 鼠标 / 截屏六个动作。真机实现是
   `PyAutoGuiDesktop`（pyautogui + pyperclip + mss），测试用 `FakeDesktop`；

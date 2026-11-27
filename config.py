@@ -1,16 +1,9 @@
 import os
 import sys
-import ctypes
 
-# --- DPI 适配（Tk 必须在创建窗口前设 system-DPI aware） ---
-# V4 S5.1：Qt 外壳自己会设 per-monitor v2；先调 SetProcessDPIAware 会让 Qt 的
-# SetProcessDpiAwarenessContext 失败并刷一条警告，所以 Qt 模式下跳过
-# （main.py 在 import 任何项目模块之前设 CLEANHELPER_QT_SHELL=1）。
-if os.environ.get("CLEANHELPER_QT_SHELL") != "1":
-    try:
-        ctypes.windll.user32.SetProcessDPIAware()
-    except (AttributeError, OSError):
-        pass
+# --- DPI 适配 ---
+# V4 S5.5b 删掉 Tk 后这里不再调 SetProcessDPIAware：Qt 自己会设 per-monitor v2，
+# 先调旧 API 反而让它的 SetProcessDpiAwarenessContext 失败并刷警告。
 
 # --- 屏蔽 Paddle 杂讯（必须在 import paddleocr 之前设置才生效） ---
 # paddleocr 的导入与模型加载已移到 ocr_engine.get_ocr()（懒加载），

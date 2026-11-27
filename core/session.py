@@ -16,7 +16,8 @@
 
 S4.4 把 V3.4 留在 `AutomationMixin` 里的最后一截也搬了进来：长题滚动采集、
 判分页下滚补读、提交轮询（`_wait_and_submit`）、题目导出与三类截图。
-外壳（S4.5 起是 `ocr_app_tk.TkShell`）如今只剩“把现场装进 Session 再 run”。
+外壳（S4.5 是 `TkShell`，S5.5b 起换成 `ui/automation_model.py`）只负责
+“把现场装进 Session 再 run”。
 
 依赖在 S4.1 的四样之外又多了三样，都是可选的：
 

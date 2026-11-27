@@ -1,7 +1,8 @@
 pragma Singleton
 
-// 主题单例：5 套主题。前 4 套的键名与 Tk 的 ui_widgets.THEMES 一致，按 MAA 观感
-// 平移到深色；第 5 套 `light` 是 MAA 的浅色口径（白卡 + 浅灰底），Tk 侧没有对应项。
+// 主题单例：5 套主题。前 4 套的键名沿用 Tk 时代 ui_widgets.THEMES 的口径（那份
+// Tk 实现已随 S5.5b 删除），按 MAA 观感平移到深色；第 5 套 `light` 是 MAA 的浅色
+// 口径（白卡 + 浅灰底），Tk 侧没有对应项。
 //
 // 平移口径：MAA 的固定参数（底色 #1A1A1C / 卡片 #26262A / 圆角 8 / 强调 #4A9EFF）
 // 落在深色基座上，4 套深色只换中性色倾向与强调色——这样 params.json 的 ui_theme

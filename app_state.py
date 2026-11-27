@@ -1,8 +1,10 @@
 """运行期共享的状态常量与参数快照。
 
-这些定义原先写在 ocr_app.py 模块级，拆分后 vision / ai_bridge / ocr_app_tk
-等多个模块都要引用它们。放在独立模块可避免各 mixin 之间互相 import 造成
-循环依赖（各模块只依赖本模块，不依赖 ocr_app）。
+这些定义原先写在 Tk 外壳的模块级，拆分时 vision / ai_bridge / ocr_app_tk 等多个
+模块都要引用它们；放在独立模块可避免各 mixin 之间互相 import 造成循环依赖。
+
+那几个 Tk 模块已随 S5.5b 删除，如今只剩 `core/state.py` 与 Qt 侧的参数模型在用；
+保留独立模块的理由依然是“零 UI 依赖，测试可以直接 import”。
 """
 
 import re

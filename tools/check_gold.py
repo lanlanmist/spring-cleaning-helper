@@ -6,7 +6,8 @@
     letters  端到端（OCR + 竖带槽位）拿到的选项字母集合是否等于金标
     q_head   题干前 N 字与金标的字符相似度（difflib，去标点空格后比较）
 
-默认走 `--mode vision`，复刻 `VisionMixin._parse_page`：全屏解析后选项不足
+默认走 `--mode vision`，复刻 Tk 时代 `VisionMixin._parse_page` 的口径（该类已随
+S5.5b 删除，等价实现现在是 `core.vision`）：全屏解析后选项不足
 就裁左竖带直读槽位再解析一次，取更优解——这才是 App 真实拿到的结果。
 两种对照口径：
     full   只跑全屏解析（旧口径，不含竖带补位）

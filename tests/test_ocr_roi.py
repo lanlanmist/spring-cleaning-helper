@@ -2,7 +2,7 @@
 """区域识别与帧级 OCR 缓存：都是"少跑一次就少付两秒"的机械活儿。
 
 不读图、不加载模型：引擎是假的，只记录被调用了几次。
-S4.2 起缓存在 `core.vision.Vision` 里（旧的 `VisionMixin` 只做转交）。
+S4.2 起缓存在 `core.vision.Vision` 里；Tk 时代的 `VisionMixin` 已随 S5.5b 删除。
 """
 
 import unittest

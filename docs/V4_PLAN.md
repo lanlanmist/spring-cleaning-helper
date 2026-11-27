@@ -786,6 +786,35 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
     无设备时 `start()` 只记日志、`running=False`；**本机 `adb devices` 为空，任务级
     真机验收与冷启复测留到 S5.5b**
 
+- **S5.5b 切默认入口**（Tk 全套删除，`main.py` 只走 Qt）：
+  - 删 9 个 Tk 模块：`ocr_app.py` / `ocr_app_tk.py` / `ui_panels.py` / `ui_widgets.py` /
+    `gui_selectors.py` / `calibration.py` / `device.py` / `vision.py` / `ai_bridge.py`，
+    连带删 `tests/test_tk_shell.py` / `tests/test_ai_bridge.py`（两者只测薄壳委托与转交）
+  - `main.py` 30 行：直接 `from ui.app import run`；`--qt` 保留为兼容参数——旧快捷方式
+    带着它启动不报错，但不再把它传给 `QGuiApplication`；依赖缺失时给可执行的 pip 提示
+    并返回 1，而不是抛 `ImportError` 后一闪而过
+  - `config.py` 删掉 `SetProcessDPIAware` 与 `CLEANHELPER_QT_SHELL` 判断：Qt 自己会设
+    per-monitor v2，先调旧 API 反而让它的 `SetProcessDpiAwarenessContext` 失败并刷警告
+  - `ui/theme.py` 去 Tk 常量（`TK_KEYS` / `tk_keys()`）；`ui/app.py` 不再 setdefault
+    `CLEANHELPER_QT_SHELL`，首帧日志补 `flush=True`（冷启验收要靠管道读这一行）
+  - `tools/backfill_answers.py` 改走 `core.vision.Vision`：`_LogCollector` 接 `on_log`
+    并挂 `recoverer.logs`，`recover_one` 调 `ocr_frame` / `correct_answer`（单测仍用 mock）
+  - `tools/sync_release.py` 的 `SOURCE_FILES` 收成 11 项（删掉 9 个 Tk 文件）
+  - 顺带清掉 11 处"Tk 还在"的过时陈述（`ui/__init__.py` / `app_state.py` /
+    `core/session.py` / `core/vision.py` / `core/hooks.py` / `core/aibridge.py` /
+    `ui/qml/Theme.qml` / `tests/test_ocr_roi.py` / `tests/test_parse_page.py` /
+    `tools/backfill_answers.py` / `tools/check_gold.py`），历史沿革一律表述为"Tk 时代"
+  - **排查结论七：子进程 stdout 走管道时按 locale 编码**。`subprocess(... encoding="utf-8")`
+    读 `python main.py` 会得到 `[qt] QML ???? 1.22s`，匹配不到"QML 载入"，看起来像
+    "进程没出首帧"。给子进程 `env=PYTHONIOENCODING=utf-8` 才对
+  - **排查结论八：`readline()` 在子进程一声不吭时永久阻塞**。验收脚本必须挂看门狗
+    （超时只 `proc.kill()`）；`taskkill /T /F` 会卡住或拒绝访问，不能用来收尾
+  - 验收：**497 tests OK**（511 − 14）；金标 rapid 8/8、题干相似度 1.000；审计最近
+    3 批 **50 张**七项全 0；`import` 级残留 0 条；冷启首帧 **1.70s**
+    （`[qt] QML 载入 1.22s`）/ 热启 **1.25s**（0.73s），`--qt` 兼容路径 1.29s；
+    真机 `connected=True`、`46HDU19821003257`、`1080x2310 密度 480`、预览出帧、
+    设备页与答题页实拍正常；release 目录残留的 9 个 Tk 文件一并删除
+
 ### S6 内置浏览器（功能 3）
 
 **存储与登录**：`QWebEngineProfile(persistentStoragePath=%LOCALAPPDATA%\CleanHelper\webprofile)` → cookie/localStorage 落盘，重启免登录。首启页列出 Kimi / DeepSeek / 豆包 / 通义千问 / 智谱清言 / 腾讯元宝 / 文心一言 / ChatGPT，点击即导航，记住上次站点。
@@ -968,6 +997,8 @@ MAA 观感固定参数：底色 `#1A1A1C`、卡片 `#26262A` 圆角 8、主强�
 | `v4-s5-four-pages-b` | 2026-11-26 | 142 文件（**只补台账行**：自己这一行的 sha 由此后一个 git 提交携带，本行所在的 zip 无法自含自身 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-four-pages-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-four-pages-b` | 同上 |
 | `v4-s5-selector` | 2026-11-27 | 147 文件（S5.5a：**框选器 + 自动化接线**——新增 `ui/qml/CaptureOverlay.qml`（全屏无边框置顶 `Window` + 橡皮筋 + 取点模式 + Esc 取消）/ `ui/capture.py`（`CaptureController`：逻辑像素 × `devicePixelRatio`、反向拖拽归一、跨度 <8 按取消、迟到提交丢弃）/ `ui/automation_model.py`（`AutomationModel` + `AutomationHooks`：标定队列、四项启动前置检查、`finally` 复位 `running`、注入 `runner`/`ready` 可测）/ `tests/test_capture.py` / `tests/test_automation.py`；`ui/qml/pages/QuizPage.qml` 重写（运行控制卡 + 标定卡 + prompt 卡，两个运行按钮通电）；`Main.qml` 加 Esc `Shortcut` 与覆盖层实例；`ui/app.py` 注入 `capture`/`automation` + `LogRelay` 跨线程转发 + OCR 后台预热 + 全局 Esc 钩子 + `aboutToQuit` 收尾；`ui/device_model.py` 加 `service()`；`tests/test_qt_pages.py` 3 条替换 1 条；`docs` §4 补 5.5a、§9.2 拆 S5.5a/b） | `_snapshots/v4-s5-selector.zip`（3281.9 KB，sha256 `a66def93…d26c66c2`） | `v4-s5-selector` | 验收：**511 tests OK**（+21）；金标 rapid 8/8、相似度 1.000；审计最近 3 批 **50 张**七项全 0；真机鼠标 (300,300)→(900,800) 得 `_roi=(300,300,900,800)`，40% 黑遮罩 + 红虚框（600 × 500）+ 绿提示条可见；标定 `(200,200,900,700)`/`(400,500)`/`(500,600)` → `calibrated=True`；无设备时 `start()` 只记日志 `running=False`；**`adb devices` 为空，任务级验收与冷启留到 S5.5b**；证据 `_snapshots/v4-s5-selector/`（report + t/gold/audit/newlines + 七张截图） |
 | `v4-s5-selector-b` | 2026-11-27 | 147 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-selector-b.zip`（3281.9 KB，sha256 `517da35c…0c439333`） | `v4-s5-selector-b` | 同上 |
+| `v4-s5-tk-removed` | 2026-11-27 | 136 文件（S5.5b：**切默认入口**——删 9 个 Tk 模块（`ocr_app` / `ocr_app_tk` / `ui_panels` / `ui_widgets` / `gui_selectors` / `calibration` / `device` / `vision` / `ai_bridge`）+ 2 个测试（`test_tk_shell` / `test_ai_bridge`）；`main.py` 30 行只走 `ui.app.run`（`--qt` 仅兼容）；`config.py` 去 `SetProcessDPIAware`；`ui/theme.py` 去 `TK_KEYS`/`tk_keys()`；`ui/app.py` 去 `CLEANHELPER_QT_SHELL` 并给首帧日志补 `flush`；`tools/backfill_answers.py` 改走 `core.vision.Vision`；`tools/sync_release.py` 白名单收 11 项；另清 11 处"Tk 还在"的过时注释；`docs` §4 补 5.5b、§9.2 勾掉 S5.5b） | `_snapshots/v4-s5-tk-removed.zip`（3243.7 KB，sha256 `5ec725d6…8325a98d`） | `v4-s5-tk-removed` | 验收：**497 tests OK**（511−14）；金标 rapid 8/8、相似度 1.000；审计最近 3 批 **50 张**七项全 0；`import` 级残留 0 条；冷启首帧 **1.70s**（QML 载入 1.22s）/ 热 **1.25s**（0.73s）、`--qt` 兼容 1.29s（上一轮 1.58s / 1.29s）；真机 `connected=True` `1080x2310 密度 480`、预览出帧、设备页与答题页实拍正常；证据 `_snapshots/v4-s5-tk-removed/`（report + t/gold/audit/residue/boot ×3/newlines + 五张图） |
+| `v4-s5-tk-removed-b` | 2026-11-27 | 136 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-tk-removed-b.zip`（大小与 sha256 见 git 提交） | `v4-s5-tk-removed-b` | 同上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1203,10 +1234,11 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
     左侧 72px 图标栏（空间留给右侧常驻预览）；`preview_source` 原来 `stop(1.0)` 再
     `start` 换设备，S5.4 收尾改成 `switch()`（主线程不再 join）；置顶重建原生窗口时
     必须补齐标题栏四个 hint，否则右上角三个按钮全没
-- [x] **S5.5a 框选器 + 自动化接线**（2026-11-27，`v4-s5-selector`）：`CaptureOverlay.qml` + `ui/capture.py` + `ui/automation_model.py`；
-  答题页两个运行按钮通电、标定四项可走；Tk 仍在（下一步删）
-- [ ] **S5.5b 切默认入口**：删 Tk 全套；`main.py` 默认走 Qt；复测冷启首帧
-  （当前 1.58s 冷 / 1.29s 热，Packaged 后要 < 1.5s）
+- [x] **S5.5a 框选器 + 自动化接线**（2026-11-27，`v4-s5-selector`）：`CaptureOverlay.qml` + `ui/capture.py` + `ui/automation_model.py`；
+  答题页两个运行按钮通电、标定四项可走；Tk 仍在（下一步删）
+- [x] **S5.5b 切默认入口**（2026-11-27，`v4-s5-tk-removed`）：删 Tk 全套 9 个模块 + 2 个测试；
+  `main.py` 只走 Qt（`--qt` 仅兼容）；复测冷启首帧 **1.70s** / 热 **1.25s**
+  （上一轮 1.58s / 1.29s；冷启多出的 0.12s 与热启相当，属首帧前的固定开销，Packaged 后要 < 1.5s）
 - 之后：S6 内置浏览器（含 `core/answer/extract.py` 四层提取、稳定判定替代固定 15s）→
   S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
 

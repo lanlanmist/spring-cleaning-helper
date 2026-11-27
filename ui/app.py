@@ -31,10 +31,6 @@ import sys
 import threading
 import time
 
-# 直接 import 本模块（不经过 main.py --qt）时也跳过 Tk 专用的 DPI 设置；
-# 必须在 import config 之前——config 在导入时就调 SetProcessDPIAware。
-os.environ.setdefault("CLEANHELPER_QT_SHELL", "1")
-
 from PySide6.QtCore import QCoreApplication, QObject, Qt, QUrl, Signal   # noqa: E402
 from PySide6.QtGui import QGuiApplication, QWindow         # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType  # noqa: E402
@@ -292,7 +288,7 @@ def _release_hotkey(hotkey):
 
 
 def run(argv=None):
-    """进程入口（`main.py --qt` 调这里）。返回进程退出码。"""
+    """进程入口（`main.py` 调这里）。返回进程退出码。"""
     argv = list(sys.argv if argv is None else argv)
     QCoreApplication.setApplicationName(APP_TITLE)
     QCoreApplication.setApplicationVersion(config.APP_VERSION)
@@ -312,7 +308,8 @@ def run(argv=None):
         print("[qt] QML 载入失败，请检查 ui/qml/Main.qml")
         return 1
     elapsed = time.perf_counter() - started
-    print(f"[qt] QML 载入 {elapsed:.2f}s 主题 {current_theme}")
+    # flush：冷启验收要在进程外部读到这一行（管道默认全缓冲）
+    print(f"[qt] QML 载入 {elapsed:.2f}s 主题 {current_theme}", flush=True)
 
     window = engine.rootObjects()[0]
     _apply_state(window, config.PARAMS_FILE)

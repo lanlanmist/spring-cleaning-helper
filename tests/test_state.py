@@ -1,18 +1,16 @@
 # -*- coding: utf-8 -*-
-"""页面状态判定：夹具回归 + 新旧实现等价性。
+"""页面状态判定：夹具回归。
 
-等价性这一条是 S1 的安全网：把判定逻辑从 VisionMixin 搬到 core.state 时，
-只要新旧两端对同一批 OCR 结果给出完全相同的 (state, 坐标)，就说明重构
-没有改变任何行为。
+S1 刚把判定逻辑从 VisionMixin 搬到 core.state 时还留着一组“新旧等价”断言；
+S5.5b 删掉 Tk 后 VisionMixin 不存在了，core.state 是唯一实现，这组安全网
+随之退场——夹具本身（录制时的期望值）已经锁住了行为。
 """
 
-import types
 import unittest
 
 from core.state import (answer_label_band, box_center, detect_state,
                        extract_correct_answer)
 from tests import lines_of, load_fixtures
-from vision import VisionMixin
 
 KNOWN_STATES = ("question", "submitted", "result", "group_end", "unknown")
 
@@ -27,16 +25,6 @@ class DetectStateTest(unittest.TestCase):
             with self.subTest(fixture=fx["name"]):
                 state, _pos = detect_state(lines_of(fx), fx["frame_h"])
                 self.assertEqual(fx["state"], state)
-
-    def test_state_and_click_pos_equivalent_to_mixin(self):
-        """委托前后结果逐字段相等（含“确定/下一题”按钮坐标）。"""
-        stub = types.SimpleNamespace(_box_center=VisionMixin._box_center)
-        for fx in load_fixtures():
-            lines = lines_of(fx)
-            with self.subTest(fixture=fx["name"]):
-                self.assertEqual(
-                    detect_state(lines, fx["frame_h"]),
-                    VisionMixin._detect_state(stub, lines, fx["frame_h"]))
 
     def test_all_states_covered(self):
         """夹具集合必须覆盖全部状态，否则这条回归是残缺的。"""
@@ -57,13 +45,6 @@ class CorrectAnswerTest(unittest.TestCase):
             with self.subTest(fixture=fx["name"]):
                 self.assertEqual(fx["expect"].get("correct"),
                                  extract_correct_answer(lines_of(fx)))
-
-    def test_equivalent_to_mixin(self):
-        for fx in load_fixtures():
-            lines = lines_of(fx)
-            with self.subTest(fixture=fx["name"]):
-                self.assertEqual(extract_correct_answer(lines),
-                                 VisionMixin._extract_correct_answer(lines))
 
     def test_multi_answer_joined_by_comma(self):
         fx = next(f for f in load_fixtures() if f["name"] == "r_multi")
@@ -145,9 +126,9 @@ class BoxCenterTest(unittest.TestCase):
         box = [[0, 0], [10, 0], [10, 20], [0, 20]]
         self.assertEqual((5.0, 10.0), box_center(box))
 
-    def test_equivalent_to_mixin(self):
+    def test_center_of_non_square(self):
         box = [[3.5, 7.0], [13.5, 7.0], [13.5, 27.0], [3.5, 27.0]]
-        self.assertEqual(VisionMixin._box_center(box), box_center(box))
+        self.assertEqual((8.5, 17.0), box_center(box))
 
 
 if __name__ == "__main__":

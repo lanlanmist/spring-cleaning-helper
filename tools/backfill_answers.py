@@ -36,7 +36,7 @@ from core.exporter import (MD_NAME, MISSING_CORRECT,     # noqa: E402
 
 # numpy / PIL / vision 只在真要读图时才导入：只解析 md 的调用（含单测）
 # 不必为 OCR 依赖付代价。
-SHOT_SUBDIR = "截图"      # 与 ocr_app.start_automation 保持一致
+SHOT_SUBDIR = "截图"      # 与 Session 导出时的截图子目录同名
 
 _HEAD_RE = re.compile(r"^##\s+(\d+)\.\s*(.*)$")
 _TAIL_RE = re.compile(r"^(.*?)\s{2,}(\d{2}:\d{2}:\d{2})$")
@@ -140,18 +140,28 @@ def shot_index(name):
 # ----------------------------------------------------------------------
 # 重算答案
 # ----------------------------------------------------------------------
+class _LogCollector(object):
+    """把 `Vision` 的 on_log 收进列表（只关心“标签行重认”这类提示）。"""
+
+    def __init__(self):
+        self.logs = []
+
+    def on_log(self, message):
+        self.logs.append(str(message))
+
+
 def make_recoverer():
-    """构造一个只提供 log 的 VisionMixin 子类实例（惰性导入）。"""
-    from vision import VisionMixin
+    """构造一个只做 OCR + 取正确答案的 Vision 实例（惰性导入，避免加载模型）。
 
-    class Recoverer(VisionMixin):
-        def __init__(self):
-            self.logs = []
+    S5.5b 删掉 Tk 后不再是 VisionMixin 子类：`core.vision.Vision` 就是唯一实现，
+    hooks 换成收集器，调用方仍按 `recoverer.logs` 取回日志。
+    """
+    from core.vision import Vision
 
-        def log(self, message):
-            self.logs.append(str(message))
-
-    return Recoverer()
+    collector = _LogCollector()
+    recoverer = Vision(hooks=collector)
+    recoverer.logs = collector.logs
+    return recoverer
 
 
 def recover_one(recoverer, path):
@@ -160,8 +170,8 @@ def recover_one(recoverer, path):
     from PIL import Image
 
     frame = np.array(Image.open(path).convert("RGB"))
-    lines = recoverer._ocr_frame(frame) or []
-    return recoverer._correct_answer(frame, lines), len(lines)
+    lines = recoverer.ocr_frame(frame) or []
+    return recoverer.correct_answer(frame, lines), len(lines)
 
 
 def collect_shots(run_dir):
