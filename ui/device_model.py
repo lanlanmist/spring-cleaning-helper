@@ -194,10 +194,13 @@ class DeviceModel(QObject):
                    % (model, serial, w, h, density))
         self._note("附加设置：%s。" % summary)
         if "--turn-screen-off" in flags:
-            # 真机实测（S6b-6）：屏幕一关，adb screencap 只能拿到关屏前
-            # 那一帧——右侧预览会停在最后一张图上，看起来就像“空白”。
-            self._note("已勾选「关闭手机屏幕」：右侧预览会停在关屏前的"
-                       "最后一帧（要看实时画面请在设备页取消勾选后重连）。")
+            # 真机实测（S6b-6b）：scrcpy 的 `--turn-screen-off` **不会**冻结
+            # `adb screencap`——它只关显示输出，`--stay-awake` 维持系统
+            # interactive，screencap 照样出实时帧（三帧 sha 全不同）。
+            # 当时用 `input keyevent 223` 做实验得出“预览会停帧”是错的：
+            # keyevent 会把设备打进 Asleep，跟 scrcpy 不是同一回事。
+            self._note("已勾选「关闭手机屏幕」：手机屏会熄灭，右侧预览不受"
+                       "影响（仍按实时画面刷新）。")
         for desc, err in adb.apply_shell_steps(steps):
             self._note("设备设置失败（%s）：%s" % (desc, err) if err
                        else "设备设置完成：%s" % desc)

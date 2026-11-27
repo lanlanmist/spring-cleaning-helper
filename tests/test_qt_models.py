@@ -305,6 +305,22 @@ class DeviceModelTest(ModelTestCase):
         self.assertIn("分辨率 1080x2310", joined)
         self.assertIn("scrcpy 镜像：fake-scrcpy", joined)
 
+    def test_screen_off_note_says_preview_still_works(self):
+        """勾了「关闭手机屏幕」只关显示，预览照常实时——别写“会停帧”。
+
+        S6b-6 当时用 `input keyevent 223` 做实验得出“预览会停在关屏前那一帧”，
+        S6b-6b 用真 scrcpy（`--stay-awake --turn-screen-off`）复现：设备状态仍是
+        `mWakefulness=Awake`，三帧 sha 全不同。文案跟着一起改正。
+        """
+        self.params.setScrcpyOption("screen_off", True)
+        model = self.make_model(self.adb, self.params)
+        model.refresh()
+        model.connectTo()
+        self.assertIn("--turn-screen-off", self.adb.scrcpy_args)
+        joined = "\n".join(self.logs)
+        self.assertIn("右侧预览不受影响", joined)
+        self.assertNotIn("停在关屏前", joined)
+
     def test_connect_without_device_just_logs(self):
         model = self.make_model(self.adb, self.params)
         model.connectTo()

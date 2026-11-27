@@ -998,7 +998,8 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
   `js: …was preloaded using link preload…` 刷屏；同一时段还看到“预览空白 / 窗口未响应 /
   点连接后又多一个 scrcpy 窗口”。后者定位为**取证脚本残留**：诊断用的
   `scrcpy --turn-screen-off` 在后台把手机显示关掉并持续截屏，用户启动软件后误以为“自动连接”，
-  再点连接就多起了一个 scrcpy；关屏后 `adb screencap` 只能拿到关屏前那一帧，预览看起来就是空白。
+  再点连接就多起了一个 scrcpy；**旧判断**说“关屏后 `adb screencap` 只能拿到关屏前那一帧，预览
+  看起来就是空白”——**这句在 S6b-6b 被真机推翻**（见下）。
   进程与屏幕已恢复（`keyevent 224`），但**“关闭手机屏幕”与预览的冲突是真实缺陷**。
 - 用户紧接着又报“窗口未响应 / 打开就自动连接 / 点连接再加一个 scrcpy 窗口”，逐条查实
   （`_build/gui_latency_diag.py`）：GUI 线程挂 20ms 心跳跑 20s，**平均 20.0ms、p95 32ms、
@@ -1014,7 +1015,8 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
   出来、刷题时 adb 被 Session 占满——线程一退就没人叫醒，预览从此停在旧画面且日志里看不见
   （状态只 `print` 到终端）。现在没设备/截图失败都**退避重试**（2s 一轮，同一条状态只报一次），
   只有 `stop()` 收线程；设备后插上也能自己开始出帧，不用先点一次“连接”。
-- 勾了「关闭手机屏幕」时，连接日志明说“右侧预览会停在关屏前的最后一帧”，不再让人以为预览坏了。
+- 勾了「关闭手机屏幕」时，连接日志说明手机屏会熄、预览照常实时（此句在 S6b-6b 改正，
+  详见下一段）。
 - 跨进程去重：`launch_scrcpy` 原来只在**同一个** `AdbService` 实例内防重（`_scrcpy_proc` 还活着
   就跳过），重启软件后那份引用是空的，于是每点一次连接就多一个窗口。判据换成设备端
   `/proc/net/unix` 里的 `@scrcpy_<scid>`：真机实测 3 个窗口 ↔ 3 个 scid，新起一个变 4、收掉
@@ -1034,6 +1036,25 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
 上面那行验收里的
 “登录重启不丢 / 连问 5 题 / 平均等待 / 隐藏模式无人值守 / 人工接管”需要接线后才有场景，
 文字上由本拍覆盖；**“重启后登录不丢”仍待用户在已登录站点上重启一次确认**。
+
+**S6b-6b 结论更正**（`v4-s6b6-screenoff-note`，2026-11-27）：**“关屏会冻结预览”是错的**。
+
+- 用户现场反馈：勾着「关闭手机屏幕」也能正常预览，屏幕开关也正常。这句把 S6b-6 的
+  结论顶了——当时用的是 `input keyevent 223` 做实验，测出帧全黑且冻结（亮度 0.0、三帧 sha
+  相同），就当成 scrcpy 的行为写进了代码注释、日志文案与文档。
+- 真机重做（`_build/scrcpy_screenoff_live.py`）：用**产品同款参数**起真 scrcpy
+  （`--stay-awake --turn-screen-off --max-fps 60 --video-bit-rate 16M`），设备状态是
+  `mWakefulness=Awake / mStayOn=true / Display Power: state=ON`，三帧 sha
+  （`a83661…` / `6f6104…` / `b945bb…`）**全不同**、亮度 146.9 → 246.6 → 246.6——
+  **预览是实时的**。
+- 差别在“关什么”：`keyevent 223` 把设备打进 `Asleep`（合成器停，screencap 只能给黑帧），
+  而 scrcpy 只关**显示输出**、`--stay-awake` 维持系统 interactive，`screencap` 照常出帧。
+  两个动作肉眼都是“手机屏黑”，但 screencap 的结果完全不同。
+- 改正：`ui/device_model.py` 的连接日志改成“手机屏会熄灭，右侧预览不受影响（仍按实时
+  画面刷新）”，注释里写明旧结论为何错；新增 `test_screen_off_note_says_preview_still_
+  works` 盯住这句承诺（不断言“停在关屏前”）。**代码行为没变**，改的是说错话的地方。
+- 验收：**712 tests OK**（711+1）；真机两轮对照——`keyevent 223` 关屏 `sha` 全同（亮度 0.0），
+  scrcpy 关屏 `sha` 全不同（亮度 246.6），证明判据本身是分得开的。
 
 ### S7 超能模式（功能 5）
 
@@ -1185,6 +1206,7 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
 | `v4-s6b5-batch-regress-b` | 2026-11-27 | 155 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本留在 `_build` 不进快照） | `_snapshots/v4-s6b5-batch-regress-b.zip`（3331.9 KB，sha256 `0cee6dfd…93c1328a`） | `v4-s6b5-batch-regress-b` | 同上 |
 | `v4-s6b6-console-preview` | 2026-11-27 | 158 文件（S6b-6：**日志与终端同口径、预览不再悄悄停摆、点连接不再多出窗口**——新增 `ui/console.py`（`prepare_console` 切 65001 + 两个流 UTF-8、`Tee` 按行镜像日志页、`redirect_fd(2)` + `_pump_native` 拦 Chromium 写原生 fd 2 的 `js:`，preload 噪音两边都不写）+ `tests/test_console.py`；`main.py` 加 `_prepare_console()`；`ui/app.py` 在 QML 载入前 `console.install(models.logs)`；`ui/preview_source.py` 把“连续失败到上限就退线程”改成**退避重试**（`RETRY_BACKOFF_S=2.0`、同一条状态只报一次、设备后插上自动出帧）；`ui/device_model.py` 在勾了 `--turn-screen-off` 时明说预览会停在关屏前最后一帧；`adb_service.py` 新增 `scrcpy_running()` / `scrcpy_sessions()`（设备端 `@scrcpy_<scid>`）并把 `launch_scrcpy` 改成**跨进程去重**（返回可读状态）+ `tests/test_scrcpy_dedupe.py`） | `_snapshots/v4-s6b6-console-preview.zip`（3344.9 KB，sha256 `3f9fa4aa…fc909a8f`） | `v4-s6b6-console-preview` | 验收：**711 tests OK**（692+19）；真机 `_build/log_regression.py` 日志页出现 `[qt] 预览已连接`、噪音两条链路均 0 行、CSP 真告警保留；`_build/gui_latency_diag.py` GUI 心跳 996 次 / 20s（平均 20.0ms、p95 32ms、最大 63ms、>300ms 0 次），打开软件 `scrcpy.exe` **0→0**（预览只读截屏，不自动起镜像）；`_build/scrcpy_skip_check.py` 残留会话时 `1→1`（返回“跳过启动：…已有 1 个”）；设备端判据取证：3 个窗口 ↔ 3 个 scid、新起一个变 4、收掉回 3 |
 | `v4-s6b6-console-preview-b` | 2026-11-27 | 158 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本留在 `_build` 不进快照） | `_snapshots/v4-s6b6-console-preview-b.zip`（3345.6 KB，sha256 `305d8305…5ffcddbe`） | `v4-s6b6-console-preview-b` | 同上 |
+| `v4-s6b6-screenoff-note` | 2026-11-27 | 158 文件（S6b-6b：**关屏结论更正**——`ui/device_model.py` 的连接日志从“右侧预览会停在关屏前的最后一帧”改成“手机屏会熄灭，右侧预览不受影响（仍按实时画面刷新）”，注释写明旧结论为何错（`keyevent 223` 会进 Asleep，与 scrcpy 的 `--turn-screen-off` 不等价）；`tests/test_qt_models.py` 新增 `test_screen_off_note_says_preview_still_works`；`docs` S6b-6 段两处标注被推翻 + 新增 S6b-6b 段；代码行为未变） | `_snapshots/v4-s6b6-screenoff-note.zip`（3347.1 KB，sha256 `e856d7bd…3f56e7a2`） | `v4-s6b6-screenoff-note` | 验收：**712 tests OK**（711+1）；真机对照 `_build/screen_off_live_check.py` vs `_build/scrcpy_screenoff_live.py`——`keyevent 223` 关屏：`mWakefulness=Asleep`、亮度 0.0、三帧 sha 全同；真 scrcpy（产品同款参数）关屏：`mWakefulness=Awake / mStayOn=true / state=ON`、亮度 146.9→246.6→246.6、三帧 sha 全不同（预览实时） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1451,6 +1473,10 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   失败就退线程，设备后插上自动出帧）、勾了「关闭手机屏幕」时明说预览会停帧、`launch_scrcpy` 按
   设备端 `@scrcpy_<scid>` **跨进程去重**（点连接不再多一个窗口）；**711 tests OK**；GUI 心跳
   最大 63ms（无阻塞）、打开软件 `scrcpy.exe` 0→0、残留会话时 1→1（跳过启动）
+- [x] **S6b-6b 关屏结论更正**（2026-11-27，`v4-s6b6-screenoff-note`）：真 scrcpy
+  （`--stay-awake --turn-screen-off`）下 `screencap` 仍出实时帧（三帧 sha 全不同），旧结论
+  “关屏冻结预览”来自 `keyevent 223` 的不等价实验；连接日志改成“手机屏会熄灭、预览不受影响”，
+  新增一条测试盯住这句；**712 tests OK**
 - 之后：S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
 
 ### 9.3 挂账不改
