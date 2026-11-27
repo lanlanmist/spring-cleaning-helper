@@ -39,8 +39,8 @@ from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType  # noqa: E402
 
 import config                                              # noqa: E402
 from ui import (automation_model, browser as browser_module,  # noqa: E402
-                device_model, log_model, params_model, preview_source,
-                settings, theme)
+                console, device_model, log_model, params_model,
+                preview_source, settings, theme)
 from ui import capture as capture_module                    # noqa: E402
 from ui.preview_item import PreviewItem                     # noqa: E402
 
@@ -339,6 +339,10 @@ def run(argv=None):
     app = QGuiApplication(argv)
     engine = QQmlApplicationEngine()
     models = bind_models(engine)
+    # 日志页与终端同口径（S6b-6）：`js:` 这类 Chromium 噪音在两边都滤掉，
+    # 其余的 print / 告警全进日志页。必须赶在 QML 载入前装——页面里的告警
+    # 正是用户嫌“日志过于精简”时看不到的那部分。
+    console.install(models.logs)
     models.params.saveFailed.connect(
         lambda message: models.logs.append("参数保存失败：%s" % message))
     current_theme = _load_theme(config.PARAMS_FILE)

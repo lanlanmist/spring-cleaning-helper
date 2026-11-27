@@ -266,7 +266,7 @@ class FakeAdb:
     """只实现预览源用到的三个方法。"""
 
     def __init__(self, devices=None, error=None):
-        self.devices = devices or []
+        self.devices = devices if devices is not None else []
         self.error = error
         self.serial = None
         self.shots = 0
@@ -288,12 +288,36 @@ class FakeAdb:
 class PreviewSourceTest(unittest.TestCase):
     """不依赖 PySide6：预览源本身只是线程 + 回调。"""
 
-    def test_no_device_reports_and_exits(self):
+    def test_no_device_reports_and_keeps_retrying(self):
+        """没有设备只报一句，线程不退：插上就该自己好。
+
+        S6b-6 之前这里是“报完就退”，启动那一刻 adb 还没枚举出设备时
+        预览就永久停在“等待设备画面”，日志里也没有痕迹。
+        """
         status = []
-        source = PreviewSource(adb=FakeAdb([]), on_status=status.append)
+        source = PreviewSource(adb=FakeAdb([]), on_status=status.append,
+                               retry_backoff=0.05)
         source.start()
-        self._wait_idle(source)
-        self.assertTrue(any("没有已连接" in s for s in status), status)
+        try:
+            self._wait_status(status, "没有已连接")
+            self.assertTrue(source.running, "没设备时不该退线程")
+        finally:
+            source.stop()
+
+    def test_device_appearing_later_starts_the_frames(self):
+        """先没设备、后插上：不用点连接，预览自己开始出帧。"""
+        devices = []
+        got = threading.Event()
+        source = PreviewSource(adb=FakeAdb(devices),
+                               on_frame=lambda frame: got.set(),
+                               interval=0.01, retry_backoff=0.02)
+        source.start()
+        try:
+            time.sleep(0.1)
+            devices.append(("SERIAL", "PCT_AL10"))
+            self.assertTrue(got.wait(3.0), "设备出现后应自动出帧")
+        finally:
+            source.stop()
 
     def test_frames_flow_then_stop(self):
         got = threading.Event()
@@ -312,20 +336,26 @@ class PreviewSourceTest(unittest.TestCase):
         self.assertEqual("SERIAL", adb.serial)
         self.assertEqual((4, 4, 3), frames[0].shape)
 
-    def test_repeated_failures_stop_the_thread(self):
+    def test_repeated_failures_keep_retrying(self):
+        """截图连续失败：报一次“继续重试”，线程留着。"""
         status = []
         source = PreviewSource(adb=FakeAdb([("S", "M")], error="拔掉了"),
-                               on_status=status.append, max_failures=2)
+                               on_status=status.append, max_failures=2,
+                               retry_backoff=0.05)
         source.start()
-        self._wait_idle(source)
-        self.assertTrue(any("预览已停止" in s for s in status), status)
+        try:
+            self._wait_status(status, "继续重试")
+            self.assertTrue(source.running, "失败不该退线程")
+        finally:
+            source.stop()
 
     def test_stop_is_idempotent(self):
-        source = PreviewSource(adb=FakeAdb([]))
+        source = PreviewSource(adb=FakeAdb([]), retry_backoff=0.05)
         source.start()
-        self._wait_idle(source)
+        time.sleep(0.15)
         source.stop()
         source.stop()
+        self.assertFalse(source.running)
 
     def test_switch_does_not_block_caller(self):
         """`switch()` 只排队：线程正卡在一次慢截帧里，调用方也要立刻返回。
@@ -352,8 +382,8 @@ class PreviewSourceTest(unittest.TestCase):
         self.assertEqual("B", adb.serial)
         source.stop()
 
-    def test_switch_restarts_dead_thread(self):
-        """线程因连续失败自己退出后，`switch()` 要能把它重新拉起来。"""
+    def test_thread_recovers_after_failures_clear(self):
+        """失败自己会好：不让用户先点一次连接。"""
 
         class FlakyAdb(FakeAdb):
             allow = False
@@ -365,27 +395,29 @@ class PreviewSourceTest(unittest.TestCase):
                 return super().screencap()
 
         adb = FlakyAdb([("S", "M")])
-        source = PreviewSource(adb=adb, max_failures=2)
+        source = PreviewSource(adb=adb, max_failures=2, retry_backoff=0.02,
+                               interval=0.01)
         source.start()
-        self._wait_idle(source)
-        self.assertFalse(source.running)
-
-        adb.allow = True
-        source.switch("S")
-        deadline = time.time() + 3.0
-        while time.time() < deadline and adb.shots < 3:
-            time.sleep(0.02)
-        self.assertTrue(source.running, "switch 没能重起线程")
-        source.stop()
+        try:
+            time.sleep(0.3)                    # 让它先失败一阵（退避 1s 一轮）
+            before = adb.shots
+            adb.allow = True
+            deadline = time.time() + 3.0
+            while time.time() < deadline and adb.shots <= before:
+                time.sleep(0.02)
+            self.assertGreater(adb.shots, before, "恢复后没继续截图")
+            self.assertTrue(source.running)
+        finally:
+            source.stop()
 
     @staticmethod
-    def _wait_idle(source, timeout=3.0):
+    def _wait_status(status, fragment, timeout=3.0):
         deadline = time.time() + timeout
         while time.time() < deadline:
-            if not source.running:
+            if any(fragment in line for line in status):
                 return
             time.sleep(0.02)
-        raise AssertionError("预览线程没有退出")
+        raise AssertionError("没等到状态：%r（已有 %r）" % (fragment, status))
 
 
 if __name__ == "__main__":

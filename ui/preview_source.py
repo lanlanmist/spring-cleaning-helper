@@ -8,7 +8,12 @@
 锁与失败：截帧走 `AdbService.screencap()`（每次一个 adb 子进程，带超时），
 S4 之后与状态机共用同一台设备时由 Device 的 adb 锁串行化；这里不持锁，
 因为预览线程只在没有 Session 跑的时候独占（S5.4 起若同时跑，改走 Device）。
-连续失败到上限就退出线程，UI 停在最后一帧——不让拔掉的设备把日志刷满。
+
+S6b-6 之前这里是“连续失败到上限就退出线程，UI 停在最后一帧”。真机实测两次
+踩到它：启动那一刻设备列表还没出来（adb 刚起）、以及刷题时 adb 被 Session
+占满——线程一退就没人再叫醒它，预览从此一直停在旧画面，日志里也看不见
+（状态只 print 到终端）。现在改成**退避重试**：没设备/截图失败都退避后再试，
+只有 `stop()` 才收线程；同一条状态只报一次，不会把日志刷满。
 
 S5.4 起设备页可以选第二台：`switch()` 只改“要预览哪台”并叫醒线程，
 由线程自己重新挑设备——**不在调用线程里 join**。原来的
@@ -25,6 +30,7 @@ from adb_service import AdbError
 # 只在上一次失败后按 FAIL_BACKOFF_S 退避，避免设备掉线时空转
 PREVIEW_INTERVAL_S = 0.05
 FAIL_BACKOFF_S = 1.0
+RETRY_BACKOFF_S = 2.0      # 没有设备 / 找不到 adb：隔多久再看一眼
 MAX_FAILURES = 3
 
 
@@ -38,17 +44,20 @@ class PreviewSource:
     """一路真机画面。`start()` 起线程，`stop()` 收尾（可重复调）。"""
 
     def __init__(self, adb=None, on_frame=None, on_status=None,
-                 interval=PREVIEW_INTERVAL_S, max_failures=MAX_FAILURES):
+                 interval=PREVIEW_INTERVAL_S, max_failures=MAX_FAILURES,
+                 retry_backoff=RETRY_BACKOFF_S):
         self._adb = adb
         self._on_frame = on_frame
         self._on_status = on_status or (lambda message: None)
         self._interval = interval
         self._fail_backoff = FAIL_BACKOFF_S
+        self._retry_backoff = retry_backoff
         self._max_failures = max_failures
         self._stop = threading.Event()
         self._wake = threading.Event()     # 换设备：叫醒正在退避/等待的线程
         self._thread = None
         self._serial = ""          # 设备页选中的序列号；空串=取列表第一台
+        self._last_status = ""     # 同一条状态只报一次，别把日志刷满
         self.device_name = ""
 
     # ------------------------------------------------------------------
@@ -103,51 +112,77 @@ class PreviewSource:
         return None
 
     # ------------------------------------------------------------------
+    def _report(self, message):
+        """同一条状态只报一次：重试期间不能每 2s 往日志里丢一行。"""
+        if message == self._last_status:
+            return
+        self._last_status = message
+        self._on_status(message)
+
     def _idle(self, seconds):
-        """等一小会儿；停止或换设备能立刻叫醒（退避 1s 时这一点很重要）。"""
+        """等一小会儿；停止或换设备能立刻叫醒（退避 1s 时这一点很重要）。
+
+        返回 True 表示收到了停止请求，调用方该收线了。
+        """
         deadline = time.monotonic() + seconds
         while not self._stop.is_set() and not self._wake.is_set():
             left = deadline - time.monotonic()
             if left <= 0:
-                return
+                return False
             self._stop.wait(min(left, 0.02))
+        return self._stop.is_set()
 
     def _attach(self, adb):
         """按 `_serial` 挑一台并绑到 adb 上；挑不到说一句为什么、返回 None。"""
         try:
             devices = adb.list_devices()
         except AdbError as e:
-            self._on_status("预览未启动：%s" % e)
+            self._report("预览未就绪：%s（稍后重试）" % e)
             return None
         if not devices:
-            self._on_status("预览未启动：没有已连接的设备")
+            self._report("预览未就绪：没有已连接的设备（插上后自动开始）")
             return None
 
         picked = self._pick(devices)
         if picked is None:
-            self._on_status("预览未启动：指定的设备 %s 不在线" % self._serial)
+            self._report("预览未就绪：指定的设备 %s 不在线（稍后重试）"
+                         % self._serial)
             return None
 
         serial, model = picked
         adb.serial = serial
         self.device_name = "%s %s" % (model, serial)
-        self._on_status("预览已连接 %s" % self.device_name)
+        self._report("预览已连接 %s" % self.device_name)
         return picked
 
     def _pump(self, adb):
-        """抓帧直到被叫醒。返回 False 表示这个线程该收了。"""
+        """抓帧直到被叫醒或停止。返回 False 表示该收线程了。
+
+        连续失败到 `max_failures` 只报一句“继续重试”并退避，**不退出**：
+        拔插、adb 忙、屏幕关闭都会让它失败一阵，退出去就再也没人叫醒它。
+        """
         failures = 0
+        broken = False
         while not self._stop.is_set() and not self._wake.is_set():
             try:
                 frame = adb.screencap()
             except AdbError as e:
                 failures += 1
                 if failures >= self._max_failures:
-                    self._on_status("预览已停止：%s" % e)
-                    return False
-                self._idle(self._fail_backoff)
+                    self._report("预览中断：%s（继续重试）" % e)
+                    failures = 0
+                    broken = True
+                    if self._idle(self._fail_backoff * 2):
+                        return False
+                else:
+                    self._idle(self._fail_backoff)
                 continue
             failures = 0
+            if broken:
+                broken = False
+                self._report("预览已恢复。")
+            # 出过帧就把“上次说过的话”清掉：之后再故障要重新报一遍
+            self._last_status = ""
             if self._on_frame is not None and frame is not None:
                 self._on_frame(frame)
             self._idle(self._interval)
@@ -156,17 +191,24 @@ class PreviewSource:
     def _loop(self):
         adb = self._adb if self._adb is not None else make_adb()
         if adb is None:
-            self._on_status("预览未启动：没有 adb 服务")
+            self._report("预览未启动：没有 adb 服务")
             return
-        try:
-            adb.ensure_adb()
-        except AdbError as e:
-            self._on_status("预览未启动：%s" % e)
+        while not self._stop.is_set():
+            try:
+                adb.ensure_adb()
+                break
+            except AdbError as e:
+                self._report("预览未就绪：%s（稍后重试）" % e)
+                if self._idle(self._retry_backoff):
+                    return
+        else:
             return
 
         while not self._stop.is_set():
             self._wake.clear()
             if self._attach(adb) is None:
-                return
+                if self._idle(self._retry_backoff):
+                    return
+                continue
             if not self._pump(adb):
                 return

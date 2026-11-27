@@ -992,6 +992,45 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
   答错 0、叫停 **0.2s**，序列 A / A / D / A / B / A（含相邻同答案），两次命中代码块「复制」
   按钮，导出 6 题 / xlsx 7 行 × 6 列，状态迁移 13 次含 `group_end` 与「再来一组」。
 
+**S6b-6 体验修补**（`v4-s6b6-console-preview`，2026-11-27）：日志与终端同口径、预览不再悄悄停摆、点连接不再多出 scrcpy 窗口。
+
+- 用户报三件事：终端中文乱码、软件内日志“过于精简”、终端被 WebEngine 的
+  `js: …was preloaded using link preload…` 刷屏；同一时段还看到“预览空白 / 窗口未响应 /
+  点连接后又多一个 scrcpy 窗口”。后者定位为**取证脚本残留**：诊断用的
+  `scrcpy --turn-screen-off` 在后台把手机显示关掉并持续截屏，用户启动软件后误以为“自动连接”，
+  再点连接就多起了一个 scrcpy；关屏后 `adb screencap` 只能拿到关屏前那一帧，预览看起来就是空白。
+  进程与屏幕已恢复（`keyevent 224`），但**“关闭手机屏幕”与预览的冲突是真实缺陷**。
+- 用户紧接着又报“窗口未响应 / 打开就自动连接 / 点连接再加一个 scrcpy 窗口”，逐条查实
+  （`_build/gui_latency_diag.py`）：GUI 线程挂 20ms 心跳跑 20s，**平均 20.0ms、p95 32ms、
+  最大 63ms、超过 300ms 的 0 次**——外壳本身不卡；只打开软件（不点连接）时 `scrcpy.exe`
+  计数 **0 → 0**，预览只读截屏、从不自己起镜像，所谓“自动连接”是预览自动出画面的错觉；
+  真凶是上一次运行没退掉、还挂在桌面上的 scrcpy 窗口。
+- 日志：新增 `ui/console.py`——`prepare_console()` 把 Windows 控制台切到 65001 并统一两个流的
+  UTF-8 编码（乱码根因是 UTF-8 字节被按 GBK 读）；`install(Logs)` 用 `Tee` 把每一行镜像到日志页
+  （以前日志页只收各模型 `_note()` 的几句，所以“过于精简”），并按标志串丢掉 preload 噪音；
+  Chromium 的 `js:` 走**原生 fd 2**，只换 `sys.stderr` 拦不住，所以再把 fd 2 接到管道上按行过滤
+  （S6b-6 真机确认：只换 `sys.stderr` 时 `js:` 照旧刷屏）。
+- 预览：`PreviewSource` 不再“连续失败到上限就退线程”。真机两次踩到——启动那一刻设备还没枚举
+  出来、刷题时 adb 被 Session 占满——线程一退就没人叫醒，预览从此停在旧画面且日志里看不见
+  （状态只 `print` 到终端）。现在没设备/截图失败都**退避重试**（2s 一轮，同一条状态只报一次），
+  只有 `stop()` 收线程；设备后插上也能自己开始出帧，不用先点一次“连接”。
+- 勾了「关闭手机屏幕」时，连接日志明说“右侧预览会停在关屏前的最后一帧”，不再让人以为预览坏了。
+- 跨进程去重：`launch_scrcpy` 原来只在**同一个** `AdbService` 实例内防重（`_scrcpy_proc` 还活着
+  就跳过），重启软件后那份引用是空的，于是每点一次连接就多一个窗口。判据换成设备端
+  `/proc/net/unix` 里的 `@scrcpy_<scid>`：真机实测 3 个窗口 ↔ 3 个 scid，新起一个变 4、收掉
+  回 3，不残留；比数 `scrcpy.exe` 准（数不出来是哪台设备），也比 `ps` 可靠（NAME 列截到
+  15 字符，`com.genymobile.` 压根不含 “scrcpy”）。已有会话就**跳过启动**并说明怎么接管，
+  不擅自杀用户的窗口；查询失败一律当没有——宁可多开一个，也不卡住连接。
+- fd 2 管道防阻塞：`_pump_native` 写回控制台失败时原来直接 `return`，读端一没、64KB 满之后
+  任何写 fd 2 的线程（包括 GUI 线程里打的 Qt 告警）都会永久阻塞——pythonw 启动必然走到这条
+  路，表现正是“窗口未响应”。现在写不出去只丢那一行，日志页照旧收；半行缓存也加了 64KB 上限。
+- 验收：**711 tests OK**（692+19：`tests/test_console.py` 11 条、`tests/test_scrcpy_dedupe.py`
+  7 条、预览自愈 1 条）；真机 `_build/log_regression.py`——日志页出现
+  `[qt] 预览已连接 PCT_AL10 46HU…`（以前只有终端有），两条噪音路径（`print` 与
+  `os.write(2)`）在终端与日志页**都是 0 行**，而 CSP 一类真告警照旧保留；
+  `_build/scrcpy_skip_check.py`——“上一次留下的会话”在设备端就绪后，干净实例调
+  `launch_scrcpy` 返回“跳过启动：…已有 1 个”，`scrcpy.exe` **1 → 1**。
+
 上面那行验收里的
 “登录重启不丢 / 连问 5 题 / 平均等待 / 隐藏模式无人值守 / 人工接管”需要接线后才有场景，
 文字上由本拍覆盖；**“重启后登录不丢”仍待用户在已登录站点上重启一次确认**。
@@ -1144,6 +1183,7 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
 | `v4-code-block-copy-b` | 2026-11-27 | 155 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本已删） | `_snapshots/v4-code-block-copy-b.zip`（3326.3 KB，sha256 `960ee6cb…2aab0529`） | `v4-code-block-copy-b` | 同上 |
 | `v4-s6b5-batch-regress` | 2026-11-27 | 155 文件（S6b-5：**browser 模式整组真机回归**——取证脚本 `_build/batch_regress.py`（不进快照；产品路径 QML → 连接 → `build_session` → `Session.run()`，段 A 连跑 N 题 + 段 B 启动 5s 叫停，`TapDevice` 记点击）；`quiz_parser._attribute_rows` 改**区间归属**（末项另用一整倍行距挡页脚）；`core/answer/pagejs.py` 的 `probe_js` 返回加 `count` + `parse_probe` 解析；`core/answer/wait.Probe` 加 `count` 字段；`core/answer/source.py` 的 `_FreshProbe`/`_wait_started` 认条数、`_ensure_idle` 交出发送前最后一帧当基线；`ui/browser.py` 透传 `count`；测试 +4（`test_parse_option_recovery.MultiRowOptionTest` 2 条、`test_answer_source.SameAnswerTwiceTest` 2 条）+ `test_pagejs` 补 2 条与 count 口径） | `_snapshots/v4-s6b5-batch-regress.zip`（3331.8 KB，sha256 `92cfff80…6792577e`） | `v4-s6b5-batch-regress` | 验收：**692 tests OK**（688+4）；金标 rapid **8/8**、相似度 1.000；审计最近 3 批 **14 张**七项全 0；真机整组 **6/6**（A/A/D/A/B/A，含相邻同答案与两次代码块「复制」）、叫停 **0.2s**、导出 md 6 题 / xlsx 7 行 × 6 列与统计一致；三处真缺陷：折行选项归属（区间规则）、相邻同答案被判“没回复”（改用消息条数）均为真机先暴露再修在根上 |
 | `v4-s6b5-batch-regress-b` | 2026-11-27 | 155 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本留在 `_build` 不进快照） | `_snapshots/v4-s6b5-batch-regress-b.zip`（3331.9 KB，sha256 `0cee6dfd…93c1328a`） | `v4-s6b5-batch-regress-b` | 同上 |
+| `v4-s6b6-console-preview` | 2026-11-27 | 158 文件（S6b-6：**日志与终端同口径、预览不再悄悄停摆、点连接不再多出窗口**——新增 `ui/console.py`（`prepare_console` 切 65001 + 两个流 UTF-8、`Tee` 按行镜像日志页、`redirect_fd(2)` + `_pump_native` 拦 Chromium 写原生 fd 2 的 `js:`，preload 噪音两边都不写）+ `tests/test_console.py`；`main.py` 加 `_prepare_console()`；`ui/app.py` 在 QML 载入前 `console.install(models.logs)`；`ui/preview_source.py` 把“连续失败到上限就退线程”改成**退避重试**（`RETRY_BACKOFF_S=2.0`、同一条状态只报一次、设备后插上自动出帧）；`ui/device_model.py` 在勾了 `--turn-screen-off` 时明说预览会停在关屏前最后一帧；`adb_service.py` 新增 `scrcpy_running()` / `scrcpy_sessions()`（设备端 `@scrcpy_<scid>`）并把 `launch_scrcpy` 改成**跨进程去重**（返回可读状态）+ `tests/test_scrcpy_dedupe.py`） | `_snapshots/v4-s6b6-console-preview.zip`（3344.9 KB，sha256 `3f9fa4aa…fc909a8f`） | `v4-s6b6-console-preview` | 验收：**711 tests OK**（692+19）；真机 `_build/log_regression.py` 日志页出现 `[qt] 预览已连接`、噪音两条链路均 0 行、CSP 真告警保留；`_build/gui_latency_diag.py` GUI 心跳 996 次 / 20s（平均 20.0ms、p95 32ms、最大 63ms、>300ms 0 次），打开软件 `scrcpy.exe` **0→0**（预览只读截屏，不自动起镜像）；`_build/scrcpy_skip_check.py` 残留会话时 `1→1`（返回“跳过启动：…已有 1 个”）；设备端判据取证：3 个窗口 ↔ 3 个 scid、新起一个变 4、收掉回 3 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1405,6 +1445,11 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   **区间规则**（`_attribute_rows`）、“新回复”判定改用**助手消息条数**（`Probe.count`，相邻两题
   同答案不再误判“没回复”）；**692 tests OK**、金标 8/8；真机 **6/6**（A/A/D/A/B/A，含两次代码块
   「复制」）、叫停 0.2s、导出 md/xlsx 与统计一致
+- [x] **S6b-6 体验修补**（2026-11-27，`v4-s6b6-console-preview`）：`ui/console.py` 把控制台切到
+  UTF-8 并镜像到日志页（含原生 fd 2 管道、preload 噪音两边都滤）、预览改**退避重试**（不再一次
+  失败就退线程，设备后插上自动出帧）、勾了「关闭手机屏幕」时明说预览会停帧、`launch_scrcpy` 按
+  设备端 `@scrcpy_<scid>` **跨进程去重**（点连接不再多一个窗口）；**711 tests OK**；GUI 心跳
+  最大 63ms（无阻塞）、打开软件 `scrcpy.exe` 0→0、残留会话时 1→1（跳过启动）
 - 之后：S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
 
 ### 9.3 挂账不改

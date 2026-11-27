@@ -193,6 +193,11 @@ class DeviceModel(QObject):
         self._note("已连接 %s (%s)，分辨率 %dx%d，密度 %s。"
                    % (model, serial, w, h, density))
         self._note("附加设置：%s。" % summary)
+        if "--turn-screen-off" in flags:
+            # 真机实测（S6b-6）：屏幕一关，adb screencap 只能拿到关屏前
+            # 那一帧——右侧预览会停在最后一张图上，看起来就像“空白”。
+            self._note("已勾选「关闭手机屏幕」：右侧预览会停在关屏前的"
+                       "最后一帧（要看实时画面请在设备页取消勾选后重连）。")
         for desc, err in adb.apply_shell_steps(steps):
             self._note("设备设置失败（%s）：%s" % (desc, err) if err
                        else "设备设置完成：%s" % desc)
@@ -201,7 +206,9 @@ class DeviceModel(QObject):
         except AdbError as e:
             self._note("scrcpy 未启动：%s" % e)
         else:
-            self._note("scrcpy 镜像已启动（%s）。" % used)
+            # `launch_scrcpy` 返回的就是一句可读的状态：已启动 / 已在运行 /
+            # 跳过（上一次运行留下的镜像窗口还在）。不再在前面套“已启动”。
+            self._note("scrcpy 镜像：%s。" % used)
         self._connected.emit(
             serial, "已连接: %s (%s)  %dx%d  密度 %s" % (model, serial, w, h,
                                                         density))

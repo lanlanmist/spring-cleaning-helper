@@ -303,7 +303,7 @@ class DeviceModelTest(ModelTestCase):
         self.assertIn("1080x2310", model.status)
         joined = "\n".join(self.logs)
         self.assertIn("分辨率 1080x2310", joined)
-        self.assertIn("scrcpy 镜像已启动", joined)
+        self.assertIn("scrcpy 镜像：fake-scrcpy", joined)
 
     def test_connect_without_device_just_logs(self):
         model = self.make_model(self.adb, self.params)

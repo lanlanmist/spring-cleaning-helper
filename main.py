@@ -5,13 +5,40 @@
 `--qt` 开关保留为兼容参数——旧快捷方式带着它启动也不会报错。
 
 依赖缺失时给一条可执行的提示，而不是抛 ImportError 后一闪而过。
+
+S6b-6 起第一件事是 `_prepare_console()`：不切代码页的话，终端里的中文会
+变成 `鐔勫睆` 这种“UTF-8 字节被按 GBK 读”的乱码。
 """
 
+import os
 import sys
+
+
+def _prepare_console():
+    """把 Windows 控制台与两个流统一到 UTF-8。
+
+    `chcp 65001` 只作用于敲命令的那个窗口，程序自己切才在双击启动、
+    从别的程序拉起时同样生效；`reconfigure` 管的是 Python 这一侧。
+    没有控制台（pythonw）时静默跳过。
+    """
+    if os.name == "nt":
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            kernel32.SetConsoleOutputCP(65001)
+            kernel32.SetConsoleCP(65001)
+        except Exception:                       # noqa: BLE001 —— 无控制台
+            pass
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:                       # noqa: BLE001 —— 已被换过的流
+            pass
 
 
 def main(argv=None):
     """返回进程退出码。"""
+    _prepare_console()
     args = list(sys.argv[1:] if argv is None else argv)
     try:
         from ui.app import run
