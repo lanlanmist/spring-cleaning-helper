@@ -37,6 +37,7 @@ from app_state import (STATE_GROUP_END, STATE_QUESTION, STATE_RESULT,
 from config import (AI_ANSWER_MAX_MISS, MAX_CONSECUTIVE_FAILURES,
                     MAX_LONG_Q_SCROLLS, SAME_ROW_X, SAME_ROW_Y,
                     SCROLL_SETTLE_S, WORD_FINISH, WORD_LOADING)
+from core import codeblock
 from core import state as page_state
 from core.device import Device
 from core.exporter import split_question
@@ -101,7 +102,8 @@ class Session:
     def __init__(self, adb, config, hooks=None, *, ocr=None, answerer=None,
                  device=None, clock=None, waiter=None, stop_event=None,
                  exporter=None, shot_saver=None, ready=None,
-                 run_dir=None, shot_dir=None):
+                 run_dir=None, shot_dir=None, clipboard=None,
+                 clipboard_write=None):
         self.cfg = config
         self.hooks = hooks if hooks is not None else NULL_HOOKS
         self.vision = Vision(hooks=self.hooks, ocr=ocr)
@@ -123,6 +125,12 @@ class Session:
         self._ready = ready             # () -> bool，OCR 预热闸门
         self.run_dir = run_dir          # 本次任务目录（0 题时清理空目录用）
         self.shot_dir = shot_dir
+        # 读/写电脑剪贴板（默认 pyperclip）：题目的代码块靠它取回被屏幕右缘
+        # 裁掉的原文，见 `_grab_code_blocks`
+        self._clipboard = (clipboard if clipboard is not None
+                           else codeblock.read_clipboard)
+        self._clipboard_write = (clipboard_write if clipboard_write is not None
+                                 else codeblock.write_clipboard)
 
         # --- 跨轮现场（V3.4 散在 OCRApp 上的那几项） ---
         self.answer_ctx = None      # {"key", "answer", "clicked", "tapped", "miss"}
@@ -297,10 +305,17 @@ class Session:
             if self.answerer is _no_answerer:
                 self._log("尚未接入答案来源，无法作答。")
                 return False
+            # 代码块：题目 App 的代码块不换行，超出屏幕右缘的部分 OCR 看不到，
+            # 先靠右上角的「复制」按钮把完整原文取回来（长题已滚动过就不取，
+            # 那时按钮坐标已失效）
+            blocks = [] if long_mode else self._grab_code_blocks(lines, frame_w)
             # 发给 AI 的题干额外标注“哪几行代码被屏幕右缘切断”；
             # question_text 本身保持干净，导出与去重都用原文本
             ai_text = self._mark_edge_cuts(question_text, lines,
                                            frame_w, frame_h)
+            # 拿到完整原文时，把“被截断”的标注换掉：那句话会让模型以为还缺东西
+            ai_text = codeblock.compose(ai_text, blocks,
+                                        (EDGE_CUT_TIP, EDGE_CUT_NOTE))
             answer = _clean_answer(self.answerer(ai_text, option_pos,
                                                  ctx["miss"]))
             if not answer:
@@ -456,6 +471,74 @@ class Session:
         parts = [f"{'/'.join(ls)} 都是“{t}”" for t, ls in dup.items()]
         self._log("选项文本重复（" + "；".join(parts)
                   + "，疑似题面残缺），本题只能靠 AI 推断，可能会答错。")
+
+    # ------------------------------------------------------------------
+    # 题干里的代码块（S6b-4）
+    # ------------------------------------------------------------------
+    def _grab_code_blocks(self, lines, frame_w):
+        """题干含代码块时，点代码块右上角的「复制」把完整原文取回来。
+
+        题库 App 的代码块不换行，超出屏幕右缘的部分 OCR 看不到。真机
+        2026-11-27 的 SQL 题：屏幕上是 `SELECT * FROM employees WHERE
+        salary`，而完整语句还有 `> 10000;`，豆包因此答“题目不完整”。
+        点「复制」后手机剪贴板就有了原文，scrcpy 会同步到电脑，这里读回来
+        （实测 0.11s 到达）；读不到就保持 OCR 原文，本题照旧发出去。
+
+        只在页面没滚动过时调用：长题滚动后按钮坐标已失效，点下去可能点到
+        别处（甚至选项），宁可不要这段代码。
+        """
+        buttons = codeblock.find_copy_buttons(lines, frame_w)
+        if not buttons or self._clipboard is None:
+            return []
+        blocks = []
+        for pos, label in buttons:
+            if self.stop_event.is_set():
+                break
+            # 先把剪贴板写成记号：设备那边复制的内容可能跟上次一模一样，
+            # scrcpy 去重后推过来的还是旧文字，不置记号就分不出“没反应”。
+            marked = self._mark_clipboard()
+            before = "" if marked else self._read_clipboard()
+            if not self.device.tap(pos, f"代码块“{label}”按钮"):
+                continue
+            text = self._wait_clipboard(before,
+                                        skip=codeblock.SENTINEL if marked else "")
+            if text:
+                blocks.append(text)
+            else:
+                self._log(f"点了代码块的“{label}”按钮，电脑剪贴板却没有变化"
+                          "（scrcpy 没在跑？），这段代码只能按 OCR 原文发。")
+        if blocks:
+            self._log(f"已取回 {len(blocks)} 段代码块原文，发题时附在题干后面。")
+        return blocks
+
+    def _mark_clipboard(self):
+        """把电脑剪贴板写成哨兵；成功返回 True（失败就退回比对旧内容）。"""
+        try:
+            return bool(self._clipboard_write(codeblock.SENTINEL))
+        except Exception as e:
+            self._log(f"写入剪贴板失败：{e}")
+            return False
+
+    def _read_clipboard(self):
+        """读一次电脑剪贴板；读失败只记日志，不影响答题。"""
+        try:
+            return (self._clipboard() or "").strip()
+        except Exception as e:
+            self._log(f"读取剪贴板失败：{e}")
+            return ""
+
+    def _wait_clipboard(self, before, skip=""):
+        """等剪贴板变成新内容；超时返回空串。
+
+        `skip` 是非空哨兵：读到它就继续等（说明设备那边还没推过来）。
+        """
+        for _ in range(codeblock.CLIPBOARD_TRIES):
+            if self._wait(codeblock.CLIPBOARD_POLL_S):
+                return ""
+            current = self._read_clipboard()
+            if current and current != before and current != skip:
+                return current
+        return ""
 
     def _mark_edge_cuts(self, question_text, lines, frame_w, frame_h):
         """给被屏幕右缘切断的代码行补一句说明，只改发给 AI 的那份文本。

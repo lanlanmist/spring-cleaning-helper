@@ -29,11 +29,15 @@ OPTION_PREFIX_RE = re.compile(r'^\s*([A-H])\s*[.。．:：]')
 OPTION_PREFIX_STRICT_RE = re.compile(r'^\s*([A-H])\s*[.。．:：]\s*$')
 # 选项字母上限：题库目前四选一，代码按用户要求“做一点宽容”预留到 H
 MAX_OPTION_LETTERS = 8
-# 水印特征：完整日期 2026-08-04、5 位以上数字串、残缺日期片段 08-04 21:29
+# 水印特征：完整日期 2026-08-04、残缺日期片段 08-04 21:29、整行纯长数字串
+# （水印里 “8033 57385” 这种）。注意长数字不能按“含 5 位数”判——选项正文里
+# 常出现 11000、10500 这类值；2026-11-27 真机那道 SQL 题四个选项因此全被丢掉，
+# 只剩一个 “00”，豆包只能答“题目不完整”。
 WATERMARK_RE = re.compile(
     r'(20\d{2}\s*[-./]\s*\d{1,2}\s*[-./]\s*\d{1,2}'
-    r'|\b\d{5,}\b'
+    r'|^\s*\d{5,}(?:\s+\d{5,})*\s*$'
     r'|^\s*\d{1,2}\s*[-./]\s*\d{1,2}\s+\d{1,2}[:：]\d{2})')
+
 
 QUESTION_MARKER = "题目"
 HINT_WORD = "查看提示"
@@ -146,16 +150,22 @@ def _append_text(text, frag):
 
     真机 1125 q002 的 "B.集"：字母框与正文首字连成一框，正文行本身又被
     单独识别出来，于是 "集" 以残段形式再来一遍，选项成了
-    "集中展示SDK名称和处理规则 集"。短片段若已在这段正文里就跳过。
+    "集中展示SDK名称和处理规则 集"。
+
+    短片段的重复只认首尾：真机 2026-11-27 的 SQL 题 A 选项折成
+    "...9500,120" + "00"，"00" 夹在 "9000"、"120" 中间，按“出现在
+    别处就算重复”会把折行的尾数整段丢掉——宁可多拼一次。接缝两边
+    都是数字时不空格（"120" + "00" → "12000"）。
     """
     frag = (frag or "").strip()
     if not frag:
         return text
     if not text:
         return frag
-    if len(frag) <= 3 and frag in text:
+    if len(frag) <= 3 and (text.startswith(frag) or text.endswith(frag)):
         return text
-    return (text + " " + frag).strip()
+    sep = "" if (text[-1].isdigit() and frag[0].isdigit()) else " "
+    return (text + sep + frag).strip()
 
 
 def _fill_orphans(options, q_rows, max_dy):
@@ -378,6 +388,26 @@ def _extend_tail_options(options, zone, frame_w, frame_h, used=None,
     return options
 
 
+def _attribute_rows(anchors, rows, row_gap, layout=DEFAULT_LAYOUT):
+    """把正文行归属到最近的选项锚点，返回 {字母: 拼好的文本}。
+
+    anchors: [(字母, y)] 选项行的 y 锚点；
+    rows: 待归属的正文行（调用方已按来源筛过、尚未归属的）。
+    两条路径（竖带槽位、前缀拟合）共用这一份归属规则：真机 2026-11-27
+    的 SQL 题，A 的正文被折成 "...9500,120" 与 "00" 两行，第二次
+    修复只改了槽位路径，实际生效的却是前缀路径——两处各写一遍就会
+    差半拍。按 y 排序后再归属，折行的片段才按阅读顺序拼。
+    """
+    texts = {letter: "" for letter, _ in anchors}
+    if not anchors or not rows:
+        return texts
+    for r in sorted(rows, key=lambda row: row["y"]):
+        nearest = min(anchors, key=lambda a: abs(a[1] - r["y"]))
+        if abs(nearest[1] - r["y"]) <= row_gap * layout.row_gap_match_ratio:
+            texts[nearest[0]] = _append_text(texts[nearest[0]], r["text"])
+    return texts
+
+
 def _options_from_slots(slot_hint, content_rows, band_extra, frame_w, frame_h,
                         layout=DEFAULT_LAYOUT):
     """按竖带槽位组装选项：槽位给字母与点击 y，文本就近归属。
@@ -391,19 +421,14 @@ def _options_from_slots(slot_hint, content_rows, band_extra, frame_w, frame_h,
     gaps = [b - a for a, b in zip(ys, ys[1:])]
     row_gap = (sorted(gaps)[len(gaps) // 2] if gaps
                else frame_h * layout.default_row_gap_ratio)
-    options = {letter: {"text": "", "pos": (frame_w / 2, y)}
-               for letter, y in slot_hint}
     extra_rows = [r for r in band_extra
                   if r.get("_force")
                   or (r["x1"] - r["x0"]) > frame_w * layout.band_wide_ratio]
-    for r in content_rows + extra_rows:
-        nearest = min(slot_hint, key=lambda slot: abs(slot[1] - r["y"]))
-        if abs(nearest[1] - r["y"]) <= row_gap * layout.row_gap_match_ratio:
-            info = options[nearest[0]]
-            info["text"] = _append_text(info["text"], r["text"])
-    for info in options.values():
-        info["text"] = _clean_option_text(info["text"])
-    return options
+    texts = _attribute_rows(slot_hint, content_rows + extra_rows,
+                            row_gap, layout)
+    return {letter: {"text": _clean_option_text(texts.get(letter, "")),
+                     "pos": (frame_w / 2, y)}
+            for letter, y in slot_hint}
 
 
 def _strip_option_tail(question_text, options):
@@ -657,13 +682,14 @@ def _parse_question_page_body(ocr_lines, frame_w, frame_h, slot_hint=None,
                          frame_w, frame_h, used, layout)
 
     # --- 内容行就近归属（选项内容折行/拆框都归到最近的选项行） ---
-    for r in content_rows:
-        if id(r) in used:
-            continue
-        nearest = min(letter_rows, key=lambda lr: abs(lr[1] - r["y"]))
-        if abs(nearest[1] - r["y"]) <= row_gap * layout.row_gap_match_ratio:
-            info = options[nearest[0]]
-            info["text"] = _append_text(info["text"], r["text"])
+    # 锚点用 options 里的 pos：_extend_tail_options 刚补进来的末位选项
+    # 只在 options 里，letter_rows 还没有它。
+    texts = _attribute_rows(
+        sorted((letter, info["pos"][1]) for letter, info in options.items()),
+        [r for r in content_rows if id(r) not in used],
+        row_gap, layout)
+    for letter, info in options.items():
+        info["text"] = _append_text(info["text"], texts.get(letter, ""))
 
     # 字母框丢失、整行被划进题干（真机 q003 的 A）：按槽位认领回来
     _fill_orphans(options, rows[q_idx:q_area_end],

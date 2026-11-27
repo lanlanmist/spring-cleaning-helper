@@ -36,6 +36,7 @@ core/                       # 零 UI 依赖，可 headless 测试
 ├── layout.py               ← layout_profile.py
 ├── image.py                ← image_clean.py
 ├── parser.py               ← quiz_parser.py
+├── codeblock.py            # 代码块「复制」按钮取原文 + 题面拼接（S6b-4）
 ├── config_store.py         # params.json 原子写 + RunConfig 快照（从 ocr_app 抽出）
 ├── capture.py              # 截图→抹水印→OCR→Frame(含 debug_items)
 ├── overlay.py              # 纯函数：把"程序眼里的页面"画出来
@@ -934,6 +935,28 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
   3.2~5.5s，含多选）；`start()` → `hidden=True` → `stop()` → `hidden=False` 通过；
   `_build/s6b2_smoke.py` 支持 `--site` 与 `--login-wait`，登录后可一键重跑。
 
+**S6b-4 落地**（`v4-code-block-copy`，2026-11-27）：题干带代码块的题，豆包会说“题目不完整”。
+
+- 题库 App 的代码块不换行，`SELECT * FROM employees WHERE salary > 10000;` 在屏上只剩
+  `SELECT  FROM I employees salary WHERE`（右缘裁断 + OCR 错字），这么发过去必然答不了。
+- 代码块右上角是语言标签 + **「复制」按钮**，点一下就把原文写进手机剪贴板，scrcpy 5.0.1
+  默认把设备剪贴板同步到电脑（实测 0.11s）。新增 `core/codeblock.py`：`find_copy_buttons`
+  （整行白名单 `复制/拷贝/copy/复制代码` + 中心 x ≥ 0.55 屏宽，题干里的“点击复制按钮”
+  不会误命中）、`compose`（题干 + `CODE_NOTE` + 原文，并清掉 `EDGE_CUT_TIP/NOTE`）、
+  读写剪贴板（`pyperclip`）。
+- `Session._grab_code_blocks`：点之前先把电脑剪贴板写成哨兵 `SENTINEL`——设备复制的内容
+  可能跟上一次一模一样，不置哨兵就分不清“点了没反应”和“复制成功但内容相同”；点后轮询
+  15×0.1s 取非哨兵内容，写哨兵失败则退回“比对旧内容”。长题（`long_mode`）不取。
+- 同一道题还牵出两处选项丢字，一并修：`WATERMARK_RE` 里的 `\b\d{5,}\b` 会把含
+  11000/10500/12000/10000 的选项正文整行当水印丢掉（改成只有整行纯长数字串才算水印）；
+  `_append_text` 的“短片段已出现在正文里就跳过”会把 A 的折行尾数 `00` 吃掉
+  （`...9500,120` + `00` → `...12000`，改成只认首尾重复 + 接缝两边都是数字时不空格）。
+- 归属规则收成一份 `_attribute_rows`：真机上生效的是“前缀拟合”路径，而只改“竖带槽位”
+  路径时结果一点没变——两处各写一遍就会差半拍。
+- 验收：**686 tests OK**（663+23）；金标 paddle 8/8、相似度 1.000；真机截图 → OCR → 解析
+  → 点复制 → compose，A/B/C/D 四段文本完整、取回 `SELECT * FROM employees WHERE salary > 10000;`；
+  拼好的题面真的发给豆包，**答 B**（期望 B，1.5s 判稳定）。
+
 上面那行验收里的
 “登录重启不丢 / 连问 5 题 / 平均等待 / 隐藏模式无人值守 / 人工接管”需要接线后才有场景，
 文字上由本拍覆盖；**“重启后登录不丢”仍待用户在已登录站点上重启一次确认**。
@@ -1082,6 +1105,7 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
 | `v4-s6b2-answer-wiring-b` | 2026-11-27 | 153 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s6b2-answer-wiring-b.zip`（3309.4 KB，sha256 `536fd40a…de1cbf29`） | `v4-s6b2-answer-wiring-b` | 同上 |
 | `v4-doubao-send-fix` | 2026-11-27 | 153 文件（S6b-3：**豆包发不出题 / 读不到回复 / 卡住不能停**——`core/answer/pagejs.py` 拆出 `_fill_body()` + `fill_js()` + `press_js()`（灌字与点发送分两次 JS）、`_click_helper()` 提供 `__inner`/`__fire`、`send_js` 降级为探针兜底；`ui/browser.py` 的 `send_text` 改四步循环（等输入框 → 空一拍 → 等发送键 → 复核后重来，`SEND_ROUNDS=3`）+ 新增 `_call_until()`；`core/answer/sites.py` 豆包发键首选 `button[data-chat-action='send']`、assistant 改 `[class*='receive'] > div > div:first-child`；`ui/automation_model.py` 新增 `_fatal_stop()` 并给 `BrowserAnswerSource` 传 `should_stop`/`fatal`；测试 +17） | `_snapshots/v4-doubao-send-fix.zip`（3315.4 KB，sha256 `aec644f9…234e976d`） | `v4-doubao-send-fix` | 验收：**663 tests OK**（646+17）；金标 rapid 8/8、相似度 1.000；真机豆包连问 **5 题 5/5**（A/B/C/D/ABD，9.7 / 5.0 / 4.9 / 4.5 / 5.2s，每题等待 1.4~1.5s 判稳定）、叫停 → 返回 **0.1s**（单跑 0.0s）；修掉用户报的两个真缺陷：发送键命中外层包装且灌字同帧（改为两步 + 复核重来，真机取证 probe4 证伪合成指针五连——17 字纹丝不动 vs 原生 click 17→1 字）、发不出去不停机（`fatal` 回调立刻置停止位，终结“卡住”观感）；回复选择器改为 `[class*='receive'] > div > div:first-child`（修前命中含 `--conversation-message-content-padding-right` 的空布局）；行尾非快照问题 0 处；证据 `_snapshots/v4-doubao-send-fix/`（report + t_full/gold/newlines/doubao_smoke5/doubao_stop + send_probe4~8 的 txt 与 py） |
 | `v4-doubao-send-fix-b` | 2026-11-27 | 153 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本已删） | `_snapshots/v4-doubao-send-fix-b.zip`（3315.9 KB，sha256 `10b0d832…f285dcf`） | `v4-doubao-send-fix-b` | 同上 |
+| `v4-code-block-copy` | 2026-11-27 | 155 文件（S6b-4：**题干带代码块的题**——新增 `core/codeblock.py`（`find_copy_buttons` 整行白名单 + 中心 x ≥ 0.55 屏宽、`compose` 题干 + `CODE_NOTE` + 原文并清 `EDGE_CUT_TIP/NOTE`、`read_clipboard`/`write_clipboard` + `SENTINEL` 哨兵）；`core/session.py` 加 `clipboard`/`clipboard_write` 注入与 `_grab_code_blocks` / `_mark_clipboard` / `_read_clipboard` / `_wait_clipboard`；`quiz_parser.py` 修两处丢字（`WATERMARK_RE` 的 `\b\d{5,}\b` 把含 11000/10500/12000/10000 的选项正文整行当水印、`_append_text` 的头部重复判定吃掉折行尾数 `00`）+ 新增 `_attribute_rows` 把“竖带槽位”与“前缀拟合”两条归属路径收成一份；测试 +23） | `_snapshots/v4-code-block-copy.zip`（3325.6 KB，sha256 `76789b25…c92755`） | `v4-code-block-copy` | 验收：**686 tests OK**（663+23）；金标 paddle 8/8、相似度 1.000；真机那张 SQL 题选项从 `A:'00' B:'' C:'9000,9500' D:''` 恢复成四段完整文本，点题目代码块右上角「复制」**0.11s** 从电脑剪贴板取回 `SELECT * FROM employees WHERE salary > 10000;`；拼好的题面真的发给豆包 **两次都答 B**（发送 6.6 / 9.8s，等待各 1.5s 判稳定）；证据 `_snapshots/v4-code-block-copy/`（report + copy_probe/parse_probe/code_probe2/doubao_code 的 py 与 txt + code_ai_text/code_case.json/now.png） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）

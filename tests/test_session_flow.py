@@ -19,6 +19,7 @@ import numpy as np
 
 from app_state import RunConfig
 from config import AI_ANSWER_MAX_MISS
+from core import codeblock
 from core.session import Session
 from core.vision import Vision
 from tests.fakes import FakeAdb, FakeClock, RecordingHooks
@@ -297,6 +298,83 @@ class RunGateTest(unittest.TestCase):
         session, _hooks, adb, _clock = make_session()
         adb.fail_screencaps = 1
         self.assertEqual((None, None), session._snapshot())
+
+
+class GrabCodeBlocksTest(unittest.TestCase):
+    """S6b-4：题干代码块靠题目自带的「复制」按钮取回被屏幕右缘裁掉的原文。
+
+    真机 2026-11-27：代码块里只有 `SELECT * FROM employees WHERE salary`，
+    后面的 `> 10000;` 被屏幕裁掉了，豆包因此答“题目不完整”。点一下代码块
+    右上角的「复制」，手机剪贴板就有完整原文，scrcpy 会把它同步到电脑。
+    """
+
+    QUESTION = "执行以下SQL语句，查询结果将是什么？"
+    OPTIONS = {"A": {"text": "甲", "pos": (10.0, 300.0)},
+               "B": {"text": "乙", "pos": (10.0, 400.0)},
+               "C": {"text": "丙", "pos": (10.0, 500.0)},
+               "D": {"text": "丁", "pos": (10.0, 600.0)}}
+    FULL_CODE = "SELECT * FROM employees WHERE salary > 10000;"
+
+    def make(self, lines, values, write=True):
+        sent = []
+        written = []
+        session, hooks, adb, _clock = make_session(
+            ocr=lambda frame: lines,
+            clipboard=lambda: next(values, ""),
+            clipboard_write=lambda text: (written.append(text), write)[1],
+            answerer=lambda q, o, miss=0: (sent.append(q), "B")[1])
+        session._parse_page = lambda frame, ocr_lines: (self.QUESTION,
+                                                        self.OPTIONS)
+        session._wait_and_submit = lambda seconds: True
+        return session, hooks, adb, sent, written
+
+    def test_taps_copy_button_and_sends_full_code(self):
+        lines = [line(100, "复制", x=300)]
+        session, hooks, adb, sent, written = self.make(
+            lines, iter([codeblock.SENTINEL, codeblock.SENTINEL,
+                         self.FULL_CODE]))
+        self.assertTrue(session._handle_question(FRAME, lines))
+        self.assertEqual([(400, 110)], adb.taps[:1], "先点代码块的复制按钮")
+        self.assertEqual([codeblock.SENTINEL], written, "点之前先置哨兵")
+        self.assertEqual(1, len(sent))
+        self.assertIn("> 10000;", sent[0])
+        self.assertIn(codeblock.CODE_NOTE, sent[0])
+        self.assertIn("已取回 1 段代码块原文", hooks.texts())
+
+    def test_unchanged_clipboard_keeps_ocr_text(self):
+        """点了但剪贴板一直没变（scrcpy 没跑）：照旧发 OCR 原文，不卡住本题。"""
+        lines = [line(100, "复制", x=300)]
+        session, hooks, adb, sent, _written = self.make(
+            lines, iter([codeblock.SENTINEL] * 40))
+        self.assertTrue(session._handle_question(FRAME, lines))
+        self.assertEqual([(400, 110)], adb.taps[:1])
+        self.assertEqual(self.QUESTION, sent[0])
+        self.assertIn("电脑剪贴板却没有变化", hooks.texts())
+
+    def test_falls_back_to_old_clipboard_when_marking_fails(self):
+        """写不进剪贴板时退回“比对旧内容”，照样能取回代码。"""
+        lines = [line(100, "复制", x=300)]
+        session, _hooks, _adb, sent, written = self.make(
+            lines, iter(["旧内容", self.FULL_CODE]), write=False)
+        session._handle_question(FRAME, lines)
+        self.assertEqual([codeblock.SENTINEL], written, "试图置哨兵但失败了")
+        self.assertIn("> 10000;", sent[0])
+
+    def test_copy_word_in_question_text_is_not_tapped(self):
+        """题干正文里的“复制”不是按钮，不能乱点。"""
+        lines = [line(100, "点击复制按钮", x=300)]
+        session, _hooks, adb, sent, written = self.make(lines, iter(["旧内容"]))
+        session._handle_question(FRAME, lines)
+        self.assertNotIn((400, 110), adb.taps)
+        self.assertEqual([], written)
+        self.assertEqual(self.QUESTION, sent[0])
+
+    def test_stop_before_copy_skips_tapping(self):
+        lines = [line(100, "复制", x=300)]
+        session, _hooks, _adb, _sent, _written = self.make(lines,
+                                                           iter(["旧内容"]))
+        session.stop_event.set()
+        self.assertEqual([], session._grab_code_blocks(lines, 600))
 
 
 if __name__ == "__main__":

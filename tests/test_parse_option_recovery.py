@@ -11,7 +11,7 @@
 import unittest
 
 from core.band import letters_continuous, needs_tail_probe, options_complete
-from quiz_parser import (_append_text, _clean_option_text,
+from quiz_parser import (_append_text, _clean_option_text, is_noise,
                          parse_question_page)
 
 W, H = 1080, 2310
@@ -268,6 +268,71 @@ class CleanOptionTextTest(unittest.TestCase):
         self.assertEqual(".NET 框架", _clean_option_text(".NET 框架"))
 
 
+class NumericOptionTest(unittest.TestCase):
+    """真机 2026-11-27 的 SQL 题：选项里的 5 位数字与折行尾数。
+
+    题面自带代码块（SELECT * FROM employees WHERE salary > 10000;），
+    选项 A:9000,11000,10500,9500,12000 / B:11000,10500,12000 /
+    C:9000,9500 / D:10000。上一版有两个丢字：
+    1. 水印正则用 \\b\\d{5,}\\b，含 11000/10500/12000/10000 的选项
+       正文整行被当水印丢掉；
+    2. A 的正文折成 "...9500,120" + "00"，"00" 因为"已出现在这段
+       正文里"被跳过，尾数丢了。
+    """
+
+    def _page(self):
+        rows = head("[题目：]执行以下SQL语句，查询结果将是", "什么？")
+        rows += [line(82, 640, 876, 670, "假设employees表中salary列的值为："),
+                 line(81, 710, 863, 740, "9000, 11000, 10500,9500,12000"),
+                 line(MARKER_X, 867, MARKER_X + 57, 897, "A."),
+                 line(230, 868, 960, 898, "A:9000,11000,10500,9500,120"),
+                 line(223, 934, 294, 964, "00"),
+                 line(MARKER_X, 1097, MARKER_X + 44, 1127, "B."),
+                 line(230, 1097, 743, 1127, "B:11000,10500,12000"),
+                 line(123, 1260, 150, 1290, "C"),
+                 line(230, 1261, 524, 1291, "C:9000,9500"),
+                 line(221, 1423, 420, 1453, "D:10000"),
+                 line(119, 1424, 161, 1454, "D.")]
+        return rows + tail(1576)
+
+    def test_option_numbers_kept(self):
+        _q, options = parse_question_page(self._page(), W, H)
+        self.assertEqual("11000,10500,12000", options["B"]["text"])
+        self.assertEqual("9000,9500", options["C"]["text"])
+        self.assertEqual("10000", options["D"]["text"])
+
+    def test_wrapped_tail_number_kept(self):
+        _q, options = parse_question_page(self._page(), W, H)
+        self.assertEqual("9000,11000,10500,9500,12000", options["A"]["text"])
+
+    def test_same_result_with_band_slots(self):
+        """竖带槽位路径（parse_page 的后手）也要给出同一份文本。"""
+        _q, options = parse_question_page(self._page(), W, H,
+                                          slot_hint=[("A", 868), ("B", 1097),
+                                                     ("C", 1261), ("D", 1424)])
+        self.assertEqual("9000,11000,10500,9500,12000", options["A"]["text"])
+        self.assertEqual("11000,10500,12000", options["B"]["text"])
+
+    def test_question_keeps_number_list(self):
+        """题面里的数字列表不能被当成水印筛掉。"""
+        question, _ = parse_question_page(self._page(), W, H)
+        self.assertIn("9000, 11000, 10500,9500,12000", question)
+
+
+class WatermarkNoiseTest(unittest.TestCase):
+    """水印判定：只有整行纯长数字串才是水印（真机 2026-11-27）。"""
+
+    def test_pure_long_digits_is_watermark(self):
+        self.assertTrue(is_noise("20261127"))
+        self.assertTrue(is_noise(" 12345  67890 "))
+
+    def test_numbers_inside_text_kept(self):
+        self.assertFalse(is_noise("9000, 11000, 10500,9500,12000"))
+        self.assertFalse(is_noise("A:11000,10500,12000"))
+        self.assertFalse(is_noise("9000"))      # 4 位不上水印阀
+        self.assertTrue(is_noise("10000"))       # 整行就一串 5 位数字才算水印
+
+
 class AppendTextTest(unittest.TestCase):
     """q002 的 "B.集"：字母框与正文首字连读，同一个字被拼了两遍。"""
 
@@ -286,6 +351,15 @@ class AppendTextTest(unittest.TestCase):
         """长片段重复可能是真重复（选项内容本就这样写），不拦。"""
         self.assertEqual("没有任何输出 没有任何输出",
                          _append_text("没有任何输出", "没有任何输出"))
+
+    def test_wrapped_number_joined_without_space(self):
+        """折行的尾数接在数字后面："...120" + "00" → "...12000"。"""
+        self.assertEqual("9000,11000,10500,9500,12000",
+                         _append_text("9000,11000,10500,9500,120", "00"))
+
+    def test_short_fragment_in_middle_appended(self):
+        """短片段出现在中段不算重复（尾数就是被这条规则吃掉的）。"""
+        self.assertEqual("abc中def 中", _append_text("abc中def", "中"))
 
 
 if __name__ == "__main__":
