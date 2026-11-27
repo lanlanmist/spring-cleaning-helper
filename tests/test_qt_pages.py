@@ -31,6 +31,8 @@ except ImportError:          # pragma: no cover - 只在没装 PySide6 时走
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGE_CLASSES = {"device": "DevicePage", "quiz": "QuizPage", "log": "LogPage",
                 "settings": "SettingsPage"}
+# 内页四页走 pageLoader；AI 页（S6b）走独立的 browserLoader，因为它不许
+# 被切页销毁（WebEngine 会话与页面同寿），所以不从 open_page 走。
 
 
 def _rmdir(path):
@@ -117,22 +119,47 @@ class FourPagesTest(unittest.TestCase):
                              "预览画布跨页常驻，不该被 Loader 带走")
 
     def test_only_visited_pages_are_compiled(self):
-        """Loader 懒加载：首帧只编译设备页，其余三页要等用户点进去。"""
+        """Loader 懒加载：首帧只编译设备页，其余页（含 AI 页）要等用户点进去。"""
         self.assertTrue(any("DevicePage" in n for n in self.first_frame), "首帧")
         for key in ("quiz", "log", "settings"):
             self.assertFalse(any(PAGE_CLASSES[key] in n for n in self.first_frame),
                              "%s 不该在首帧就编译" % key)
+        self.assertFalse(any("BrowserPage" in n for n in self.first_frame),
+                         "AI 页冷载入 4s，不该压在启动路径上")
 
     def test_each_page_loads(self):
         for key in ("device", "quiz", "log", "settings"):
             self.open_page(key)
         self.assertEqual(self.warnings, [])
 
-    def test_four_page_files_exist(self):
+    def test_browser_loader_is_lazy(self):
+        """AI 页用独立 Loader：首帧 active=false，置位后才编译（这里不置位）。
+
+        不切到 AI 页：那会实例化 `WebEngineView`，而 `QtWebEngineQuick.initialize()`
+        必须在 `QGuiApplication` 之前调，测试进程里早就建过 app 了。
+        真正的端到端放在子进程里跑（tests/test_browser_page.py）。
+        """
+        loader = self.win.findChild(QObject, "browserLoader")
+        self.assertIsNotNone(loader, "Main.qml 里应有 objectName=browserLoader")
+        self.assertFalse(loader.property("active"), "首帧不该编译 AI 页")
+        self.assertIsNone(loader.property("item"))
+        self.assertEqual(loader.property("source").toString(),
+                         "pages/BrowserPage.qml")
+        self.assertFalse(self.win.property("browserOpened"))
+
+        # 导航上有一项，且页名映射到那个文件
+        labels = [item["key"] for item in
+                  self.win.property("navItems").toVariant()]
+        self.assertIn("browser", labels)
+        sources = self.win.property("pageSources").toVariant()
+        self.assertEqual(sources["browser"], "pages/BrowserPage.qml")
+
+    def test_page_files_exist(self):
         pages = os.path.join(qt_app._qml_dir(), "pages")
         found = sorted(n for n in os.listdir(pages) if n.endswith(".qml"))
-        self.assertEqual(found, ["DevicePage.qml", "LogPage.qml",
-                                 "QuizPage.qml", "SettingsPage.qml"])
+        self.assertEqual(found, ["BrowserPage.qml", "DevicePage.qml",
+                                 "LogPage.qml", "QuizPage.qml",
+                                 "SettingsPage.qml"])
 
     # ------------------------------------------------------------------
     # 设置页：模型 → 控件 / 控件 → 模型

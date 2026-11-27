@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Qt 外壳引导（V4 S5.1 起，S5.4 加四页，S5.5 起接管自动化）。
+"""Qt 外壳引导（V4 S5.1 起，S5.4 加四页，S5.5 起接管自动化，S6b 加 AI 页）。
 
-当前做八件事：
+当前做九件事：
 
-1. 起 `QGuiApplication`（不是 QApplication：目前没有 QtWidgets 控件，
+1. 初始化 WebEngine（必须在 `QGuiApplication` 之前）并起
+   `QGuiApplication`（不是 QApplication：目前没有 QtWidgets 控件，
    QGuiApplication 更轻，冷启少一截）；
-2. 建五个模型（`Params` / `Logs` / `Devices` / `Capture` / `Automation`）
-   挂到根上下文，QML 四页只读它们、只调它们的槽——状态不在控件里，
-   切页（Loader 销毁控件）也不会丢；
+2. 建六个模型（`Params` / `Logs` / `Devices` / `Capture` / `Automation` /
+   `Browser`）挂到根上下文，QML 五页只读它们、只调它们的槽——状态不在
+   控件里，切页（Loader 销毁控件）也不会丢；
 3. 从 `ui/qml/Main.qml` 载入窗口——路径按 `__file__` 定位，PyInstaller
    onedir 打包后 QML 跟着 `ui/qml` 一起进包，S9 不用再改；
 4. 把 `params.json` 的 `ui_theme` 归一化后注入 QML（`initialThemeKey`），
@@ -36,8 +37,9 @@ from PySide6.QtGui import QGuiApplication, QWindow         # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType  # noqa: E402
 
 import config                                              # noqa: E402
-from ui import (automation_model, device_model, log_model,  # noqa: E402
-                params_model, preview_source, settings, theme)
+from ui import (automation_model, browser as browser_module,  # noqa: E402
+                device_model, log_model, params_model, preview_source,
+                settings, theme)
 from ui import capture as capture_module                    # noqa: E402
 from ui.preview_item import PreviewItem                     # noqa: E402
 
@@ -51,33 +53,38 @@ qmlRegisterType(PreviewItem, "CleanHelper", 1, 0, "PreviewItem")
 
 
 class ShellModels:
-    """五个 QObject 模型的持有者。
+    """六个 QObject 模型的持有者。
 
     `setContextProperty` 不接管所有权：Python 侧必须自己留一份引用，
     否则模型被 GC 后 QML 里的 `Params` / `Logs` / `Devices` 就成了野指针。
-    所以 `bind_models()` 把五者包在一个对象里交回调用方，由调用方活到退出。
+    所以 `bind_models()` 把六者包在一个对象里交回调用方，由调用方活到退出。
     """
 
-    __slots__ = ("params", "logs", "devices", "capture", "automation")
+    __slots__ = ("params", "logs", "devices", "capture", "automation",
+                 "browser")
 
-    def __init__(self, params, logs, devices, capture, automation):
+    def __init__(self, params, logs, devices, capture, automation, browser=None):
         self.params = params
         self.logs = logs
         self.devices = devices
         self.capture = capture
         self.automation = automation
+        self.browser = browser
 
 
 def bind_models(engine, params_path=None, threaded=True, adb=None):
-    """建五个模型并挂到 QML 根上下文（`Params` / `Logs` / `Devices` /
-    `Capture` / `Automation`）。
+    """建六个模型并挂到 QML 根上下文（`Params` / `Logs` / `Devices` /
+    `Capture` / `Automation` / `Browser`），再注入浏览器登录态的落盘路径。
 
     测试也走这里：`tests/test_qt_shell.py` 与 `tests/test_qt_pages.py` 都靠它
-    拿到与真机同一套模型，否则四页 QML 里一句 `Params.xxx` 就是 ReferenceError。
+    拿到与真机同一套模型，否则页面 QML 里一句 `Params.xxx` 就是 ReferenceError。
     `threaded=False` 让 adb 在工作线程外同步跑（测试不想等 join）。
 
     `Capture` 此刻还没有覆盖层窗口（Main.qml 还没载入），`run()` 载入后
     再 `capture.attach(...)`；没有覆盖层时标定只报“不可用”，不会崩。
+
+    `Browser` 的日志走 `LogRelay`：`probe()` / `send_text()` 在自动化线程里
+    调用，而 `LogModel` 只能在 GUI 线程改。
     """
     logs = log_model.LogModel()
     params = params_model.ParamsModel(params_path or config.PARAMS_FILE)
@@ -86,13 +93,23 @@ def bind_models(engine, params_path=None, threaded=True, adb=None):
     capture = capture_module.CaptureController()
     automation = automation_model.AutomationModel(
         params=params, devices=devices, capture=capture, log=logs.append)
+    browser = browser_module.BrowserModel(
+        params_path=params_path or config.PARAMS_FILE, log=LogRelay(logs))
     context = engine.rootContext()
     context.setContextProperty("Params", params)
     context.setContextProperty("Logs", logs)
     context.setContextProperty("Devices", devices)
     context.setContextProperty("Capture", capture)
     context.setContextProperty("Automation", automation)
-    return ShellModels(params, logs, devices, capture, automation)
+    context.setContextProperty("Browser", browser)
+    # 登录态与缓存：%LOCALAPPDATA%\CleanHelper\webprofile（见 ui/browser.py）。
+    # QML 直接当字符串用，统一换成正斜杠免得反斜杠被当成转义。
+    profile_dir, cache_dir = browser_module.profile_paths()
+    context.setContextProperty("browserProfilePath",
+                               profile_dir.replace("\\", "/"))
+    context.setContextProperty("browserCachePath",
+                               cache_dir.replace("\\", "/"))
+    return ShellModels(params, logs, devices, capture, automation, browser)
 
 
 def _qml_dir():
@@ -287,6 +304,25 @@ def _release_hotkey(hotkey):
         pass
 
 
+def _init_webengine():
+    """初始化 WebEngine（S6b 探针结论：必须在 `QGuiApplication` 之前）。
+
+    初始化失败不算致命：外壳照常起来，AI 页显示“未接入”，其余四页不受影响。
+    没有 QtWebEngine 的机器多半是精简发行版，不能因为一个页就把整个程序挡掉。
+    """
+    try:
+        from PySide6.QtWebEngineQuick import QtWebEngineQuick
+    except ImportError as e:
+        print(f"[qt] 未安装 QtWebEngine，AI 网页不可用：{e}")
+        return False
+    try:
+        QtWebEngineQuick.initialize()
+    except Exception as e:                      # noqa: BLE001 —— 不拦启动
+        print(f"[qt] QtWebEngine 初始化失败：{e}")
+        return False
+    return True
+
+
 def run(argv=None):
     """进程入口（`main.py` 调这里）。返回进程退出码。"""
     argv = list(sys.argv if argv is None else argv)
@@ -296,6 +332,7 @@ def run(argv=None):
     QCoreApplication.setOrganizationName("CleanHelper")
 
     started = time.perf_counter()
+    webengine_ok = _init_webengine()
     app = QGuiApplication(argv)
     engine = QQmlApplicationEngine()
     models = bind_models(engine)
@@ -329,7 +366,9 @@ def run(argv=None):
     hotkey = _setup_global_esc(models)
     app.aboutToQuit.connect(lambda: _release_hotkey(hotkey))
 
-    models.logs.append("[qt] 外壳已就绪：设备 / 答题 / 日志 / 设置四页（S5.5）")
+    models.logs.append("[qt] 外壳已就绪：设备 / AI 网页 / 答题 / 日志 / 设置五页（S6b）")
+    if not webengine_ok:
+        models.logs.append("内置浏览器不可用：AI 网页页会显示“未接入”，其余功能不受影响。")
     # 启动即刷新一次设备列表：Tk 时代也是这个节奏，用户不用先点刷新
     models.devices.refresh()
     # 预热放在首帧之后：先让窗口出来，再谈模型加载

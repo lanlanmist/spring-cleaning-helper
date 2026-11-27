@@ -5,13 +5,18 @@ import CleanHelper 1.0
 import "."
 import "components"
 
-// 外壳（V4 S5.4 版）：左 72px 图标导航 + 中区按页懒加载 + 右侧竖屏预览。
+// 外壳（V4 S5.4 起，S6b 加 AI 页）：左 72px 图标导航 + 中区按页懒加载 +
+// 右侧竖屏预览。
 //
 // 页面只在这里"选"，内容全在 pages/ 下：`Loader.source` 换字符串时 Qt 才编译
 // 那一页——首屏只编译设备页（S5.2 时 7 个组件 + 组件预览页要 1.29s，接近
 // 1.5s 预算）。切页会把上一页销毁，所以页面不存状态：参数的真相在
 // `Params`（ParamsModel）、日志在 `Logs`、设备在 `Devices`，三个都由
 // ui/app.py 注入根上下文。
+//
+// 唯一的例外是 AI 页（S6b）：WebEngine 的会话（登录态、对话上下文）与页面
+// 同寿，切走不能销毁，所以它走独立的 `browserLoader`，打开一次后就只切
+// `visible`。
 //
 // 三个属性是 S5.1/S5.2 就在的对外契约（tests/test_qt_shell.py 断言）：
 // themeKey / themeName / themeKeys；预览画布靠 objectName "previewCanvas" 找。
@@ -42,6 +47,7 @@ ApplicationWindow {
     property string iconFont: "Segoe MDL2 Assets"
     property var navItems: [
         { "key": "device", "icon": "\uE8EA", "label": "设备" },
+        { "key": "browser", "icon": "\uE774", "label": "AI 网页" },
         { "key": "quiz", "icon": "\uE70F", "label": "答题" },
         { "key": "log", "icon": "\uE8A5", "label": "日志" },
         { "key": "settings", "icon": "\uE713", "label": "设置" }
@@ -50,10 +56,24 @@ ApplicationWindow {
     // 页名 → QML 文件（相对本文件）。Loader 按需编译，没进过的页不占首帧。
     readonly property var pageSources: ({
         device: "pages/DevicePage.qml",
+        browser: "pages/BrowserPage.qml",
         quiz: "pages/QuizPage.qml",
         log: "pages/LogPage.qml",
         settings: "pages/SettingsPage.qml"
     })
+
+    // AI 页一旦打开就不再卸载（页面与 WebEngine 会话同寿），切走只关 visible。
+    // 冷载入要 4s 左右（QML 编译 + Chromium 起来），所以不许它落在启动路径上：
+    // 第一次点 AI 页才置位，`browserLoader` 那时才编译。
+    property bool browserOpened: false
+    // 最近一个"主区页"：切到 AI 页时 pageLoader 保持原页不重载，切回来还是它
+    property string lastMainPage: "device"
+    onCurrentPageChanged: {
+        if (currentPage === "browser")
+            browserOpened = true;
+        else
+            lastMainPage = currentPage;
+    }
 
     // 设置页改主题时 Params.themeKey 先变，这里再把它转成 Theme.current。
     // typeof 兜底：单独载入 Main.qml（测试）时没有 Params 也不该报错。
@@ -98,14 +118,30 @@ ApplicationWindow {
             Layout.margins: Theme.gap
             spacing: Theme.gap
 
-            Loader {
-                id: pageLoader
-                objectName: "pageLoader"
+            Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                source: root.pageSources[root.currentPage] !== undefined
-                        ? root.pageSources[root.currentPage]
-                        : root.pageSources.device
+
+                Loader {
+                    id: pageLoader
+                    objectName: "pageLoader"
+                    anchors.fill: parent
+                    visible: root.currentPage !== "browser"
+                    source: root.pageSources[root.lastMainPage] !== undefined
+                            ? root.pageSources[root.lastMainPage]
+                            : root.pageSources.device
+                }
+
+                // 独立 Loader：active 一旦为真就不再变回假，页面与 JS 上下文
+                // 常驻。`import QtWebEngine` 也只在这次编译时才加载。
+                Loader {
+                    id: browserLoader
+                    objectName: "browserLoader"
+                    anchors.fill: parent
+                    active: root.browserOpened
+                    visible: root.currentPage === "browser"
+                    source: "pages/BrowserPage.qml"
+                }
             }
 
             // ---------- 右栏：真机预览（S5.3） ----------

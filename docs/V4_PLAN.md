@@ -901,6 +901,14 @@ S6b 会同时引入"新的渲染进程"和"新的判定逻辑"两个未知数。
 
 验收：Kimi 与 DeepSeek 各登录一次重启不丢；连问 5 题提取 5/5；平均等待 < 8s；隐藏模式无人值守 5 题；显示模式人工接管不打架。
 
+**分期落地**：S6b-1（`v4-s6b-browser-shell`，2026-11-27）已完成“外壳 + 登录态 + JS 通道”——
+`BrowserPage.qml`（281 行）+ `Main.qml` 常驻 `browserLoader`（切页不销毁，`evalTag` 记号验证）+
+WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.0ms）+ profile 落
+`%LOCALAPPDATA%\CleanHelper\webprofile`（端到端生成 34 文件含 Cookies）；**600 tests OK**；
+真实入口 QML 载入 1.23s，点开 AI 页到 Kimi 首页渲染完 4.5s。上面那行验收里的
+“登录重启不丢 / 连问 5 题 / 平均等待 / 隐藏模式无人值守 / 人工接管”需要接线后才有场景，
+随 S6b-2 一起验，本拍不勾。
+
 ### S7 超能模式（功能 5）
 
 ```json
@@ -1039,6 +1047,7 @@ S6b 会同时引入"新的渲染进程"和"新的判定逻辑"两个未知数。
 | `v4-s5-tk-removed-b` | 2026-11-27 | 136 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s5-tk-removed-b.zip`（3243.7 KB，sha256 `54b9f4a3…71f78cff`） | `v4-s5-tk-removed-b` | 同上 |
 | `v4-s6-answer-rules` | 2026-11-27 | 144 文件（S6a：**纯逻辑层**——新增 `core/answer/`（`extract` 四层提取 + `sites` 8 站适配器 + `wait` 稳定判定）、三个测试与语料 27 条；不改运行期行为，S6b 才接 WebEngine） | `_snapshots/v4-s6-answer-rules.zip`（3264.6 KB，sha256 `537dfb9d…5b3a0a54`） | `v4-s6-answer-rules` | 验收：**554 tests OK**（497+57）；语料 **27/27 = 1.000**（要求 ≥95%，负例 6 条全未猜出）；等待模拟 2s→2.70s / 5s→5.70s / 9s→9.60s / 18s→18.60s；证据 `_snapshots/v4-s6-answer-rules/`（report + full/stats/newlines/verify_docs） |
 | `v4-s6-answer-rules-b` | 2026-11-27 | 144 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本已删） | `_snapshots/v4-s6-answer-rules-b.zip`（3264.7 KB，sha256 `fa97cae4…f37a43f2`） | `v4-s6-answer-rules-b` | 同上 |
+| `v4-s6b-browser-shell` | 2026-11-27 | 151 文件（S6b-1：**内置浏览器外壳**——新增 `ui/qml/pages/BrowserPage.qml` 281 行（站点 chips + `WebEngineProfile` + JS 属性通道 + 隐藏遮罩）/ `ui/browser.py` 358 行（站点、跨线程 call、hidden、detach、profile 路径）/ `core/answer/pagejs.py` 178 行（probe / read / send 三类脚本拼接）/ `tests/test_pagejs.py` / `tests/test_browser.py` / `tests/test_browser_page.py` / `tests/browser_page_child.py`；`Main.qml` 加第五页 AI 网页与常驻 `browserLoader`（切页不销毁）；`ui/app.py` 在 `QGuiApplication` 之前初始化 WebEngine 并注入 `Browser` 与两条 profile 路径；`params.json` 加 `ai_site` / `browser_hidden_during_run`；**不接线 AutomationModel**，真机 5 题留 S6b-2） | `_snapshots/v4-s6b-browser-shell.zip`（3289.8 KB，sha256 `6a66d3cc…1c0ca4d1`） | `v4-s6b-browser-shell` | 验收：**600 tests OK**（554+46）；离线端到端 1 test / 2.627s、10 项 checks 全 true（compile 1221ms / loaded 1217ms / total 1225ms）；真机冒烟 `pass=true`、`same_object=true`（打 `evalTag=424242` 记号切页再切回仍在）、`warnings=[]`、点开 AI 页到 Kimi 首页渲染完 4.5s、切回 0.81s、profile 落 `%LOCALAPPDATA%\CleanHelper\webprofile`（端到端生成 34 文件含 Cookies）；真实入口 `ui.app.run()` exit 0 / QML 载入 1.23s；WebEngine import 156.8ms + initialize 0.0ms；证据 `_snapshots/v4-s6b-browser-shell/`（report + tests/e2e/gui/run/newlines + 两张实拍） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1282,7 +1291,12 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
 - [x] **S6a 提取 / 站点 / 稳定判定**（2026-11-27，`v4-s6-answer-rules`）：新增 `core/answer/`
   三模块 + 测试 57 条 + 语料 27 条；语料 **27/27 = 1.000**（要求 ≥95%，负例全未猜出）；
   本拍不改运行期行为
-- 之后：**S6b 内置浏览器**（WebEngine 外壳 + 登录态持久化 + JS 注入 + 稳定判定接线；预计
+- [x] **S6b-1 内置浏览器外壳**（2026-11-27，`v4-s6b-browser-shell`）：`BrowserPage.qml` + 常驻
+  `browserLoader` + WebEngine 在 `QGuiApplication` 之前初始化 + profile 落 `%LOCALAPPDATA%`；
+  `hidden` / `setHidden` 与 JS 属性通道打通；**600 tests OK**；切页不销毁有机器证据；
+  真机 5 题与真实登录重启验完再勾 S6b 整条
+- 之后：**S6b-2 接线**（`AiAnswerSource` 接 `BrowserModel`、运行时置 `hidden`、
+  Kimi/DeepSeek 真登录重启不丢、连问 5 题 5/5、平均等待 <8s；预计
   包体积 +165 MB，冷启要重新量）→
   S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
 
