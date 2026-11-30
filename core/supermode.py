@@ -44,6 +44,12 @@ PROGRESS_RE = re.compile(r"(\d+)\s*[/／⁄]\s*(\d+)")
 DHASH_SIZE = 8
 STABLE_DISTANCE = 6
 
+# 页面还没就绪时的占位文案。**这类画面是静止的**——转圈动画在截图里常常
+# 落在同一姿态，dHash 会判“稳定”，实机上就撞上过：点进「学习强行」后
+# 三帧距离全 0，但整屏只有 5 行，正中写着“加载中...”。所以“稳定”之外
+# 还要单独问一句“加载完了吗”。
+LOADING_WORDS = ("加载中", "正在加载", "加载失败", "请稍候", "载入中")
+
 
 def fold(text):
     """只做 NFKC（全角转半角），保留空白：进度正则靠斜杠两侧的间隙。"""
@@ -57,6 +63,16 @@ def normalize(text):
     “我的任务（3）”与“我的任务(3)”在匹配时是同一个串。
     """
     return re.sub(r"\s+", "", fold(text)).lower()
+
+
+def looks_loading(lines):
+    """这一屏是不是还在加载：命中 `LOADING_WORDS` 里任意一个就算。"""
+    for _box, text in lines or ():
+        blob = normalize(text)
+        for word in LOADING_WORDS:
+            if word in blob:
+                return True
+    return False
 
 
 def box_span(box):

@@ -1,0 +1,285 @@
+# -*- coding: utf-8 -*-
+"""超能模式的执行链（V4 S7.2）：从桌面点进答题页。
+
+`core/supermode.py` 只回答“这一屏上有什么”，本模块负责“那就点一下，然后
+等它稳住，再看下一屏”。四件事：
+
+- `current_package()`：从 `dumpsys window` 的 `mCurrentFocus` 反查前台包名
+  （`com.jnbank.jnsg/com.jnbank.jnsg.activity.page.LoadZipActivity` 这种形态）；
+- `launch_app()`：有 Activity 名就 `am start -n pkg/activity`，只知道包名就用
+  `monkey -p pkg -c android.intent.category.LAUNCHER 1`（monkey 不需要 Activity
+  名，比猜一个更稳）；
+- `wait_stable()`：点完一步不能立刻截图——过渡帧上什么都没有。连拍两帧比
+  dHash（`core.supermode.is_stable`），距离够小就算稳住；超时就放弃这一屏；
+- `tap_text()` / `walk()`：找词 → 点中心 → 等稳定；找不到就下滚两屏再找，
+  还没找到就滚回原处（下次进来不会停在半截页面）。
+
+为什么“滚回原处”要写：实机首页是竖向长列表，滚下去找过之后页面不在原位，
+下一步的“最靠上命中”规则就会把命中锁到滚过之后的位置，越跑越偏。滚回是
+把状态还原，不是多此一举。
+
+本模块与 `core.session` 不互相 import：答题仍由 Session 负责，Spine 只把人
+送到答题页。
+"""
+
+import re
+import time
+
+from adb_service import AdbError
+from core import supermode as sm
+from core.hooks import NULL_HOOKS, emit
+from core.vision import engine_ocr
+
+STABLE_TIMEOUT_S = 6.0        # 等页面稳定最多 6 秒（计划里定死的上限）
+STABLE_INTERVAL_S = 0.4       # 两帧间隔：截图约 0.3s，加 dHash 33ms
+PAGE_TIMEOUT_S = 15.0         # 等“稳定 + 加载完”的总上限（含每轮 OCR）
+SCROLL_TRIES = 2              # 找不到词时上/下各滚两屏
+SCROLL_SETTLE_S = 0.6         # 滚完等惯性停下
+BACK_MAX = 6                  # 回首页最多按 6 次返回
+
+# 首页特征词：用来判断“已经在首页了吗”。别用会出现在二级页的词
+# （「学习强行」「我的任务」在子页面标题里也有），「存贷款实况」只属于首页。
+HOME_WORDS = ("存贷款实况", "待办事项")
+
+FOCUS_RE = re.compile(r"mCurrentFocus=.*?(\S+/\S+?)[}\s]")
+PACKAGE_RE = re.compile(r"([A-Za-z][\w.]*\.[A-Za-z][\w.]+)/\S+")
+
+
+def parse_package(text):
+    """从 `dumpsys window` 输出里取前台包名；取不到返回 None。"""
+    for line in (text or "").splitlines():
+        if "mCurrentFocus" not in line:
+            continue
+        match = PACKAGE_RE.search(line)
+        if match:
+            return match.group(1)
+        match = FOCUS_RE.search(line)
+        if match:
+            return match.group(1).split("/")[0]
+    return None
+
+
+def parse_activity(text):
+    """从 `dumpsys window` 输出里取前台 `pkg/activity` 全名。"""
+    for line in (text or "").splitlines():
+        if "mCurrentFocus" not in line:
+            continue
+        match = FOCUS_RE.search(line)
+        if match:
+            return match.group(1)
+    return None
+
+
+class Spine:
+    """词语点击链：截图 → 找词 → 点 → 等稳定。"""
+
+    def __init__(self, device, ocr=None, hooks=None, sleep=None, clock=None,
+                 shell=None):
+        self.device = device
+        self.ocr = ocr if ocr is not None else engine_ocr
+        self.hooks = hooks if hooks is not None else NULL_HOOKS
+        self._sleep = sleep if sleep is not None else time.sleep
+        self._clock = clock if clock is not None else time.monotonic
+        self._shell = shell if shell is not None else self._default_shell
+
+    # ------------------------------------------------------------------
+    def _log(self, message):
+        emit(self.hooks, "on_log", message)
+
+    def _default_shell(self, args):
+        """走 AdbService 的统一包装（超时会转成 AdbError）。"""
+        adb = self.device.adb
+        return adb._run(adb._device_args() + list(args))
+
+    def shell(self, args):
+        try:
+            return self._shell(args)
+        except AdbError as e:
+            self._log("执行 adb %s 失败：%s" % (" ".join(args), e))
+            return None
+
+    # ------------------------------------------------------------------
+    # 启动 App
+    # ------------------------------------------------------------------
+    def current_package(self):
+        return parse_package(self.shell(["shell", "dumpsys", "window", "displays"]))
+
+    def current_activity(self):
+        return parse_activity(self.shell(["shell", "dumpsys", "window", "displays"]))
+
+    def launch_app(self, package=None, activity=None):
+        """把 App 调到前台；返回是否发出了启动命令（不代表页面已就绪）。"""
+        pkg = package or self.current_package()
+        if not pkg:
+            self._log("读不到前台包名，也没有指定包名，无法启动 App。")
+            return False
+        if activity:
+            full = activity if "/" in activity else "%s/%s" % (pkg, activity)
+            self._log("启动 App：am start -n %s" % full)
+            return self.shell(["shell", "am", "start", "-n", full]) is not None
+        self._log("启动 App：monkey -p %s -c android.intent.category.LAUNCHER 1" % pkg)
+        return self.shell(["shell", "monkey", "-p", pkg,
+                           "-c", "android.intent.category.LAUNCHER", "1"]) is not None
+
+    # ------------------------------------------------------------------
+    # 看屏
+    # ------------------------------------------------------------------
+    def look(self):
+        """截一帧并识别，返回 `(frame, lines)`；截图失败返回 `(None, [])`。"""
+        frame = self.device.screencap()
+        if frame is None:
+            return None, []
+        return frame, (self.ocr(frame) or [])
+
+    def wait_stable(self, timeout_s=STABLE_TIMEOUT_S,
+                    interval_s=STABLE_INTERVAL_S, quiet=False):
+        """等画面不再变；稳定返回 True，超时返回 False。
+
+        `quiet` 用于 `wait_page` 那种“要连等好几轮”的场合：每轮都打一行
+        “页面已稳定”会把日志刷满，真正有用的“还在加载中”反而被埋掉。
+        """
+        deadline = self._clock() + timeout_s
+        previous = None
+        shots = 0
+        while True:
+            frame = self.device.screencap()
+            if frame is None:
+                self._log("等页面稳定时截图失败。")
+                return False
+            current = sm.dhash(frame)
+            shots += 1
+            if previous is not None and sm.is_stable(previous, current):
+                if not quiet:
+                    self._log("页面已稳定（%d 帧，距离 %d）"
+                              % (shots, sm.distance(previous, current)))
+                return True
+            previous = current
+            if self._clock() >= deadline:
+                self._log("等页面稳定超时（%.0fs），继续按当前画面处理。" % timeout_s)
+                return False
+            self._sleep(interval_s)
+
+    def wait_page(self, timeout_s=PAGE_TIMEOUT_S):
+        """等页面**既稳定、又不在加载中**，返回最后一屏的 `(frame, lines)`。
+
+        `wait_stable` 只看画面动没动，而“加载中...”是静止的：实机上点进
+        「学习强行」后三帧 dHash 距离全 0，整屏却只有 5 行、正中写着加载中。
+        所以稳定之后还要问一句 `looks_loading`；还在加载就再等一轮，直到超时。
+        """
+        deadline = self._clock() + timeout_s
+        rounds = 0
+        while True:
+            rounds += 1
+            self.wait_stable(quiet=True)
+            frame, lines = self.look()
+            if frame is None:
+                self._log("等页面就绪时截图失败。")
+                return None, []
+            if not sm.looks_loading(lines):
+                if rounds > 1:
+                    self._log("页面已就绪（等了 %d 轮）。" % rounds)
+                return frame, lines
+            if self._clock() >= deadline:
+                self._log("页面一直在加载中（%.0fs），按当前画面继续。" % timeout_s)
+                return frame, lines
+            self._log("页面还在加载中，再等一轮。")
+            self._sleep(SCROLL_SETTLE_S)
+
+    def _scroll(self, frame, down=True):
+        height, width = frame.shape[0], frame.shape[1]
+        ok = self.device.scroll(width, height, reverse=not down)
+        if ok:
+            self._sleep(SCROLL_SETTLE_S)
+        return ok
+
+    # ------------------------------------------------------------------
+    # 找词并点
+    # ------------------------------------------------------------------
+    def tap_text(self, want, scroll_tries=SCROLL_TRIES):
+        """找 `want` 并点它的中心；找不到就下滚、再上滚回来。返回是否点到。"""
+        frame, lines = self.wait_page()
+        if frame is None:
+            self._log("找「%s」时截图失败。" % want)
+            return False
+        hit = sm.find_text(lines, want)
+        if hit is not None:
+            return self._tap_hit(want, hit)
+
+        for step in range(scroll_tries):
+            if not self._scroll(frame, down=True):
+                break
+            _frame, lines = self.wait_page()
+            frame = _frame
+            if frame is None:
+                return False
+            hit = sm.find_text(lines, want)
+            if hit is not None:
+                self._log("「%s」在下滚 %d 屏后找到。" % (want, step + 1))
+                return self._tap_hit(want, hit)
+
+        # 滚回原处：页面停在半截会让下一步的“取最上命中”越跑越偏
+        for _ in range(scroll_tries + 1):
+            if not self._scroll(frame, down=False):
+                break
+            _frame, lines = self.wait_page()
+            frame = _frame
+            if frame is None:
+                return False
+            hit = sm.find_text(lines, want)
+            if hit is not None:
+                self._log("「%s」在上滚回位后找到。" % want)
+                return self._tap_hit(want, hit)
+
+        self._log("当前页面找不到「%s」（已上/下各滚 %d 屏）。" % (want, scroll_tries))
+        return False
+
+    def _tap_hit(self, want, hit):
+        pos, text = hit
+        self._log("点击「%s」：(%.0f, %.0f)" % (want, pos[0], pos[1]))
+        if not self.device.tap(pos, want):
+            return False
+        self.wait_stable()
+        return True
+
+    # ------------------------------------------------------------------
+    def walk(self, steps):
+        """按顺序点完 `steps`；返回 `(ok, 失败的词或 None)`。"""
+        total = len(steps)
+        for index, word in enumerate(steps, start=1):
+            self._log("第 %d/%d 步：%s" % (index, total, word))
+            if not self.tap_text(word):
+                self._log("第 %d 步未找到「%s」，中止。" % (index, word))
+                return False, word
+        return True, None
+
+    # ------------------------------------------------------------------
+    # 回首页
+    # ------------------------------------------------------------------
+    def go_home(self, home_words=HOME_WORDS, package=None, max_back=BACK_MAX):
+        """按返回键直到看见 `home_words`；回到首页返回 True。
+
+        为什么不能“固定按 N 次”：实机上从部门页连按三次返回就**直接退到桌面**
+        了（前台变成 `com.huawei.android.launcher`）。所以每按一次都要
+        重新判断——已经看见首页特征词就停；前台包名换掉（退出了 App）
+        也立刻停，不要继续按。
+        """
+        for attempt in range(max_back + 1):
+            frame, lines = self.look()
+            if frame is None:
+                return False
+            if any(sm.find_text(lines, word) for word in home_words):
+                if attempt:
+                    self._log("已回到 App 首页（按了 %d 次返回）。" % attempt)
+                return True
+            if attempt and package:
+                current = self.current_package()
+                if current and current != package:
+                    self._log("前台已变成 %s，说明退出了 App，停止按返回。" % current)
+                    return False
+            if attempt == max_back:
+                break
+            self._log("不在首页，按一次返回。")
+            self.shell(["shell", "input", "keyevent", "4"])
+            self.wait_stable(quiet=True)
+        self._log("按了 %d 次返回仍未看到首页特征词。" % max_back)
+        return False

@@ -195,5 +195,24 @@ class DHashTest(unittest.TestCase):
         self.assertTrue(sm.is_stable(sm.dhash(base), sm.dhash(tweaked)))
 
 
+class LooksLoadingTest(unittest.TestCase):
+    """“加载中...”是静止画面，dHash 判稳也挡不住，得靠词表。"""
+
+    def test_loading_text_is_caught(self):
+        self.assertTrue(sm.looks_loading([(box(500, 1200, 700, 1250), "加载中...")]))
+        self.assertTrue(sm.looks_loading([(box(0, 0, 10, 10), "请稍候")]))
+
+    def test_spaces_do_not_save_it(self):
+        self.assertTrue(sm.looks_loading([(box(0, 0, 10, 10), "加 载 中")]))
+
+    def test_normal_page_is_not_loading(self):
+        self.assertFalse(sm.looks_loading([
+            (box(40, 300, 400, 350), "研发陪练"),
+            (box(600, 305, 760, 350), "3/10"),
+        ]))
+        self.assertFalse(sm.looks_loading([]))
+        self.assertFalse(sm.looks_loading(None))
+
+
 if __name__ == "__main__":
     unittest.main()

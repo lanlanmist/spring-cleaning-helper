@@ -1095,6 +1095,38 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
   调试用。改完真机复测：答题页“挑中的行：无”，合成仪表盘仍挑中 3/10 那行。
 - 验收：**735 tests OK**（712+23：`tests/test_supermode.py`）。
 
+**S7.2 执行链**（`v4-s7-supermode-spine`，2026-11-30）：`core/spine.py`，把“看屏 → 结论”
+接上手——“那就点一下，等它稳住，再看下一屏”。与 `Session` 不互相 import：答题仍归 Session，
+Spine 只把人送到答题页。
+
+- `current_package` / `current_activity`：从 `dumpsys window` 的 `mCurrentFocus` 反查，
+  实机取到 `com.jnbank.jnsg/com.jnbank.jnsg.activity.page.LoadZipActivity`。
+- `launch_app`：有 Activity 名走 `am start -n pkg/activity`，**只有包名时走
+  `monkey -p pkg -c android.intent.category.LAUNCHER 1`**——monkey 不需要 Activity 名，
+  比猜一个更稳；实机 monkey 0.43s 回首页。
+- `wait_stable`：连拍两帧比 dHash，稳定即返回。**但它只看画面动没动**——实机上点进
+  「学习强行」后三帧距离全 0、整屏却只有 5 行、正中写着“加载中...”，因为加载画面是静止的。
+- `wait_page`：稳定之后再问一句 `looks_loading`（`core.supermode.LOADING_WORDS` 命中即
+  “还没就绪”），没就绪再等一轮，总上限 15s。改成它之后同一页从 5 行等到 **38 行 / 4.59s**。
+- `tap_text` / `walk`：找词 → 点中心 → 等稳定；找不到就**下滚 2 屏**再找，还没找到就
+  **滚回原处**（页面停在半截会让下一步的“取最上命中”越跑越偏）。
+- `go_home`：按返回直到看见首页特征词（`HOME_WORDS = 存贷款实况 / 待办事项`），**每按一次
+  都重新判断**；前台包名换掉（退出 App）立刻停。
+- 真机验收（同一台 1080×2310）：
+  - 首页 39~40 行；`launch_app` + `wait_page` **5.81s**；
+  - `walk(["学习强行"])` **8.09s**，点 (413,1347)；
+  - `walk(["学习强行", "信息技术部"])` **14.95s**，第二步点 (144,815)，落进部门页
+    「信息技术部(6)」+ 右侧智能体列（我的任务 / 重点业务陪练 / 风险传导陪练 / 科技法规陪练 /
+    研发陪练 / 信息技术部杨老师…）；
+  - **滑动有效**：滚一屏后 dHash 距离 **20**（阈值 6）。上一段曾因“38 行 → 38 行”误判
+    “滚不动”，实际是行数巧合，这一条纠正回来了；
+  - **真机逮到越界**：从部门页连按 3 次返回**直接退到桌面**（`com.huawei.android.launcher`）。
+    加 `go_home` 逐次判断后复测：只按 **1 次**就停在 App 首页，前台仍是 `com.jnbank.jnsg`。
+- 验收：**761 tests OK**（735+26：`tests/test_spine.py` 23 条 + `test_supermode.py` 3 条）。
+- 仍挂账：① OCR 仍是每屏 3~4s，`walk` 三步约 22s，只有 S7.4 的 CDP 能砍到毫秒级；
+  ② 页面标题会跟步骤词撞（`find_text("学习")` 命中页头“学习强行”），步骤词要写全；
+  ③ 「前往答题」与进度行还没在真机上见到，要等 S7.3 点进「我的任务」那一层。
+
 ### S8 断线自愈（功能 6b）
 
 - 状态机加 `PAUSED_OFFLINE / RECONNECTING`，UI 显示"设备离线，正在重连 (n)"
@@ -1232,6 +1264,7 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
 | `v4-s6b6-screenoff-note-b` | 2026-11-27 | 158 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；两份真机取证脚本留在 `_build` 不进快照） | `_snapshots/v4-s6b6-screenoff-note-b.zip`（3347.5 KB，sha256 `9097d184…553aad7d`） | `v4-s6b6-screenoff-note-b` | 同上 |
 | `v4-s7-supermode-rules` | 2026-11-30 | 160 文件（S7.1：**超能模式纯函数层**——新增 `core/supermode.py` 262 行（`fold`/`normalize` NFKC 归一、`find_text` 完全相等>前缀>包含且取最上、`Row`/`dashboard_rows` 按 y 邻近聚行 + 进度正则 + 最右动作按钮、`pick_pending` **默认要求带按钮**、`dhash`/`distance`/`is_stable` 64 位阈值 6）+ `tests/test_supermode.py` 23 条；不动 adb / Session / UI） | `_snapshots/v4-s7-supermode-rules.zip`（3356.2 KB，sha256 `5279dbcb…625425ef`） | `v4-s7-supermode-rules` | 验收：**735 tests OK**（712+23）；真机 `_build/supermode_live_check.py`（答题页 1080×2310、13 行 OCR）：`find_text` 10/10 命中、坐标误差 0px，加空格与全角空格写法均命中；`dhash` 同屏 0、异题 12、单帧 33ms；合成仪表盘聚 3 行并挑中 3/10；**真机逮到**答题页题号「1单选题 1/5」被当任务 → `pick_pending` 加 `require_action` 后复测“挑中的行：无” |
 | `v4-s7-supermode-rules-b` | 2026-11-30 | 160 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机脚本 `_build/supermode_live_check.py` 留在 `_build` 不进快照） | `_snapshots/v4-s7-supermode-rules-b.zip`（3357.1 KB，sha256 `dbf4e424…4a1aa9a4c`） | `v4-s7-supermode-rules-b` | 同上 |
+| `v4-s7-supermode-spine` | 2026-11-30 | 162 文件（S7.2：**执行链**——新增 `core/spine.py` 285 行（`parse_package`/`parse_activity` 解 `mCurrentFocus`、`launch_app` 有 Activity 走 `am start -n` 否则 `monkey`、`wait_stable` dHash 两帧、`wait_page` 再加一道 `looks_loading`、`tap_text`/`walk` 找不到下滚 2 屏再滚回原处、`go_home` 逐次判断包名与首页词）+ `tests/test_spine.py` 23 条；`core/supermode.py` 加 `LOADING_WORDS`/`looks_loading`（+16 行）与 `tests/test_supermode.py` +3 条；不碰 Session / UI） | `_snapshots/v4-s7-supermode-spine.zip`（3368.4 KB，sha256 `169e88c4…e9a923fb40`） | `v4-s7-supermode-spine` | 验收：**761 tests OK**（735+26）；真机 `_build/spine_probe.py` / `spine_live_check.py` / `spine_step2_live.py` / `spine_home_live.py`：前台包名 `com.jnbank.jnsg`、`monkey` 0.43s 回首页、首页 39~40 行；`walk(["学习强行"])` 8.09s 点 (413,1347)；`walk(["学习强行","信息技术部"])` 14.95s 点 (144,815) 落进部门页「信息技术部(6)」；滚一屏 dHash 距离 **20**（阈值 6，纠正上一段“滚不动”的误判）；**真机逮到**连按 3 次返回直接退到桌面 → `go_home` 复测只按 **1 次**就停在首页、前台仍是 App；`wait_page` 让同一页从 5 行「加载中...」等到 38 行 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1507,8 +1540,12 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   `dashboard_rows`/`pick_pending`（y 邻近聚行、进度正则吃全角斜杠、**默认要求带按钮**）、
   `dhash`/`distance`/`is_stable`（64 位，阈值 6）；**735 tests OK**；真机 10/10 命中 0px 误差、
   同屏距离 0 / 异题 12 / 单帧 33ms
-- [ ] **S7.2 执行链**：启动 App（`am start -n` → `monkey` → `dumpsys window` 反查包名）+
-  词语点击链（截图 → OCR → `find_text` → tap → dHash 等稳定）+ 找不到时上/下滚 2 屏
+- [x] **S7.2 执行链**（2026-11-30，`v4-s7-supermode-spine`）：`core/spine.py`
+  + `tests/test_spine.py` 23 条——`launch_app`（有 Activity 走 `am start -n`，只有包名走
+  `monkey`）、`wait_stable`（dHash）+ `wait_page`（**再加一道“不在加载中”**，实机 5 行→38 行）、
+  `tap_text`/`walk`（找不到下滚 2 屏、再滚回原处）、`go_home`（**逐次判断**，连按会退到桌面）；
+  **761 tests OK**；真机首页 39 行 / 点击 (413,1347) 与 (144,815) 均准、滚一屏距离 20、
+  `go_home` 只按 1 次就停在首页
 - [ ] **S7.3 仪表盘下钻与交接**：两级下钻、点「前往答题」交 `Session`、`<` → 「退出」刷新兜底
 - [ ] **S7.4 CDP 生产化**：`tools/cdp_probe.py` → `core/cdp.py`（`close()` + `forward --remove`
   清理、端口按 pid 动态、异常回退 OCR）
