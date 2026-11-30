@@ -1,0 +1,107 @@
+# -*- coding: utf-8 -*-
+"""超能模式的仪表盘下钻（V4 S7.3）。
+
+分工：`core.spine.Spine` 负责“怎么走到某一页”，`core.supermode` 负责“这一页
+上有什么”，本模块负责中间那步——**走到「我的任务」页、读卡、挑一张、点
+「前往答题」**。点进答题页之后就把控制权交出去，答题仍由 `Session` 负责，
+本模块不碰题目、不点选项。
+
+实机上的链路（用户纠正过一次）：首页 → 学习强行 → **信息技术部** → 我的任务。
+部门页右侧那条「我的任务」是“最近使用”带出来的，跟部门过滤无关；先把部门点
+了才有意义，所以 `TASK_STEPS` 是三步，不是两步。
+
+这一页的读法见 `core.supermode.cards`：一张卡三行（标题+按钮 / 表头 / 数值），
+不是 `3/10` 那种进度。挑卡规则见 `pick_lightest`：已练习数最少的那张，跳过
+简答题（实机「风险传导」是简答题，进去没有选项可点）。
+"""
+
+from core import supermode as sm
+from core.hooks import emit
+
+# 首页 → 学习强行 → 信息技术部 → 我的任务。顺序不能省：直接点部门页上
+# “最近使用”里的「我的任务」也能进，但那不是这个部门的任务列表。
+TASK_STEPS = ("学习强行", "信息技术部", "我的任务")
+
+
+class Dashboard(object):
+    """在「我的任务」页上读数、挑卡、进答题页。"""
+
+    def __init__(self, spine, steps=TASK_STEPS,
+                 skip_words=sm.DEFAULT_SKIP_WORDS):
+        self.spine = spine
+        self.steps = tuple(steps)
+        self.skip_words = tuple(skip_words)
+
+    # ------------------------------------------------------------------
+    def _log(self, message):
+        emit(self.spine.hooks, "on_log", message)
+
+    # ------------------------------------------------------------------
+    def open(self, package=None):
+        """启动 App → 回首页 → 走 `steps` 到「我的任务」页。
+
+        返回 `(frame, lines)`；某一步找不到词时返回 `(None, [])`。
+        """
+        if not self.spine.open_app(package):
+            self._log("没能把 App 停在首页，放弃打开任务列表。")
+            return None, []
+        ok, failed = self.spine.walk(self.steps)
+        if not ok:
+            self._log("没能走到「我的任务」页（卡在「%s」）。" % failed)
+            return None, []
+        frame, lines = self.spine.wait_page()
+        if frame is None:
+            self._log("到了「我的任务」页却截不到图。")
+        return frame, lines
+
+    def read(self, lines):
+        """一屏 OCR 行 → 任务卡列表。"""
+        found = sm.cards(lines)
+        self._log("读到 %d 张任务卡：%s"
+                  % (len(found), "；".join(card.summary() for card in found) or "无"))
+        return found
+
+    def pick(self, found):
+        """挑一张要练的卡：已练习最少的，跳过简答题。"""
+        card = sm.pick_lightest(found, skip_words=self.skip_words)
+        if card is None:
+            self._log("没有可点的任务卡（都被跳过或缺按钮）。")
+        else:
+            self._log("挑中「%s」：%s" % (card.title, card.summary()))
+        return card
+
+    def enter(self, card):
+        """点卡上的「前往答题」，等新页面就绪；返回 `(frame, lines)`。"""
+        if card is None or card.action is None:
+            self._log("这张卡没有「前往答题」按钮，点不了。")
+            return None, []
+        self._log("点击「%s」的「前往答题」：(%.0f, %.0f)"
+                  % (card.title, card.action[0], card.action[1]))
+        if not self.spine.device.tap(card.action, card.title):
+            self._log("点击没有成功。")
+            return None, []
+        frame, lines = self.spine.wait_page()
+        kind = sm.quiz_page(lines)
+        if kind is None:
+            self._log("这一屏不像答题页（没找到题型标签），先不交出去。")
+        else:
+            self._log("已进入答题页：%s %s/%s"
+                      % (kind[0],
+                         kind[1] if kind[1] is not None else "?",
+                         kind[2] if kind[2] is not None else "?"))
+        return frame, lines
+
+    # ------------------------------------------------------------------
+    def choose(self, package=None):
+        """一条龙：open → read → pick → enter。
+
+        返回 `(card, frame, lines)`；任何一步失败都是 `(card 或 None, None, [])`。
+        """
+        _frame, lines = self.open(package)
+        if not lines:
+            return None, None, []
+        card = self.pick(self.read(lines))
+        if card is None:
+            return None, None, []
+        frame, after = self.enter(card)
+        return card, frame, after

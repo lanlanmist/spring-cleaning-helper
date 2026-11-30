@@ -1127,6 +1127,42 @@ Spine 只把人送到答题页。
   ② 页面标题会跟步骤词撞（`find_text("学习")` 命中页头“学习强行”），步骤词要写全；
   ③ 「前往答题」与进度行还没在真机上见到，要等 S7.3 点进「我的任务」那一层。
 
+**S7.3 仪表盘下钻与交接**（`v4-s7-supermode-dashboard`，2026-11-30）：新增
+`core/dashboard.py`（`Dashboard.open/read/pick/enter/choose`），把“走到页”与
+“看这一页”接起来。答题仍归 Session，本模块不点选项。
+
+- **链路是三步，不是两步**（用户纠正）：首页 → 学习强行 → **信息技术部** → 我的任务。
+  部门页右侧那条「我的任务」是“最近使用”带出来的，跟部门过滤无关；必须先点部门。
+  `TASK_STEPS` 就按序写死，省掉一步会进到错的列表。
+- **启动不等于回首页**：`monkey` 只把 App 调到前台，不重置页面。S7.3 取证时手机停在
+  「我的任务」页，`launch_app` + `wait_page` 拿到 39 行（凑巧也是 39 行），第 1 步
+  「学习强行」直接找不到、白滚 5 次 31.57s。新增 `Spine.open_app()`：启动后统一走
+  `go_home`。
+- **这一页不是 `3/10` 进度**，而是一张卡三行：`风险传导 前往答题>` / `任务目标 已练习
+  超目标 完成率` / `20 22 (空) 110.00%`。`core.supermode` 新增 `Card` + `cards()`：
+  带按钮的行起头、表头词命中两列以上认表头、数值按 x 归到最近的列。
+  `METRIC_ROW_GAP=300` 是护栏——实机屏底「研发陪练」只露出数值行，332 差点被算进
+  「科技法规」（表头也被跟着覆盖，所以护栏在**表头行**上也要生效）。
+- **挑卡规则**：`pick_lightest` 按已练习升序、跳过简答题（`DEFAULT_SKIP_WORDS =
+  ("风险传导",)`，实机它是简答题、进去没有选项），无已练习的排最后。
+- **交接判据**：`quiz_page()` 认题型（单选题/多选题/判断题/不定项选择题/填空题）+
+  最靠上的题号，`Dashboard.enter` 点完就报“已进入答题页：单选题 1/5”；认不出就
+  记“这一屏不像答题页”，不把控制权交出去。
+- 真机验收（1080×2310）：
+  - `open` **42.32s**（含「信息技术部」页 `wait_page` 真的等了 3 轮），三步点击
+    (413,1347) / (144,816) / (582,559)，落在 39 行的「我的任务」页；
+  - `read` 三张卡全对：风险传导 20/22/110%、重点业务 50/65/130%、科技法规
+    50/84/168%；`pick` 挑中**重点业务**（65 最少，风险传导被跳过）；
+  - `enter` **4.44s** → 「|单选题」「1/5」+ 题干 + A/B/C/D + 「查看提示」，日志
+    `已进入答题页：单选题 1/5`；三次进入是三道不同的题（每轮练习重新抽题）；
+  - `go_home` 从答题页按 **3 次**返回、18.37s，回到首页且前台仍是 App。
+- 验收：**800 tests OK**（761+39：`tests/test_dashboard.py` 24 条 + `CardsTest` 11 条
+  + `QuizPageTest` 4 条）。
+- 仍挂账：① 「前往答题」点进去的落点只有 13/15/12 行三种 OCR 形态，选项字母有时
+  单独成行（`B.` 与 `B:每两年` 分两行），交给 Session 前要按 `quiz_parser` 的口径
+  再核一次；② 每条链路 ~50s，S7.5 的 UI 上要给出“正在找第几步”的进度反馈；
+  ③ 「任务总览 4/4 已达标」那一小块还没用上，将来可作“全部完成就别再跑”的短路判据。
+
 ### S8 断线自愈（功能 6b）
 
 - 状态机加 `PAUSED_OFFLINE / RECONNECTING`，UI 显示"设备离线，正在重连 (n)"
@@ -1266,6 +1302,7 @@ Spine 只把人送到答题页。
 | `v4-s7-supermode-rules-b` | 2026-11-30 | 160 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机脚本 `_build/supermode_live_check.py` 留在 `_build` 不进快照） | `_snapshots/v4-s7-supermode-rules-b.zip`（3357.1 KB，sha256 `dbf4e424…4a1aa9a4c`） | `v4-s7-supermode-rules-b` | 同上 |
 | `v4-s7-supermode-spine` | 2026-11-30 | 162 文件（S7.2：**执行链**——新增 `core/spine.py` 285 行（`parse_package`/`parse_activity` 解 `mCurrentFocus`、`launch_app` 有 Activity 走 `am start -n` 否则 `monkey`、`wait_stable` dHash 两帧、`wait_page` 再加一道 `looks_loading`、`tap_text`/`walk` 找不到下滚 2 屏再滚回原处、`go_home` 逐次判断包名与首页词）+ `tests/test_spine.py` 23 条；`core/supermode.py` 加 `LOADING_WORDS`/`looks_loading`（+16 行）与 `tests/test_supermode.py` +3 条；不碰 Session / UI） | `_snapshots/v4-s7-supermode-spine.zip`（3368.4 KB，sha256 `169e88c4…e9a923fb40`） | `v4-s7-supermode-spine` | 验收：**761 tests OK**（735+26）；真机 `_build/spine_probe.py` / `spine_live_check.py` / `spine_step2_live.py` / `spine_home_live.py`：前台包名 `com.jnbank.jnsg`、`monkey` 0.43s 回首页、首页 39~40 行；`walk(["学习强行"])` 8.09s 点 (413,1347)；`walk(["学习强行","信息技术部"])` 14.95s 点 (144,815) 落进部门页「信息技术部(6)」；滚一屏 dHash 距离 **20**（阈值 6，纠正上一段“滚不动”的误判）；**真机逮到**连按 3 次返回直接退到桌面 → `go_home` 复测只按 **1 次**就停在首页、前台仍是 App；`wait_page` 让同一页从 5 行「加载中...」等到 38 行 |
 | `v4-s7-supermode-spine-b` | 2026-11-30 | 162 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；四个真机脚本 `_build/spine_*.py` 留在 `_build` 不进快照） | `_snapshots/v4-s7-supermode-spine-b.zip`（3369.0 KB，sha256 `06e084d4…7c7b0724c`） | `v4-s7-supermode-spine-b` | 同上 |
+| `v4-s7-supermode-dashboard` | 2026-11-30 | 164 文件（S7.3：**仪表盘下钻与交接**——新增 `core/dashboard.py` 107 行（`Dashboard.open/read/pick/enter/choose`、`TASK_STEPS` 三步、点完报“已进入答题页”）+ `tests/test_dashboard.py` 24 条；`core/supermode.py` 加 `Card`/`cards`/`pick_lightest`/`quiz_page`/`METRIC_ROW_GAP` 护栏（+31 行）与 `CardsTest` 11 条 + `QuizPageTest` 4 条；`core/spine.py` 加 `open_app()`（启动后回首页，monkey 不重置页面）；不碰 Session / UI） | `_snapshots/v4-s7-supermode-dashboard.zip`（3379.3 KB，sha256 `29301bb2…e06fbe3f32`） | `v4-s7-supermode-dashboard` | 验收：**800 tests OK**（761+39）；真机 `_build/dashboard_probe.py` + `dashboard_live_check.py`：`open` 42.32s 三步点击 (413,1347)/(144,816)/(582,559)、「信息技术部」页 `wait_page` 等了 3 轮；`read` 三张卡全对（风险传导 20/22/110%、重点业务 50/65/130%、科技法规 50/84/168%）；`pick` 挑中「重点业务」；`enter` 4.44s 落在答题页并报 `已进入答题页：单选题 1/5`（题干+ABCD+查看提示）；`go_home` 从答题页按 3 次返回 18.37s；**真机逮到**「研发陪练」数值行被算进「科技法规」（表头护栏补上）、`monkey` 不重置页面致第 1 步失败 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1547,7 +1584,12 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   `tap_text`/`walk`（找不到下滚 2 屏、再滚回原处）、`go_home`（**逐次判断**，连按会退到桌面）；
   **761 tests OK**；真机首页 39 行 / 点击 (413,1347) 与 (144,815) 均准、滚一屏距离 20、
   `go_home` 只按 1 次就停在首页
-- [ ] **S7.3 仪表盘下钻与交接**：两级下钻、点「前往答题」交 `Session`、`<` → 「退出」刷新兜底
+- [x] **S7.3 仪表盘下钻与交接**（2026-11-30，`v4-s7-supermode-dashboard`）：
+  `core/dashboard.py` + `tests/test_dashboard.py` 24 条；`core/supermode.py` 加
+  `Card`/`cards`/`pick_lightest`/`quiz_page`（+11 条 `CardsTest`、4 条 `QuizPageTest`）；
+  `Spine.open_app()`（启动后必须回首页）；**800 tests OK**；真机 open 42.32s 三步点击
+  落 39 行任务页、三张卡读数全对、挑中「重点业务」50/65、enter 4.44s 报
+  `已进入答题页：单选题 1/5`、`go_home` 按 3 次返回
 - [ ] **S7.4 CDP 生产化**：`tools/cdp_probe.py` → `core/cdp.py`（`close()` + `forward --remove`
   清理、端口按 pid 动态、异常回退 OCR）
 - [ ] **S7.5 UI**：`params.supermode` 段 + 答题页「超能模式」卡（步数编辑、启用提示

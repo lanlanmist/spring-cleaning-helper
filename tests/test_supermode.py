@@ -214,5 +214,152 @@ class LooksLoadingTest(unittest.TestCase):
         self.assertFalse(sm.looks_loading(None))
 
 
+class CardsTest(unittest.TestCase):
+    """「我的任务」页的卡片层。
+
+    夹具是 2026-11-30 真机（1080×2310）那一屏的 **39 行 OCR 原文与坐标**
+    （`_build/dashboard_probe.txt`），只把框换成以该中心点为中心的 20×10 小框。
+    这一页不是 `3/10` 进度，而是“标题+按钮 / 表头 / 数值”三行一张卡——
+    真机上「重点业务」的 65 就是这么读出来的。
+    """
+
+    LINES = [
+        (201, 66, "15:42"),
+        (262, 193, "我的任务"),
+        (169, 422, "任务总览"),
+        (370, 422, "已达标"),
+        (845, 492, "LCCCO"),
+        (117, 551, "4 /4."),
+        (237, 678, "总体完成率100.00%"),
+        (168, 858, "风险传导"),
+        (913, 858, "前往答题>"),
+        (356, 982, "任务目标"),
+        (528, 982, "已练习"),
+        (694, 982, "超目标"),
+        (852, 982, "完成率"),
+        (510, 1050, "22"),
+        (314, 1050, "20"),
+        (908, 1050, "110.00%"),
+        (914, 1231, "前往答题>"),
+        (168, 1233, "重点业务"),
+        (354, 1355, "任务目标"),
+        (852, 1355, "完成率"),
+        (691, 1355, "超目标"),
+        (532, 1356, "已练习"),
+        (511, 1425, "65"),
+        (315, 1425, "50"),
+        (908, 1425, "130.00%"),
+        (913, 1606, "前往答题>"),
+        (168, 1607, "科技法规"),
+        (530, 1728, "已练习"),
+        (852, 1728, "完成率"),
+        (354, 1730, "任务目标"),
+        (692, 1730, "超目标"),
+        (315, 1799, "50"),
+        (511, 1799, "84"),
+        (908, 1800, "168.00%"),
+        (168, 1981, "研发陪练"),
+        (336, 2127, "已练习"),
+        (523, 2128, "完成率"),
+        (555, 2196, "100.00%"),
+        (331, 2196, "332"),
+    ]
+
+    def lines(self, drop=()):
+        out = []
+        for cx, cy, text in self.LINES:
+            if text in drop:
+                continue
+            out.append((box(cx - 10, cy - 5, cx + 10, cy + 5), text))
+        return out
+
+    def test_three_cards_from_real_screen(self):
+        got = sm.cards(self.lines())
+        self.assertEqual([card.title for card in got],
+                         ["风险传导", "重点业务", "科技法规"])
+
+    def test_metrics_follow_header_columns(self):
+        risk, light, rules = sm.cards(self.lines())
+        self.assertEqual((risk.target, risk.practiced, risk.rate), (20, 22, 110.0))
+        self.assertEqual((light.target, light.practiced, light.rate), (50, 65, 130.0))
+        self.assertEqual((rules.target, rules.practiced, rules.rate), (50, 84, 168.0))
+
+    def test_next_card_numbers_do_not_leak(self):
+        """「研发陪练」在屏底只露出数值行，332 不能算到「科技法规」头上。"""
+        _risk, _light, rules = sm.cards(self.lines())
+        self.assertEqual(rules.practiced, 84)
+        self.assertEqual(rules.target, 50)
+
+    def test_title_drops_button_and_arrow(self):
+        for card in sm.cards(self.lines()):
+            self.assertNotIn("前往答题", card.title)
+            self.assertNotIn(">", card.title)
+
+    def test_action_points_at_button(self):
+        risk = sm.cards(self.lines())[0]
+        self.assertEqual(risk.action, (913.0, 858.0))
+
+    def test_summary_is_readable(self):
+        light = sm.cards(self.lines())[1]
+        self.assertEqual(light.summary(), "重点业务 50/65 130.0%")
+        self.assertEqual(light.headroom, 0)
+
+    def test_pick_lightest_skips_essay_and_takes_fewest(self):
+        got = sm.pick_lightest(sm.cards(self.lines()))
+        self.assertEqual(got.title, "重点业务")
+        self.assertEqual(got.practiced, 65)
+
+    def test_without_skip_the_essay_card_wins(self):
+        """不跳简答时「风险传导」22 题最少——说明跳过规则确实在起作用。"""
+        got = sm.pick_lightest(sm.cards(self.lines()), skip_words=())
+        self.assertEqual(got.title, "风险传导")
+
+    def test_all_skipped_returns_none(self):
+        got = sm.pick_lightest(sm.cards(self.lines()),
+                               skip_words=("风险传导", "重点业务", "科技法规"))
+        self.assertIsNone(got)
+
+    def test_unknown_practiced_sorts_last(self):
+        plain = sm.Card(title="无数据", y=100, action=(10.0, 10.0))
+        light = sm.Card(title="重点业务", y=200, action=(10.0, 20.0), practiced=65)
+        self.assertIs(sm.pick_lightest([plain, light]), light)
+
+    def test_no_action_cards_are_not_picked(self):
+        """屏底那张「研发陪练」没有按钮，不能选它。"""
+        got = sm.cards(self.lines())
+        self.assertNotIn("研发陪练", [card.title for card in got])
+
+
+class QuizPageTest(unittest.TestCase):
+    """交接判据：点完「前往答题」要先确认站在答题页上。
+
+    夹具来自真机（`_build/dashboard_live_check.txt`）：题型标签被 OCR 读成
+    「|单选题」（前面多了竖线），`find_text` 用“包含”照样命中。
+    """
+
+    def test_single_choice_with_progress(self):
+        got = sm.quiz_page([
+            (box(160, 340, 175, 392), "|单选题"),
+            (box(940, 340, 980, 392), "1/5"),
+            (box(300, 520, 800, 560), "[题目：]人民币单位协定存款"),
+        ])
+        self.assertEqual(got, ("单选题", 1, 5))
+
+    def test_multi_choice_is_recognized(self):
+        got = sm.quiz_page([
+            (box(160, 340, 360, 392), "多选题"),
+            (box(940, 340, 990, 392), "3/10"),
+        ])
+        self.assertEqual(got, ("多选题", 3, 10))
+
+    def test_dashboard_is_not_a_quiz_page(self):
+        self.assertIsNone(sm.quiz_page(CardsTest().lines()))
+        self.assertIsNone(sm.quiz_page([]))
+
+    def test_missing_progress_still_identifies_kind(self):
+        got = sm.quiz_page([(box(160, 340, 360, 392), "判断题")])
+        self.assertEqual(got, ("判断题", None, None))
+
+
 if __name__ == "__main__":
     unittest.main()

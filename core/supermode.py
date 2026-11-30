@@ -232,6 +232,174 @@ def progress_text(row):
 
 
 # ======================================================================
+# 任务卡片（真机「我的任务」页的形状）
+# ======================================================================
+# 这一页**不是** `3/10` 那种进度，而是一张卡三行：
+#   风险传导  前往答题>            ← 标题行（带按钮）
+#   任务目标 已练习 超目标 完成率    ← 表头行
+#   20      22     (空)  110.00%  ← 数值行（空格是 OCR 没读到的）
+# 所以卡片靠“这一行带按钮”起头，靠“表头词命中两列以上”认表头，数值按 x
+# 归到最近的那一列。`METRIC_ROW_GAP` 是护栏：下一张卡的数值行如果离上一张
+# 的表头太远，宁可丢掉也不能算进上一张（实机上「研发陪练」的 332 就差点
+# 被算到「科技法规」头上）。
+METRIC_WORDS = ("任务目标", "已练习", "超目标", "完成率")
+METRIC_ROW_GAP = 300
+PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+INT_RE = re.compile(r"^\d+$")
+
+# 简答题不参与自动挑卡：实机上「风险传导」是简答题，点进去也没有选项可点。
+DEFAULT_SKIP_WORDS = ("风险传导",)
+
+
+@dataclass
+class Card(object):
+    """仪表盘上的一张任务卡。"""
+
+    title: str
+    y: float
+    action: Optional[Tuple[float, float]] = None
+    target: Optional[int] = None
+    practiced: Optional[int] = None
+    rate: Optional[float] = None
+    items: List[Tuple[object, str]] = field(default_factory=list)
+
+    @property
+    def headroom(self):
+        """离目标还差多少题；缺目标或缺已练习返回 None。"""
+        if self.practiced is None or self.target is None:
+            return None
+        return max(0, self.target - self.practiced)
+
+    def summary(self):
+        """日志用：`重点业务 50/65 130.0%`。"""
+        parts = [self.title]
+        if self.target is not None or self.practiced is not None:
+            parts.append("%s/%s" % (self.target if self.target is not None else "?",
+                                    self.practiced if self.practiced is not None else "?"))
+        if self.rate is not None:
+            parts.append("%.1f%%" % self.rate)
+        return " ".join(parts)
+
+
+def _metric_headers(items):
+    """表头行 → `[(中心 x, 列名)]`；命中不足两列就返回空（那是正文不是表头）。"""
+    headers = []
+    for box, text in items:
+        blob = normalize(text)
+        for word in METRIC_WORDS:
+            if normalize(word) in blob:
+                headers.append((box_center(box)[0], word))
+                break
+    return headers if len(headers) >= 2 else []
+
+
+def _nearest_header(headers, x):
+    return min(headers, key=lambda item: abs(item[0] - x))[1]
+
+
+def _card_title(row):
+    """标题行去掉按钮文字与末尾箭头。"""
+    title = row.text
+    for word in ACTION_WORDS:
+        title = title.replace(word, "")
+    return title.rstrip(">＞»› ").strip()
+
+
+def cards(lines, row_gap=SAME_ROW_Y, metric_gap=METRIC_ROW_GAP):
+    """把一屏 OCR 聚成任务卡；从上到下返回。"""
+    out = []
+    current = None
+    headers = []
+    header_y = None
+    for row in dashboard_rows(lines, row_gap):
+        if row.action is not None:
+            current = Card(title=_card_title(row), y=row.y, action=row.action,
+                           items=list(row.items))
+            headers, header_y = [], None
+            out.append(current)
+            continue
+        if current is None:
+            continue
+        found = _metric_headers(row.items)
+        if found:
+            if header_y is not None and row.y - header_y > metric_gap:
+                # 离上一张卡的表头太远：这是下一张卡的表头，而那张卡在屏上
+                # 没有按钮（实机「研发陪练」就是这样），认不出它，宁可丢。
+                continue
+            headers, header_y = found, row.y
+            continue
+        if not headers or header_y is None or row.y - header_y > metric_gap:
+            continue
+        for box, text in row.items:
+            blob = normalize(text)
+            column = _nearest_header(headers, box_center(box)[0])
+            percent = PERCENT_RE.search(blob)
+            if percent:
+                if column == "完成率":
+                    current.rate = float(percent.group(1))
+                continue
+            if not INT_RE.match(blob):
+                continue
+            if column == "任务目标":
+                current.target = int(blob)
+            elif column == "已练习":
+                current.practiced = int(blob)
+    return out
+
+
+def pick_lightest(cards, skip_words=DEFAULT_SKIP_WORDS, require_action=True):
+    """挑“答得最少”的那张卡：已练习升序，跳过 `skip_words`（简答题）。
+
+    实机上这一页的卡都已达标（100%~168%），没有“没做完”的可挑；这种情况下
+    合理的默认就是已练习数最小的那张——少答的题练起来最划算。没读到已练习
+    的排最后，当作“不知道做了多少”。
+    """
+    def blocked(card):
+        blob = normalize(card.title)
+        return any(normalize(word) in blob for word in skip_words)
+
+    pool = [card for card in cards
+            if (card.action is not None or not require_action) and not blocked(card)]
+    if not pool:
+        return None
+    pool.sort(key=lambda card: (card.practiced is None,
+                                card.practiced if card.practiced is not None else 0,
+                                card.y))
+    return pool[0]
+
+
+# ======================================================================
+# 答题页判据（交给 Session 之前先确认“落对了”）
+# ======================================================================
+# 点完「前往答题」要能确认自己真的站在答题页上，否则上面那套“点选项”就是在
+# 任务列表页上乱戳。实机上这一屏的固定特征：题型标签（`|单选题` 会被读成带竖线
+# 的样子，`find_text` 用“包含”照样命中）+ 右上角题号 `1/5`。
+QUIZ_KINDS = ("单选题", "多选题", "判断题", "不定项选择题", "填空题")
+
+
+def quiz_page(lines):
+    """这一屏是答题页吗：返回 `(题型, 第几题, 共几题)`，不是则 None。
+
+    题号取**最靠上**的那一个：答题页顶部的 `1/5` 是本次练习的进度，正文里
+    “1/2”一类数字不该被当成进度。
+    """
+    kind = None
+    for word in QUIZ_KINDS:
+        if find_text(lines, word) is not None:
+            kind = word
+            break
+    if kind is None:
+        return None
+    index = total = None
+    for row in dashboard_rows(lines):
+        match = PROGRESS_RE.search(fold(row.text))
+        if match:
+            index, total = int(match.group(1)), int(match.group(2))
+            break
+    return kind, index, total
+
+
+# ======================================================================
 # 页面稳定性（dHash）
 # ======================================================================
 def dhash(frame, size=DHASH_SIZE):

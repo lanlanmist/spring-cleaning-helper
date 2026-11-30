@@ -121,6 +121,18 @@ class Spine:
         return self.shell(["shell", "monkey", "-p", pkg,
                            "-c", "android.intent.category.LAUNCHER", "1"]) is not None
 
+    def open_app(self, package=None, activity=None, home_words=HOME_WORDS):
+        """启动 App 并确保停在首页；回到首页返回 True。
+
+        **启动不等于回首页**：实机上 `monkey` 只把 App 调到前台，不重置页面——
+        上次停在「我的任务」，再启动还是那一页（S7.3 取证时就是这样，第 1 步
+        「学习强行」直接找不到了）。所以启动之后统一走一遍 `go_home`。
+        """
+        if not self.launch_app(package, activity):
+            return False
+        self.wait_page()
+        return self.go_home(home_words=home_words, package=package)
+
     # ------------------------------------------------------------------
     # 看屏
     # ------------------------------------------------------------------
