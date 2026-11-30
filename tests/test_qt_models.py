@@ -229,6 +229,77 @@ class ParamsModelTest(ModelTestCase):
         self.assertEqual(model.step, 1234)
         self.assertEqual(model.prompt, "改过了")
 
+    # ------------------------------------------------------------------
+    # 超能模式段（S7.5）
+    # ------------------------------------------------------------------
+    def test_supermode_defaults_when_section_is_missing(self):
+        model = self.make()
+        self.assertFalse(model.supermodeEnabled)
+        self.assertEqual(model.supermodeSteps,
+                         ["学习强行", "信息技术部", "我的任务"])
+        self.assertEqual(model.supermodeStepCount, 3)
+        self.assertEqual(model.supermodeStepsText,
+                         "学习强行 → 信息技术部 → 我的任务")
+        self.assertFalse(model.supermodeUseCdp)
+        self.assertEqual(model.supermodeSource, "ocr")
+        # 段会随第一次落盘补进文件（手写的 params.json 里可能没有它）
+        self.assertIn("supermode", model.updates())
+
+    def test_supermode_loads_and_keeps_unmanaged_keys(self):
+        """`expand_depth` / `max_refresh` 是 S7.6 的键，模型不许抹掉。"""
+        section = {"enabled": True, "app_name": "数智江南",
+                   "package": "cn.jn", "data_source": "cdp",
+                   "steps": [{"find": "A"}, {"find": "B"}],
+                   "expand_depth": 2, "max_refresh": 3}
+        self.write(dict(self.BASELINE, supermode=section))
+        model = self.make()
+        self.assertTrue(model.supermodeEnabled)
+        self.assertEqual(model.supermodeSteps, ["A", "B"])
+        self.assertTrue(model.supermodeUseCdp)
+        model.step = 400                      # 借一个已有改动逼出落盘
+        model.flush()
+        data = _read(self.path)["supermode"]
+        self.assertEqual(data["expand_depth"], 2)
+        self.assertEqual(data["max_refresh"], 3)
+        self.assertEqual(data["package"], "cn.jn")
+        self.assertEqual(data["app_name"], "数智江南")
+
+    def test_supermode_edits_round_trip(self):
+        model = self.make()
+        model.supermodeEnabled = True
+        model.supermodeStepsText = "首页/学习强行、我的任务"
+        model.supermodeUseCdp = True
+        model.flush()
+        data = _read(self.path)["supermode"]
+        self.assertTrue(data["enabled"])
+        self.assertEqual([step["find"] for step in data["steps"]],
+                         ["首页", "学习强行", "我的任务"])
+        self.assertEqual(data["data_source"], "cdp")
+
+    def test_supermode_blank_steps_keep_default(self):
+        model = self.make()
+        model.supermodeStepsText = "   "
+        self.assertEqual(model.supermodeSteps,
+                         ["学习强行", "信息技术部", "我的任务"])
+
+    def test_supermode_signal_fires_once_per_real_change(self):
+        model = self.make()
+        seen = []
+        model.supermodeChanged.connect(lambda: seen.append(1))
+        model.supermodeEnabled = True
+        model.supermodeEnabled = True          # 等值不重复发
+        model.supermodeUseCdp = True
+        self.assertEqual(len(seen), 2)
+
+    def test_bad_supermode_section_is_not_written_back(self):
+        """段写成一句话（不是对象）只影响显示，落盘时跳过该键。"""
+        self.write(dict(self.BASELINE, supermode="oops"))
+        model = self.make()
+        self.assertFalse(model.supermodeEnabled)
+        self.assertNotIn("supermode", model.updates())
+        model.flush()
+        self.assertEqual(_read(self.path)["supermode"], "oops")
+
 
 @unittest.skipUnless(HAVE_QT, "未安装 PySide6")
 class LogModelTest(ModelTestCase):

@@ -1204,6 +1204,46 @@ Spine 只把人送到答题页。
   答题页只占 0.27s；② 判分页（`.card` 之外的「答案解析」区）还没读，等 S7.6 接入答案
   校验时补；③ `nodes()` 只按几何框过滤，`display:none` 的节点会不会混进来还没验过。
 
+**S7.5 UI（超能模式卡）**（`v4-s7-supermode-ui`，2026-11-30）：`params.supermode` 段落地，
+答题页多一张「超能模式」卡。**这一拍只做“配得上”，不做“跑得通”**——编排接进 `Session`
+归 S7.6，现在 `start()` 只多打一行 `>>> 超能模式…`。
+
+- **段只有 5 个受管键**：`enabled / app_name / package / steps / data_source`；计划里的
+  `expand_depth` / `max_refresh` 由 `normalize_config` **原样带过**——和 `ParamsModel` 对单个
+  坏值的 `_invalid` 口径一致，手写的键不许被界面抹掉。
+- **空链不合法**：`steps` 三种写法都收（`[{"find":…}]` / `["…"]` / 一整行字），但空词表
+  一律回默认三步。第一版 `_step_entries` 的字符串分支直接返回，`steps: ""` 会产出空链，
+  被 `test_empty_step_chain_falls_back_to_default` 逮到；修后覆盖 `[]` / `""` / `"   "` /
+  `[{"find": ""}]` / `["  "]` 五种写法。
+- **一行字承载整条链**：`split_steps` 认 `→ / -> / > / | / 、 / ; / , / 换行`（NFKC 折叠后），
+  空段丢弃、**不去重**（返回再点同一个词是合理的）、截 `MAX_STEPS=8`；`steps_to_text`
+  反向拼回 `A → B → C` 给界面。
+- **模型层**：`ParamsModel` 加 `SUPERMODE_KEY`、一个 `supermodeChanged`（段内任一字段变化
+  只发这一个，QML 只挂一个信号）和 6 个属性（`supermodeEnabled / StepsText / Steps /
+  StepCount / UseCdp / Source`）。`updates()` 整段写回；段被写成非对象
+  （`"supermode": "oops"`）时记 `_invalid`、落盘跳过该键。
+- **Automation 属性**：`supermodeEnabled` / `supermodeText`（`已启用：3 步 · CDP` 或
+  `超能模式未启用`）/ `supermodeHint`（恒定带“仅支持选择题”，启用后追加进入顺序）。
+  `Params.supermodeChanged` 直接转发到这里，页面不读 `_supermode` 私有字段。
+- **卡片**（`objectName=quizSupermodeCard`）：启用开关、步骤链 `TextField` +「恢复默认」、
+  CDP 开关、提示文案（未启用橙色、启用灰色）。控件用 `pullSupermode()` 单向回填，
+  步骤链**只在没有焦点时回填**——每键归一化都会改写文本（吃掉尾部分隔符），无条件回填
+  会把光标顶回去。
+- **步骤链为什么是 `TextField`**：`test_quiz_prompt_two_way` 断言答题页只有一个 `TextArea`
+  （prompt）。换控件比改断言便宜，也把“一行字”的口径写进了控件本身。
+- **未启用不禁用控件**：第一版 `enabled: Params.supermodeEnabled && !running`，但显式
+  `color: Theme.text` 让禁用态看不出灰——看着能填、点了没反应。改成与启用解耦
+  （只有运行中禁用）：先填链再启用本来就是常见顺序。
+- 验收：**869 tests OK**（842+27：`test_supermode` 15 条归一化/切分、`test_qt_models` 6 条
+  段读写与“不抹手改键”、`test_qt_pages` 2 条卡片双向、`test_automation` 4 条文案与信号转发）；
+  GUI 实拍三张（`_build/quiz_supermode_{off,on,on_ink}.png`，1180×800，QML 警告 **0**）：
+  未启用 `超能模式未启用` + 橙色提示、启用后 `已启用：3 步 · CDP` + 灰色带链提示、
+  深墨蓝下同卡可读；输入 `首页/学习强行、我的任务/返回` 回填成
+  `首页 → 学习强行 → 我的任务 → 返回`。
+- 仍挂账：① 编排还没接进 `Session`（S7.6）——现在启用只影响日志与提示；② `app_name` /
+  `package` 没有界面入口，等真正启动 App 那条接线时一起给；③ 超过 8 步是**静默截断**，
+  卡片只说“最多 8 步”，看不出被砍了哪几步。
+
 ### S8 断线自愈（功能 6b）
 
 - 状态机加 `PAUSED_OFFLINE / RECONNECTING`，UI 显示"设备离线，正在重连 (n)"
@@ -1641,9 +1681,13 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   **842 tests OK**；真机 open 0.27s（pid 12039 → tcp:9339）、`quiz()` 66ms→8ms、
   同屏 OCR 只好 14 行且 `A．：A:3年` / `B.` / `D.D:10年` 分裂、`close()` 后
   `forward --list` 为空、回退演练 3.67s 拿到 15 行
-- [ ] **S7.5 UI**：`params.supermode` 段 + 答题页「超能模式」卡（步数编辑、启用提示
-  “仅支持选择题”）+ `Automation` 属性
-- 之后：S7 收尾（真机从桌面走完整链路）→ S8 断线自愈 → S9 打包发版
+- [x] **S7.5 UI**（2026-11-30，`v4-s7-supermode-ui`）：`params.supermode` 段（5 个受管键 +
+  手写键原样带过、空链回默认三步、`split_steps` 认 8 种分隔符且不去重/截 8 步）；
+  `ParamsModel` 6 属性 + 单个 `supermodeChanged` + 整段落盘；`Automation` 的
+  `supermodeEnabled/Text/Hint` 与信号转发；答题页「超能模式」卡（启用开关 / 步骤链
+  `TextField` +「恢复默认」/ CDP 开关 / “仅支持选择题”提示）；**869 tests OK**；
+  GUI 三张实拍 `_build/quiz_supermode_{off,on,on_ink}.png`、QML 警告 0
+- 之后：S7.6 编排接进 `Session`（真机从桌面走完整链路）→ S8 断线自愈 → S9 打包发版
 
 ### 9.3 挂账不改
 

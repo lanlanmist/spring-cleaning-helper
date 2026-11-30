@@ -35,11 +35,27 @@ ColumnLayout {
             promptArea.text = Params.prompt;
     }
 
-    Component.onCompleted: pull()
+    /// 超能模式段回填：开关直接压值；步骤链只在没焦点时回填——用户正在敲
+    /// 的时候每键归一化都会改写文本（尾部分隔符被吃掉），回填会把光标顶回去。
+    function pullSupermode() {
+        if (smToggle.checked !== Params.supermodeEnabled)
+            smToggle.checked = Params.supermodeEnabled;
+        if (smCdpToggle.checked !== Params.supermodeUseCdp)
+            smCdpToggle.checked = Params.supermodeUseCdp;
+        if (!stepsField.activeFocus
+                && stepsField.text !== Params.supermodeStepsText)
+            stepsField.text = Params.supermodeStepsText;
+    }
+
+    Component.onCompleted: {
+        pull();
+        pullSupermode();
+    }
 
     Connections {
         target: Params
         function onPromptChanged() { page.pull() }
+        function onSupermodeChanged() { page.pullSupermode() }
     }
 
     Column {
@@ -253,6 +269,125 @@ ColumnLayout {
             width: parent.width
             text: "标定只在本次运行有效（不写盘）：框选时屏幕会变成半透明，拖出矩形或用鼠标点一下，按 Esc 取消。"
             color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+            wrapMode: Text.WordWrap
+        }
+    }
+
+    // ---------- 超能模式（S7.5） ----------
+    // 段住在 params.supermode：启用开关、进入步骤链、取题通道三项都在这张卡里。
+    // 步骤链只收一行字（箭头/斜杠/顿号/换行都认），拆成 steps 由 ParamsModel 做；
+    // 删空不会得到空链——normalize_config 会补回默认三步。
+    Card {
+        objectName: "quizSupermodeCard"
+        Layout.fillWidth: true
+        spacing: 10
+
+        RowLayout {
+            width: parent.width
+            spacing: 10
+
+            Text {
+                text: "超能模式"
+                color: Theme.text
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+                font.bold: true
+            }
+
+            Item { Layout.fillWidth: true }
+
+            StatusPill {
+                objectName: "quizSupermodePill"
+                text: Automation.supermodeText
+                tone: Automation.supermodeEnabled ? "ok" : "idle"
+            }
+        }
+
+        ToggleRow {
+            id: smToggle
+            objectName: "quizSupermodeToggle"
+            width: parent.width
+            text: "启用超能模式"
+            description: "从首页开始按步骤链自己走进答题页，再启动全自动任务"
+            enabled: !Automation.running
+            onToggled: function (on) { Params.supermodeEnabled = on }
+        }
+
+        RowLayout {
+            width: parent.width
+            spacing: 10
+
+            Text {
+                text: "进入步骤链"
+                color: Theme.text
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+            }
+
+            TextField {
+                id: stepsField
+                objectName: "quizSupermodeSteps"
+                Layout.fillWidth: true
+                // 与启用开关解耦：先填链再启用是常见顺序，只有运行中不许改
+                enabled: !Automation.running
+
+                color: Theme.text
+                placeholderText: "学习强行 → 信息技术部 → 我的任务"
+                placeholderTextColor: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+                selectByMouse: true
+                leftPadding: 8
+                rightPadding: 8
+                background: Rectangle {
+                    radius: Theme.radiusSmall
+                    color: "transparent"
+                    border.width: 1
+                    border.color: stepsField.activeFocus
+                                  ? Theme.accent : Theme.fieldBorder
+                }
+
+                onTextChanged: {
+                    if (text !== Params.supermodeStepsText)
+                        Params.supermodeStepsText = text;
+                }
+            }
+
+            PrimaryButton {
+                text: "恢复默认"
+                secondary: true
+                enabled: !Automation.running
+                onClicked: Params.supermodeStepsText = ""
+            }
+        }
+
+        Text {
+            width: parent.width
+            text: "共 " + Params.supermodeStepCount
+                  + " 步；用 → / 斜杠 / 顿号 / 换行分隔，最多 8 步。"
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+            wrapMode: Text.WordWrap
+        }
+
+        ToggleRow {
+            id: smCdpToggle
+            objectName: "quizSupermodeCdp"
+            width: parent.width
+            text: "用 CDP 直接读题（更快）"
+            description: "读 WebView 的 DOM，单题几毫秒；连不上时这一次自动回退 OCR"
+            enabled: !Automation.running
+            onToggled: function (on) { Params.supermodeUseCdp = on }
+        }
+
+        Text {
+            objectName: "quizSupermodeHint"
+            width: parent.width
+            text: Automation.supermodeHint
+            color: Automation.supermodeEnabled ? Theme.muted : Theme.warn
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSmall
             wrapMode: Text.WordWrap

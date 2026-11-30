@@ -340,6 +340,60 @@ class FourPagesTest(unittest.TestCase):
         self.assertIn(self.models.automation.calibrationText, texts)
 
     # ------------------------------------------------------------------
+    # 答题页：超能模式卡（S7.5）
+    # ------------------------------------------------------------------
+    def test_quiz_supermode_card_follows_params(self):
+        page = self.open_page("quiz")
+        card = page.findChild(QObject, "quizSupermodeCard")
+        self.assertIsNotNone(card, "QuizPage 应有 objectName=quizSupermodeCard")
+        toggle = page.findChild(QObject, "quizSupermodeToggle")
+        cdp = page.findChild(QObject, "quizSupermodeCdp")
+        steps = page.findChild(QObject, "quizSupermodeSteps")
+        hint = page.findChild(QObject, "quizSupermodeHint")
+        for name, item in (("quizSupermodeToggle", toggle),
+                           ("quizSupermodeCdp", cdp),
+                           ("quizSupermodeSteps", steps),
+                           ("quizSupermodeHint", hint)):
+            self.assertIsNotNone(item, "QuizPage 缺 objectName=%s" % name)
+
+        params = self.models.params
+        self.assertEqual(toggle.property("checked"), params.supermodeEnabled)
+        self.assertEqual(cdp.property("checked"), params.supermodeUseCdp)
+        self.assertEqual(steps.property("text"), params.supermodeStepsText)
+        self.assertEqual(hint.property("text"),
+                         self.models.automation.supermodeHint)
+        self.assertIn("选择题", hint.property("text"), "启用与否都要提示只支持选择题")
+
+        # 模型 → 控件（supermodeChanged → pullSupermode）
+        self.addCleanup(params.reload)
+        params.supermodeEnabled = True
+        params.supermodeStepsText = "首页 → 我的任务"
+        self.app.processEvents()
+        self.assertTrue(toggle.property("checked"))
+        self.assertEqual(steps.property("text"), "首页 → 我的任务")
+        self.assertTrue(self.models.automation.supermodeEnabled)
+        self.assertIn("首页", hint.property("text"))
+        self.assertEqual(self.models.automation.supermodeText[:3], "已启用")
+
+    def test_quiz_supermode_steps_writes_params(self):
+        """控件 → 模型：步骤链只收一行字，分隔符由 core.supermode 拆。
+
+        控件没有焦点（测试里拿不到输入焦点），所以写完立刻按模型回填成规范
+        写法——「/」「、」都折成「→」。真机上正在敲的时候 `activeFocus` 为
+        真，`pullSupermode` 会跳过回填，光标不被顶走。
+        """
+        page = self.open_page("quiz")
+        steps = page.findChild(QObject, "quizSupermodeSteps")
+        self.assertIsNotNone(steps)
+        self.addCleanup(self.models.params.reload)
+        steps.setProperty("text", "首页/学习强行、我的任务")
+        self.app.processEvents()
+        self.assertEqual(self.models.params.supermodeSteps,
+                         ["首页", "学习强行", "我的任务"])
+        self.assertEqual(self.models.params.supermodeStepCount, 3)
+        self.assertEqual(steps.property("text"), "首页 → 学习强行 → 我的任务")
+
+    # ------------------------------------------------------------------
     # 日志页：模型是真相
     # ------------------------------------------------------------------
     def test_log_page_replays_and_follows(self):

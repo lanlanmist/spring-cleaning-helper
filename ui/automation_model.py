@@ -24,6 +24,11 @@ S6b 起多了一个维度：**答案来源**（`params.ai_mode`）。
 
 模式在 `start()` 里定格到 `self._run_mode`，工作线程不再回头看模型（与参数
 快照同口径）。
+
+S7.5 起多了一层**超能模式**（`params.supermode` 段）：从首页按步骤链自己
+走进答题页，取题可选 CDP。本对象只负责把该段翻成页面能直接绑定的文案与
+状态（`supermodeEnabled` / `supermodeText` / `supermodeHint`），编排本身在
+`core/supermode.py`，参数真相仍在 `ParamsModel`。
 """
 
 import threading
@@ -38,6 +43,7 @@ from core.answer.source import BrowserAnswerSource
 from core.app import RunWorkspace, build_session
 from core.hooks import LogHooks, SessionHooks
 from core import ocr as ocr_pool
+from core import supermode as sm
 
 # 答案来源。默认内置浏览器：不需要标定，外部门窗那条只是留给没有 WebEngine 的机器
 MODE_BROWSER = "browser"
@@ -68,6 +74,11 @@ STATE_LABELS = {
     STATE_UNKNOWN: "待机",
 }
 
+# 超能模式的边界提示：只认选择题。简答/填空的页面结构不同，硬走会把
+# “找不到选项”当成读题失败重试，最后撞失败上限停下——不如一开始就说清。
+SUPERMODE_HINT = "超能模式仅支持选择题，不支持简答题（如「风险传导」会被跳过）。"
+SUPERMODE_IDLE_TEXT = "超能模式未启用"
+
 
 class AutomationHooks(SessionHooks):
     """Session 的四个回调 → AutomationModel（全部经信号回 GUI 线程）。"""
@@ -94,6 +105,7 @@ class AutomationModel(QObject):
     stateTextChanged = Signal()
     calibrationChanged = Signal()
     modeChanged = Signal()
+    supermodeChanged = Signal()
 
     # 工作线程 → GUI 线程
     _noteRequested = Signal(str)
@@ -145,6 +157,9 @@ class AutomationModel(QObject):
         # 设置页改 AI 模式时刷新答题页的提示（Params 模型是真相，这里只转发）
         if params is not None and hasattr(params, "aiModeChanged"):
             params.aiModeChanged.connect(self.modeChanged)
+        # 超能模式同上：页面只挂 Automation.supermodeChanged 一个信号
+        if params is not None and hasattr(params, "supermodeChanged"):
+            params.supermodeChanged.connect(self.supermodeChanged)
 
     # ------------------------------------------------------------------
     # 属性
@@ -172,6 +187,33 @@ class AutomationModel(QObject):
         return text if text in MODES else DEFAULT_MODE
 
     mode = Property(str, _get_mode, notify=modeChanged)
+
+    # ---- 超能模式（S7.5）：段住在 Params，这里只翻译成页面文案 --------------
+    def _get_supermode_enabled(self):
+        if self._params is None:
+            return False
+        return bool(getattr(self._params, "supermodeEnabled", False))
+
+    supermodeEnabled = Property(bool, _get_supermode_enabled,
+                                notify=supermodeChanged)
+
+    def _get_supermode_text(self):
+        """卡片右上角的状态字：启用时报步数与取题通道。"""
+        if not self.supermodeEnabled:
+            return SUPERMODE_IDLE_TEXT
+        words = sm.step_words(getattr(self._params, "_supermode", None))
+        source = "CDP" if self._params.supermodeUseCdp else "OCR"
+        return "已启用：%d 步 · %s" % (len(words), source)
+
+    supermodeText = Property(str, _get_supermode_text, notify=supermodeChanged)
+
+    def _get_supermode_hint(self):
+        if not self.supermodeEnabled:
+            return SUPERMODE_HINT
+        words = sm.step_words(getattr(self._params, "_supermode", None))
+        return SUPERMODE_HINT + "启用后的进入顺序：" + " → ".join(words) + "。"
+
+    supermodeHint = Property(str, _get_supermode_hint, notify=supermodeChanged)
 
     def _browser_ready(self):
         """内置浏览器是否已挂上页面（`Browser.ready`）。"""
@@ -352,6 +394,9 @@ class AutomationModel(QObject):
         self._note(">>> OCR 引擎：%s" % ocr_pool.engine_name())
         self._note(">>> 答案来源：%s"
                    % ("内置浏览器" if mode == MODE_BROWSER else "外部 AI 窗口"))
+        # 超能模式的编排在 S7.6 接进 Session；现在至少让日志能对上“这一轮是怎么配的”
+        if self.supermodeEnabled:
+            self._note(">>> 超能模式" + self.supermodeText)
         self._cfg = cfg
         self._stop = threading.Event()
         self._stats = {"answered": 0}

@@ -20,7 +20,8 @@ from core.hooks import emit
 
 # 首页 → 学习强行 → 信息技术部 → 我的任务。顺序不能省：直接点部门页上
 # “最近使用”里的「我的任务」也能进，但那不是这个部门的任务列表。
-TASK_STEPS = ("学习强行", "信息技术部", "我的任务")
+# 默认值住在 `core.supermode`（配置段归一化也用同一份），这里只取个短名。
+TASK_STEPS = sm.DEFAULT_STEPS
 
 
 class Dashboard(object):

@@ -361,5 +361,113 @@ class QuizPageTest(unittest.TestCase):
         self.assertEqual(got, ("判断题", None, None))
 
 
+class StepTextTest(unittest.TestCase):
+    """步骤链的两种表示：`steps`（dict 列表）⇄ 一行字。"""
+
+    def test_steps_to_text_takes_both_shapes(self):
+        self.assertEqual(sm.steps_to_text([{"find": "学习强行"},
+                                           {"find": "信息技术部"}]),
+                         "学习强行 → 信息技术部")
+        self.assertEqual(sm.steps_to_text(["A", "B"]), "A → B")
+
+    def test_steps_to_text_skips_blank_entries(self):
+        self.assertEqual(sm.steps_to_text([{"find": " "}, {"find": "B"}, None]),
+                         "B")
+        self.assertEqual(sm.steps_to_text(None), "")
+
+    def test_split_steps_accepts_every_separator(self):
+        expected = ["学习强行", "信息技术部", "我的任务"]
+        for text in ("学习强行 → 信息技术部 → 我的任务",
+                     "学习强行->信息技术部->我的任务",
+                     "学习强行 / 信息技术部 / 我的任务",
+                     "学习强行|信息技术部|我的任务",
+                     "学习强行、信息技术部、我的任务",
+                     "学习强行;信息技术部;我的任务",
+                     "学习强行,信息技术部,我的任务",
+                     "学习强行\n信息技术部\n我的任务",
+                     "学习强行＞信息技术部＞我的任务"):     # 全角箭头 NFKC 折成 >
+            self.assertEqual(sm.split_steps(text), expected, text)
+
+    def test_split_steps_drops_empty_parts(self):
+        self.assertEqual(sm.split_steps("  A → → B →  "), ["A", "B"])
+        self.assertEqual(sm.split_steps(""), [])
+        self.assertEqual(sm.split_steps(None), [])
+
+    def test_split_steps_does_not_dedupe(self):
+        """同一条链里连着点两次同一个词是合理的（返回再进去）。"""
+        self.assertEqual(sm.split_steps("A → B → A"), ["A", "B", "A"])
+
+    def test_split_steps_caps_at_max(self):
+        text = " → ".join("第%d步" % i for i in range(12))
+        self.assertEqual(len(sm.split_steps(text)), sm.MAX_STEPS)
+
+
+class ConfigTest(unittest.TestCase):
+    """`params.supermode` 归一化：受管键填全，手改键原样留着。"""
+
+    def test_missing_section_gets_defaults(self):
+        for raw in (None, {}, "nope", []):
+            got = sm.normalize_config(raw)
+            self.assertFalse(got["enabled"])
+            self.assertEqual(got["app_name"], "数智江南")
+            self.assertEqual(got["package"], "")
+            self.assertEqual([step["find"] for step in got["steps"]],
+                             list(sm.DEFAULT_STEPS))
+            self.assertEqual(got["data_source"], "ocr")
+
+    def test_unmanaged_keys_survive(self):
+        """`expand_depth` / `max_refresh` 留给 S7.6，这里不许抹掉。"""
+        got = sm.normalize_config({"enabled": True, "expand_depth": 2,
+                                   "max_refresh": 3})
+        self.assertTrue(got["enabled"])
+        self.assertEqual(got["expand_depth"], 2)
+        self.assertEqual(got["max_refresh"], 3)
+
+    def test_steps_accept_three_notations(self):
+        as_dicts = sm.normalize_config({"steps": [{"find": "A"},
+                                                  {"find": "B"}]})
+        as_strings = sm.normalize_config({"steps": ["A", "B"]})
+        as_line = sm.normalize_config({"steps": "A → B"})
+        for got in (as_dicts, as_strings, as_line):
+            self.assertEqual(got["steps"], [{"find": "A"}, {"find": "B"}])
+
+    def test_empty_step_chain_falls_back_to_default(self):
+        """删空步骤链不合法：回默认三步，绝不产出空链。"""
+        for raw in ([], "", "   ", [{"find": ""}], ["  "]):
+            got = sm.normalize_config({"steps": raw})
+            self.assertEqual([step["find"] for step in got["steps"]],
+                             list(sm.DEFAULT_STEPS), repr(raw))
+
+    def test_steps_capped_and_trimmed(self):
+        got = sm.normalize_config({"steps": [{"find": "  A  "}] * 10})
+        self.assertEqual(got["steps"], [{"find": "A"}] * sm.MAX_STEPS)
+
+    def test_data_source_is_whitelisted(self):
+        self.assertEqual(sm.normalize_config({"data_source": "CDP"})
+                         ["data_source"], "cdp")
+        self.assertEqual(sm.normalize_config({"data_source": "socket"})
+                         ["data_source"], "ocr")
+        self.assertEqual(sm.normalize_config({"data_source": None})
+                         ["data_source"], "ocr")
+
+    def test_flag_and_text_tolerate_hand_edits(self):
+        self.assertTrue(sm.normalize_config({"enabled": "on"})["enabled"])
+        self.assertFalse(sm.normalize_config({"enabled": "no"})["enabled"])
+        self.assertFalse(sm.normalize_config({"enabled": "whatever"})["enabled"])
+        self.assertEqual(sm.normalize_config({"app_name": "  "})["app_name"],
+                         "数智江南")
+        self.assertEqual(sm.normalize_config({"package": " cn.x "})["package"],
+                         "cn.x")
+
+    def test_normalized_config_is_idempotent(self):
+        once = sm.normalize_config({"steps": "A、B", "data_source": "cdp"})
+        self.assertEqual(sm.normalize_config(once), once)
+
+    def test_step_words_reads_entries(self):
+        got = sm.normalize_config({"steps": [{"find": "A"}, {"find": "B"}]})
+        self.assertEqual(sm.step_words(got), ["A", "B"])
+        self.assertEqual(sm.step_words(None), list(sm.DEFAULT_STEPS))
+
+
 if __name__ == "__main__":
     unittest.main()

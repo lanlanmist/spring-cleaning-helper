@@ -21,6 +21,29 @@ from ui.capture import CaptureController         # noqa: E402
 from core.answer.source import BrowserAnswerSource  # noqa: E402
 
 
+class FakeSignal:
+    """最小信号替身：只记住槽，`emit()` 时同步调用。
+
+    槽可能是普通函数，也可能是另一个 Qt 信号（`Automation` 就是这么转发的
+    「`params.supermodeChanged.connect(self.supermodeChanged)`」），后者要调
+    它的 `.emit()` 而不是把它当函数。
+    """
+
+    def __init__(self):
+        self.slots = []
+
+    def connect(self, slot):
+        self.slots.append(slot)
+
+    def emit(self):
+        for slot in self.slots:
+            relay = getattr(slot, "emit", None)
+            if callable(relay):
+                relay()
+            else:
+                slot()
+
+
 class FakeParams:
     """ParamsModel 的属性面（自动化只读这几个）。"""
 
@@ -36,6 +59,12 @@ class FakeParams:
         self.saveQuestionScreens = False
         self.autoScroll = auto_scroll
         self.aiMode = ai_mode
+        # 超能模式段（S7.5）：`_supermode` 是模型的真身，其余是它的属性面
+        self._supermode = {"steps": [{"find": "学习强行"},
+                                     {"find": "我的任务"}]}
+        self.supermodeEnabled = False
+        self.supermodeUseCdp = False
+        self.supermodeChanged = FakeSignal()
 
 
 class FakeAdb:
@@ -327,6 +356,47 @@ class AutomationTest(unittest.TestCase):
         session = model._build_session()
         self.assertIsInstance(session.answerer, BrowserAnswerSource)
         self.assertIs(session.answerer.browser, browser)
+
+
+    # ------------------------------------------------------------------
+    # 超能模式（S7.5）
+    # ------------------------------------------------------------------
+    def test_supermode_text_and_hint_follow_params(self):
+        """段住在 Params，Automation 只翻译：未启用/已启用两套文案。"""
+        model = self.make(mode="browser", browser=FakeBrowser())
+        self.assertFalse(model.supermodeEnabled)
+        self.assertEqual(model.supermodeText, "超能模式未启用")
+        self.assertIn("仅支持选择题", model.supermodeHint)
+        self.assertNotIn("进入顺序", model.supermodeHint)
+
+        self.params.supermodeEnabled = True
+        self.params.supermodeUseCdp = True
+        self.params.supermodeChanged.emit()
+        self.assertTrue(model.supermodeEnabled)
+        self.assertEqual(model.supermodeText, "已启用：2 步 · CDP")
+        self.assertIn("学习强行 → 我的任务", model.supermodeHint)
+
+    def test_supermode_signal_is_forwarded(self):
+        model = self.make(mode="browser", browser=FakeBrowser())
+        seen = []
+        model.supermodeChanged.connect(lambda: seen.append(1))
+        self.params.supermodeChanged.emit()
+        self.assertEqual(seen, [1])
+
+    def test_start_logs_supermode_when_enabled(self):
+        model = self.make(mode="browser", browser=FakeBrowser())
+        self.params.supermodeEnabled = True
+        model._runner = lambda: None
+        model.start()
+        self.assertTrue(wait_until(lambda: not model.running))
+        self.assertIn(">>> 超能模式已启用：2 步 · OCR", self.logs)
+
+    def test_start_keeps_log_quiet_when_disabled(self):
+        model = self.make(mode="browser", browser=FakeBrowser())
+        model._runner = lambda: None
+        model.start()
+        self.assertTrue(wait_until(lambda: not model.running))
+        self.assertFalse([line for line in self.logs if "超能模式" in line])
 
 
 if __name__ == "__main__":

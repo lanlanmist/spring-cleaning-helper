@@ -444,3 +444,110 @@ def distance(left, right):
 def is_stable(left, right, threshold=STABLE_DISTANCE):
     """两帧是否“没动”（距离不超过阈值）。"""
     return distance(left, right) <= threshold
+
+
+# ======================================================================
+# 配置段（params.supermode）：界面卡片与 S7.6 编排共用同一份归一化
+# ======================================================================
+# 计划里写死的三步：首页 → 学习强行 → 信息技术部 → 我的任务。前两步是
+# 从这里开始点的，顺序不能省（部门页右侧的「我的任务」是“最近使用”带出来的）。
+DEFAULT_APP_NAME = "数智江南"
+DEFAULT_STEPS = ("学习强行", "信息技术部", "我的任务")
+
+# 取题通道：cdp 读 DOM（单题几毫秒），ocr 走经典链路；连不上时一律回退 OCR
+DATA_SOURCES = ("ocr", "cdp")
+DEFAULT_SOURCE = "ocr"
+
+MAX_STEPS = 8                  # 再长多半是手滑贴了一整段文字进来
+# 分隔符：NFKC 之后全角箭头/斜杠/竖线都折成半角，但箭头本身还是 U+2192
+STEP_SPLIT_RE = re.compile(r"->|→|>|/|\||、|;|,|\n")
+
+
+def steps_to_text(steps):
+    """`[{"find": "A"}, ...]` 或 `["A", ...]` → `"A → B → C"`（给界面一行字）。"""
+    words = []
+    for item in steps or ():
+        word = item.get("find") if isinstance(item, dict) else item
+        if isinstance(word, str) and word.strip():
+            words.append(word.strip())
+    return " → ".join(words)
+
+
+def split_steps(text):
+    """把用户敲的一行字拆成步骤词：`A → B`、`A/B`、`A、B`、换行都认。
+
+    空串与多余分隔符直接丢掉（`A → ` 不该产生一个空步骤），最多 `MAX_STEPS`
+    步。**不去重**：同一步链里连着点两次同一个词是合理的（返回再进去）。
+    """
+    if not isinstance(text, str):
+        return []
+    folded = unicodedata.normalize("NFKC", text)
+    words = [part.strip() for part in STEP_SPLIT_RE.split(folded)]
+    return [word for word in words if word][:MAX_STEPS]
+
+
+def step_words(config):
+    """从归一化后的配置里取步骤词；配置缺段时回 `DEFAULT_STEPS`。"""
+    steps = (config or {}).get("steps")
+    if not isinstance(steps, list):
+        return list(DEFAULT_STEPS)
+    return [entry["find"] for entry in steps if isinstance(entry, dict)
+            and entry.get("find")]
+
+
+def _as_flag(value, default):
+    """开关值容错：与 `ui.params_model` 同口径（它还要区分“认没认出”）。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("true", "1", "yes", "on"):
+            return True
+        if text in ("false", "0", "no", "off", ""):
+            return False
+    return default
+
+
+def _as_text(value, default):
+    return value.strip() if isinstance(value, str) and value.strip() else default
+
+
+def _step_entries(raw):
+    """把三种写法（dict 列表 / 字符串列表 / 一整行字）统一成 `[{"find": ...}]`。
+
+    三种写法都可能得到空词表（`""`、`[]`、`[{"find": " "}]`），空链不合法：
+    一律回默认三步——界面删空输入框不该让下一步没有起点可点。
+    """
+    if isinstance(raw, str):
+        words = split_steps(raw)
+    elif isinstance(raw, (list, tuple)):
+        words = []
+        for item in raw:
+            word = item.get("find") if isinstance(item, dict) else item
+            if isinstance(word, str) and word.strip():
+                words.append(word.strip())
+            if len(words) >= MAX_STEPS:
+                break
+    else:
+        words = []
+    return [{"find": word} for word in words] \
+        or [{"find": word} for word in DEFAULT_STEPS]
+
+
+def normalize_config(raw):
+    """`params.supermode` 归一化：**管到的键**填全，没管的键原样留着。
+
+    只碰 `enabled` / `app_name` / `package` / `steps` / `data_source` 五个键；
+    `expand_depth`、`max_refresh` 之类留给 S7.6，手改过的值不许被这里抹掉。
+    """
+    data = dict(raw) if isinstance(raw, dict) else {}
+    out = dict(data)
+    out["enabled"] = _as_flag(data.get("enabled"), False)
+    out["app_name"] = _as_text(data.get("app_name"), DEFAULT_APP_NAME)
+    out["package"] = _as_text(data.get("package"), "")
+    out["steps"] = _step_entries(data.get("steps"))
+    source = str(data.get("data_source") or "").strip().lower()
+    out["data_source"] = source if source in DATA_SOURCES else DEFAULT_SOURCE
+    return out

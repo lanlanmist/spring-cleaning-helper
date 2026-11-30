@@ -6,8 +6,12 @@ Tk 侧是"控件值即真相"——要用参数就去读控件；QML 的控件�
 
     载入 → 校验/夹取 → 暴露成 Qt 属性 → 改动攒 800ms → 原子写回
 
-写回只碰**受管键**（界面管得到的 15 个），`ocr_engine`、`ui_window` 这类手调项
+写回只碰**受管键**（界面管得到的 16 个），`ocr_engine`、`ui_window` 这类手调项
 原样保留——与 Tk 的 `_write_params` 同口径，两个外壳交替启动不会互相抹键。
+
+`params.supermode` 是其中一个**段**（S7.5）：它不在上面两张字段表里，而是整段
+归一化后读写（`core.supermode.normalize_config`），段内手写的 `expand_depth`
+之类留给 S7.6 的键原样保留。
 
 为什么防抖用单发 QTimer 重启而不是攒队列：连续拖动滑条时只有最后一次落盘，
 这正是 `app_state.PARAMS_SAVE_DEBOUNCE_MS` 那 800ms 的含义（与 Tk 共用常量，
@@ -26,12 +30,14 @@ from app_state import PARAMS_SAVE_DEBOUNCE_MS
 from config import (APP_VERSION, DEFAULT_AI_WAIT_MS, DEFAULT_CLICK_RESPONSE_MS,
                     DEFAULT_QUESTION_LIMIT, DEFAULT_SCROLL_SETTLE_MS,
                     DEFAULT_SCRCPY_OPTIONS, DEFAULT_STEP_MS, SCRCPY_OPTIONS)
+from core import supermode as sm
 from ui import settings, theme
 
 PROMPT_KEY = "prompt"
 THEME_KEY = "ui_theme"
 SCRCPY_KEY = "scrcpy_options"
 MODE_KEY = "ai_mode"
+SUPERMODE_KEY = "supermode"
 
 # AI 答案来源：内置浏览器（S6b 的真机路径）/ 外部窗口 + 剪贴板 + OCR（Tk 老路）
 MODE_BROWSER = "browser"
@@ -73,6 +79,7 @@ _SIGNALS = {
     "auto_scroll_bottom": "autoScrollChanged",
     "window_topmost": "topmostChanged",
     "browser_hidden_during_run": "browserHiddenChanged",
+    SUPERMODE_KEY: "supermodeChanged",
 }
 
 
@@ -140,6 +147,7 @@ class ParamsModel(QObject):
     browserHiddenChanged = Signal()
     aiModeChanged = Signal()
     scrcpyOptionsChanged = Signal()
+    supermodeChanged = Signal()      # 超能模式段任一字段变化（QML 只挂这一个）
 
     def __init__(self, path, parent=None, interval=PARAMS_SAVE_DEBOUNCE_MS):
         super().__init__(parent)
@@ -149,6 +157,7 @@ class ParamsModel(QObject):
         self._theme = theme.DEFAULT_THEME
         self._mode = DEFAULT_AI_MODE
         self._scrcpy = []
+        self._supermode = sm.normalize_config(None)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(int(interval))
@@ -196,6 +205,10 @@ class ParamsModel(QObject):
                 self._invalid.add(SCRCPY_KEY)
         self._scrcpy = [opt["key"] for opt in SCRCPY_OPTIONS
                         if opt["key"] in picked]
+        smoke = raw.get(SUPERMODE_KEY)
+        self._supermode = sm.normalize_config(smoke)
+        if SUPERMODE_KEY in raw and not isinstance(smoke, dict):
+            self._invalid.add(SUPERMODE_KEY)
         if notify:
             self._notify_all()
 
@@ -206,6 +219,7 @@ class ParamsModel(QObject):
         data[THEME_KEY] = self._theme
         data[MODE_KEY] = self._mode
         data[SCRCPY_KEY] = list(self._scrcpy)
+        data[SUPERMODE_KEY] = dict(self._supermode)
         data["app_version"] = APP_VERSION
         for key in self._invalid:
             data.pop(key, None)
@@ -373,6 +387,69 @@ class ParamsModel(QObject):
         self._invalid.discard(SCRCPY_KEY)
         self.scrcpyOptionsChanged.emit()
         self._touch(SCRCPY_KEY)
+
+    # ------------------------------------------------------------------
+    # 属性：超能模式段（S7.5）
+    # ------------------------------------------------------------------
+    def _set_supermode(self, **changes):
+        """改段里某个字段：先归一化再比，值没变就不发信号、也不落盘。
+
+        归一化会补全缺键（`enabled` 等），所以这里比较的是“归一化后的整段”；
+        用户删空步骤链时 `normalize_config` 会补回默认三步——步骤链不允许为空。
+        """
+        fresh = dict(self._supermode)
+        fresh.update(changes)
+        new = sm.normalize_config(fresh)
+        self._invalid.discard(SUPERMODE_KEY)
+        if new == self._supermode:
+            return
+        self._supermode = new
+        self.supermodeChanged.emit()
+        self._touch(SUPERMODE_KEY)
+
+    def _get_sm_enabled(self):
+        return bool(self._supermode.get("enabled"))
+
+    def _set_sm_enabled(self, value):
+        self._set_supermode(enabled=bool(value))
+
+    supermodeEnabled = Property(bool, _get_sm_enabled, _set_sm_enabled,
+                                notify=supermodeChanged)
+
+    def _get_sm_steps_text(self):
+        return sm.steps_to_text(self._supermode.get("steps"))
+
+    def _set_sm_steps_text(self, value):
+        words = sm.split_steps("" if value is None else str(value))
+        self._set_supermode(steps=[{"find": word} for word in words])
+
+    supermodeStepsText = Property(str, _get_sm_steps_text, _set_sm_steps_text,
+                                  notify=supermodeChanged)
+
+    def _get_sm_steps(self):
+        return sm.step_words(self._supermode)
+
+    supermodeSteps = Property(list, _get_sm_steps, notify=supermodeChanged)
+
+    def _get_sm_step_count(self):
+        return len(sm.step_words(self._supermode))
+
+    supermodeStepCount = Property(int, _get_sm_step_count,
+                                  notify=supermodeChanged)
+
+    def _get_sm_use_cdp(self):
+        return self._supermode.get("data_source") == "cdp"
+
+    def _set_sm_use_cdp(self, value):
+        self._set_supermode(data_source="cdp" if value else "ocr")
+
+    supermodeUseCdp = Property(bool, _get_sm_use_cdp, _set_sm_use_cdp,
+                               notify=supermodeChanged)
+
+    def _get_sm_source(self):
+        return self._supermode.get("data_source", sm.DEFAULT_SOURCE)
+
+    supermodeSource = Property(str, _get_sm_source, notify=supermodeChanged)
 
     # ------------------------------------------------------------------
     def scrcpyFlags(self):
