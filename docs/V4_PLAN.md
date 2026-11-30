@@ -1163,6 +1163,47 @@ Spine 只把人送到答题页。
   再核一次；② 每条链路 ~50s，S7.5 的 UI 上要给出“正在找第几步”的进度反馈；
   ③ 「任务总览 4/4 已达标」那一小块还没用上，将来可作“全部完成就别再跑”的短路判据。
 
+**S7.4 CDP 生产化**（`v4-s7-supermode-cdp`，2026-11-30）：`tools/cdp_probe.py` 的
+`Session` 搬成 `core/cdp.py`（460 行），答题页从“截图 + OCR 1.3s”变成“读 DOM 8ms”。
+
+- **为什么要搬**：探针是诊断脚本——端口写死 9222、不留清理、出错直接 `SystemExit`。
+  `adb forward tcp:<port>` 是**宿主机全局**端口，固定一个值迟早会撞（9222 是 Chrome
+  调试的常用口），进程崩了还会留下指向死 socket 的映射。现在端口按 `9300 + pid % 200`
+  现算（实机 pid 12039 → `tcp:9339`），每次连之前重新读 `/proc/net/unix` 发现 socket，
+  App 重启换了 pid 也能接上。
+- **`@` 前缀是个坑**：`/proc/net/unix` 里的名字是 `@webview_devtools_remote_12039`，
+  而 `adb forward localabstract:` 要的是**裸名**——带上 `@` 会映射到 `\0@webview…`
+  这个不存在的地址。探针当年是隐式切掉的，这次写进注释与单测，免得以后“顺手留着”。
+- **`close()` 必须真清**：关 WebSocket + `adb forward --remove tcp:<port>`；可重复调用，
+  第二次一条命令都不发。`open()` 里选页失败也自己 `close()`——所以回退演练跑完，
+  `adb forward --list` 是空的，不会留下孤儿映射。
+- **失败自愈一次**：WebSocket 断掉多半是 App 重启（pid 与 socket 名都变），读失败时先
+  `close()` 再重新 discover 重读一遍，两遍都失败才抛 `CdpError`。
+- **回退不靠自觉**：`read_quiz(cdp, spine)` 统一三条出口——`("cdp", dict)` 读到了、
+  `("ocr", lines)` 通道不可用已回退、`("none", None)` 两条都没有。**CDP 答上来但
+  `ok=false`（这一页不是答题页，比如停在仪表盘）不算故障**，不拿 OCR 去重试。
+- **DOM 里两处脏数据，生产化时才露头**：题干是 `[题目：]借款人贷款…`（方括号是页面
+  自己的标记）、选项 `raw` 是 `A.A:正确`（「A.」与「A:正确」两层 span 各带一次字母，
+  探针只剥一层）。`normalize_quiz()` 擦掉这两处，`raw` 与 `px` 原样保留。选项前缀正则
+  **要求标点**，否则 `f(x) 的定义域` 会被当成选项字母剥成 `(x) 的定义域`。
+- 真机验收（1080×2310）：
+  - `open` **0.27s**：`socket=webview_devtools_remote_12039`、`pid=12039`、`tcp=9339`，
+    页 url 是 `file:///data/user/0/com.jnbank.jnsg/files/microApp/…/szjnXxqh/index.html
+    #/home/dailyExercises`；
+  - `quiz()` 第一次 **66ms**（含建链）、第二次 **8ms**（纯读取），两次题干完全一致；
+    判断题那轮读到题干 + `A 正确 / B 错误`（px 540,755 / 540,918），单选题那轮读到
+    4 个选项 `3年/5年/7年/10年`；
+  - **同屏 OCR 对照**：14 行里 `A．：A:3年`、`B.`（字母单独一行）、`D.D:10年` —— 字母
+    与内容分裂、重复，正是 CDP 要解决的问题；CDP 一次拿到 12 个文本叶子、4 个选项坐标；
+  - `close()` 后 `adb forward --list` **为空**，再 `close()` 新增日志 0 行；
+  - 回退演练（`want="这个页面不存在"`）：抛 `CdpError` → `read_quiz` 回 `("ocr", 15 行)`，
+    耗时 3.67s，演练后 `forward --list` 仍为空。
+- 验收：**842 tests OK**（800+42，`tests/test_cdp.py`：连接/清理/重连 29 条 +
+  `NormalizeQuizTest` 8 条 + `ReadQuizTest` 5 条）。
+- 仍挂账：① CDP 只覆盖 WebView 页，首页与部门页仍是 OCR——`open` 41.61s 全花在那三步上，
+  答题页只占 0.27s；② 判分页（`.card` 之外的「答案解析」区）还没读，等 S7.6 接入答案
+  校验时补；③ `nodes()` 只按几何框过滤，`display:none` 的节点会不会混进来还没验过。
+
 ### S8 断线自愈（功能 6b）
 
 - 状态机加 `PAUSED_OFFLINE / RECONNECTING`，UI 显示"设备离线，正在重连 (n)"
@@ -1304,6 +1345,7 @@ Spine 只把人送到答题页。
 | `v4-s7-supermode-spine-b` | 2026-11-30 | 162 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；四个真机脚本 `_build/spine_*.py` 留在 `_build` 不进快照） | `_snapshots/v4-s7-supermode-spine-b.zip`（3369.0 KB，sha256 `06e084d4…7c7b0724c`） | `v4-s7-supermode-spine-b` | 同上 |
 | `v4-s7-supermode-dashboard` | 2026-11-30 | 164 文件（S7.3：**仪表盘下钻与交接**——新增 `core/dashboard.py` 107 行（`Dashboard.open/read/pick/enter/choose`、`TASK_STEPS` 三步、点完报“已进入答题页”）+ `tests/test_dashboard.py` 24 条；`core/supermode.py` 加 `Card`/`cards`/`pick_lightest`/`quiz_page`/`METRIC_ROW_GAP` 护栏（+31 行）与 `CardsTest` 11 条 + `QuizPageTest` 4 条；`core/spine.py` 加 `open_app()`（启动后回首页，monkey 不重置页面）；不碰 Session / UI） | `_snapshots/v4-s7-supermode-dashboard.zip`（3379.3 KB，sha256 `29301bb2…e06fbe3f32`） | `v4-s7-supermode-dashboard` | 验收：**800 tests OK**（761+39）；真机 `_build/dashboard_probe.py` + `dashboard_live_check.py`：`open` 42.32s 三步点击 (413,1347)/(144,816)/(582,559)、「信息技术部」页 `wait_page` 等了 3 轮；`read` 三张卡全对（风险传导 20/22/110%、重点业务 50/65/130%、科技法规 50/84/168%）；`pick` 挑中「重点业务」；`enter` 4.44s 落在答题页并报 `已进入答题页：单选题 1/5`（题干+ABCD+查看提示）；`go_home` 从答题页按 3 次返回 18.37s；**真机逮到**「研发陪练」数值行被算进「科技法规」（表头护栏补上）、`monkey` 不重置页面致第 1 步失败 |
 | `v4-s7-supermode-dashboard-b` | 2026-11-30 | 164 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；两个真机脚本 `_build/dashboard_probe.py` / `dashboard_live_check.py` 留在 `_build` 不进快照） | `_snapshots/v4-s7-supermode-dashboard-b.zip`（3379.8 KB，sha256 `ca969bba…d8df6b36533`） | `v4-s7-supermode-dashboard-b` | 同上 |
+| `v4-s7-supermode-cdp` | 2026-11-30 | 166 文件（S7.4：**CDP 生产化**——新增 `core/cdp.py` 528 行（`port_for_pid` 9300+pid%200、`parse_sockets`/`latest_socket` **去掉 `@` 前缀**、`pick_page`、最小 WS 客户端 + `Cdp.open/close/quiz/nodes/evaluate`、断连自愈一次、`normalize_quiz` 擦题干 `[题目：]` 与选项重复字母、`read_quiz` 三条出口回退 OCR）+ `tests/test_cdp.py` 42 条；`tools/cdp_probe.py` 保留为诊断脚本；不碰 Session / UI） | `_snapshots/v4-s7-supermode-cdp.zip`（3394.8 KB，sha256 `8acb333a…a4ffc90e`） | `v4-s7-supermode-cdp` | 验收：**842 tests OK**（800+42）；真机 `_build/cdp_live_check.py`：`open` 0.27s（socket pid 12039 → `tcp:9339`）、`quiz()` 66ms 建链 / **8ms** 纯读取、判断题与单选题两轮题干+选项 px 全对、同屏 OCR 14 行且 `A．：A:3年` / `B.` / `D.D:10年` 分裂（正是 CDP 要解决的问题）、`close()` 后 `forward --list` 为空且重复 `close()` 0 行、回退演练 3.67s 拿回 15 行；**真机逮到** DOM 脏数据（题干带 `[题目：]`、选项 `raw` 是 `A.A:正确`）→ 补 `normalize_quiz` |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1591,8 +1633,13 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   `Spine.open_app()`（启动后必须回首页）；**800 tests OK**；真机 open 42.32s 三步点击
   落 39 行任务页、三张卡读数全对、挑中「重点业务」50/65、enter 4.44s 报
   `已进入答题页：单选题 1/5`、`go_home` 按 3 次返回
-- [ ] **S7.4 CDP 生产化**：`tools/cdp_probe.py` → `core/cdp.py`（`close()` + `forward --remove`
-  清理、端口按 pid 动态、异常回退 OCR）
+- [x] **S7.4 CDP 生产化**（2026-11-30，`v4-s7-supermode-cdp`）：`tools/cdp_probe.py` →
+  `core/cdp.py` 528 行（端口按 `9300 + pid % 200` 现算、`close()` 撤 `forward --remove`
+  且可重复调用、断连自愈一次、`CdpError` 不 `SystemExit`、`read_quiz()` 三条出口回退
+  OCR、`normalize_quiz()` 擦题干 `[题目：]` 与选项重复字母）+ `tests/test_cdp.py` 42 条；
+  **842 tests OK**；真机 open 0.27s（pid 12039 → tcp:9339）、`quiz()` 66ms→8ms、
+  同屏 OCR 只好 14 行且 `A．：A:3年` / `B.` / `D.D:10年` 分裂、`close()` 后
+  `forward --list` 为空、回退演练 3.67s 拿到 15 行
 - [ ] **S7.5 UI**：`params.supermode` 段 + 答题页「超能模式」卡（步数编辑、启用提示
   “仅支持选择题”）+ `Automation` 属性
 - 之后：S7 收尾（真机从桌面走完整链路）→ S8 断线自愈 → S9 打包发版
