@@ -1073,6 +1073,28 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
 - 启用时提示：**「超能模式仅支持选择题，不支持简答题」**
 - 验收：真机从桌面走完整链路，识别 6 个刷题项并挑对未完成项；人为断题触发刷新成功；两条通道都能跑
 
+**S7.1 纯函数层**（`v4-s7-supermode-rules`，2026-11-30）：`core/supermode.py`，只做“看屏 →
+结论”，不碰 adb / Session / 日志。
+
+- `normalize` / `fold`：NFKC 把全角空格、全角斜杠、全角括号折成半角，`normalize` 再去空白
+  并小写——“我的 任务（3）”与“我的任务(3)”是同一个串；`fold` 保留空白，给进度正则用。
+- `find_text`：**完全相等 > 前缀 > 包含**，同级取最靠上再靠左。这条优先级是实机逼出来的：
+  仪表盘上「我的任务」与「我的任务(3)」并存时，只有前者是标题栏，命中到后者就下钻错层。
+- `dashboard_rows` / `Row` / `pick_pending`：按中心点 y 邻近聚行（`SAME_ROW_Y`，可调）、
+  行内按 x 排序拼文本、`(\d+)\s*[/／⁄]\s*(\d+)` 提进度（OCR 会把半角斜杠读成全角）、
+  行内最靠右的「前往答题 / 去答题 / 继续答题 / 开始答题」记作动作按钮。
+- `dhash` / `distance` / `is_stable`：8×8 灰度块均值比大小，64 位；阈值 **6/64**。
+- 真机验收（`_build/supermode_live_check.py`，当前页是答题页 1080×2310、13 行 OCR）：
+  - `find_text` 拿每条原文找自己，**10/10 命中且坐标误差 0px**；加空格与全角空格写法也都命中；
+  - `dhash` 同屏两帧距离 **0**，两张不同题的截图距离 **12**（阈值 6 正好卡在中间），
+    单帧耗时 **33ms**（6s 上限内最多 15 次，可接受）；
+  - 合成三行仪表盘（3/10、10/10、无进度）→ 聚成 3 行、挑中「研发陪练 3/10」。
+- **真机逮到一个真问题**：答题页顶部的题号「1单选题 1/5」也会被聚成一行并读出进度 1/5，
+  `pick_pending` 原来把它当成了“没做完的任务”。改成默认**要求该行带动作按钮**——仪表盘
+  每行都有「前往答题」，没有按钮的行本来也点不动；`require_action=False` 保留宽松口径给
+  调试用。改完真机复测：答题页“挑中的行：无”，合成仪表盘仍挑中 3/10 那行。
+- 验收：**735 tests OK**（712+23：`tests/test_supermode.py`）。
+
 ### S8 断线自愈（功能 6b）
 
 - 状态机加 `PAUSED_OFFLINE / RECONNECTING`，UI 显示"设备离线，正在重连 (n)"
@@ -1208,6 +1230,7 @@ WebEngine 在 `QGuiApplication` 之前初始化（import 156.8ms / initialize 0.
 | `v4-s6b6-console-preview-b` | 2026-11-27 | 158 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；取证脚本留在 `_build` 不进快照） | `_snapshots/v4-s6b6-console-preview-b.zip`（3345.6 KB，sha256 `305d8305…5ffcddbe`） | `v4-s6b6-console-preview-b` | 同上 |
 | `v4-s6b6-screenoff-note` | 2026-11-27 | 158 文件（S6b-6b：**关屏结论更正**——`ui/device_model.py` 的连接日志从“右侧预览会停在关屏前的最后一帧”改成“手机屏会熄灭，右侧预览不受影响（仍按实时画面刷新）”，注释写明旧结论为何错（`keyevent 223` 会进 Asleep，与 scrcpy 的 `--turn-screen-off` 不等价）；`tests/test_qt_models.py` 新增 `test_screen_off_note_says_preview_still_works`；`docs` S6b-6 段两处标注被推翻 + 新增 S6b-6b 段；代码行为未变） | `_snapshots/v4-s6b6-screenoff-note.zip`（3347.1 KB，sha256 `e856d7bd…3f56e7a2`） | `v4-s6b6-screenoff-note` | 验收：**712 tests OK**（711+1）；真机对照 `_build/screen_off_live_check.py` vs `_build/scrcpy_screenoff_live.py`——`keyevent 223` 关屏：`mWakefulness=Asleep`、亮度 0.0、三帧 sha 全同；真 scrcpy（产品同款参数）关屏：`mWakefulness=Awake / mStayOn=true / state=ON`、亮度 146.9→246.6→246.6、三帧 sha 全不同（预览实时） |
 | `v4-s6b6-screenoff-note-b` | 2026-11-27 | 158 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；两份真机取证脚本留在 `_build` 不进快照） | `_snapshots/v4-s6b6-screenoff-note-b.zip`（3347.5 KB，sha256 `9097d184…553aad7d`） | `v4-s6b6-screenoff-note-b` | 同上 |
+| `v4-s7-supermode-rules` | 2026-11-30 | 160 文件（S7.1：**超能模式纯函数层**——新增 `core/supermode.py` 262 行（`fold`/`normalize` NFKC 归一、`find_text` 完全相等>前缀>包含且取最上、`Row`/`dashboard_rows` 按 y 邻近聚行 + 进度正则 + 最右动作按钮、`pick_pending` **默认要求带按钮**、`dhash`/`distance`/`is_stable` 64 位阈值 6）+ `tests/test_supermode.py` 23 条；不动 adb / Session / UI） | `_snapshots/v4-s7-supermode-rules.zip`（3356.2 KB，sha256 `5279dbcb…625425ef`） | `v4-s7-supermode-rules` | 验收：**735 tests OK**（712+23）；真机 `_build/supermode_live_check.py`（答题页 1080×2310、13 行 OCR）：`find_text` 10/10 命中、坐标误差 0px，加空格与全角空格写法均命中；`dhash` 同屏 0、异题 12、单帧 33ms；合成仪表盘聚 3 行并挑中 3/10；**真机逮到**答题页题号「1单选题 1/5」被当任务 → `pick_pending` 加 `require_action` 后复测“挑中的行：无” |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1478,7 +1501,19 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   （`--stay-awake --turn-screen-off`）下 `screencap` 仍出实时帧（三帧 sha 全不同），旧结论
   “关屏冻结预览”来自 `keyevent 223` 的不等价实验；连接日志改成“手机屏会熄灭、预览不受影响”，
   新增一条测试盯住这句；**712 tests OK**
-- 之后：S7 超能模式（词语点击链 + 仪表盘读数 + CDP 生产化）→ S8 断线自愈 → S9 打包发版
+- [x] **S7.1 超能模式纯函数层**（2026-11-30，`v4-s7-supermode-rules`）：`core/supermode.py`
+  + `tests/test_supermode.py` 23 条——`find_text`（完全相等>前缀>包含、取最上）、
+  `dashboard_rows`/`pick_pending`（y 邻近聚行、进度正则吃全角斜杠、**默认要求带按钮**）、
+  `dhash`/`distance`/`is_stable`（64 位，阈值 6）；**735 tests OK**；真机 10/10 命中 0px 误差、
+  同屏距离 0 / 异题 12 / 单帧 33ms
+- [ ] **S7.2 执行链**：启动 App（`am start -n` → `monkey` → `dumpsys window` 反查包名）+
+  词语点击链（截图 → OCR → `find_text` → tap → dHash 等稳定）+ 找不到时上/下滚 2 屏
+- [ ] **S7.3 仪表盘下钻与交接**：两级下钻、点「前往答题」交 `Session`、`<` → 「退出」刷新兜底
+- [ ] **S7.4 CDP 生产化**：`tools/cdp_probe.py` → `core/cdp.py`（`close()` + `forward --remove`
+  清理、端口按 pid 动态、异常回退 OCR）
+- [ ] **S7.5 UI**：`params.supermode` 段 + 答题页「超能模式」卡（步数编辑、启用提示
+  “仅支持选择题”）+ `Automation` 属性
+- 之后：S7 收尾（真机从桌面走完整链路）→ S8 断线自愈 → S9 打包发版
 
 ### 9.3 挂账不改
 

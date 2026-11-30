@@ -1,0 +1,262 @@
+# -*- coding: utf-8 -*-
+"""超能模式（V4 S7）：从桌面走到答题页的那段路。
+
+答题本身仍由 `core.session.Session` 负责；本模块只管三件“看屏 → 结论”的事：
+
+- `find_text()`：要点的词在这一屏的哪儿（词语点击链的一步）；
+- `dashboard_rows()` / `pick_pending()`：仪表盘有几行、每行做完没、哪行还没做完、
+  「前往答题」按钮在哪儿（两级下钻就是对着“同名行”再 `dashboard_rows` 一次）；
+- `dhash()` / `distance()`：**页面稳定了吗**——点完一步要等画面不动再截图，
+  否则拿到的是过渡帧（实机上是白屏或半截列表）。
+
+全部是纯函数：只吃 `[(box, text), ...]`（`core.ocr.base.text_lines` 的形状）与
+帧尺寸/灰度图，不碰 adb、不碰 Session、不打日志。这样“链走得对不对”能在
+离线夹具上钉死，真机只负责验坐标。
+
+几处取舍都来自实机排版：
+
+- **匹配优先级：完全相等 > 前缀 > 包含**，同级取最靠上（再靠左）。仪表盘上
+  「我的任务」与「我的任务(3)」并存时，前者才是标题栏；反过来把「我的任务」
+  命中到带进度的行上，下钻就会进错层。
+- **聚行用中心点 y 的邻近判定**（`SAME_ROW_Y`），不用绝对等高：同一行里
+  左标题与右侧按钮字号不同，框高差 20px 很常见。
+- **进度正则同时吃半角与全角斜杠**：OCR 会把 “3/10” 读成 “3／10”，也会在
+  斜杠两侧塞空格。
+- **页面稳定阈值取 6/64 bit**：同页两次截图的 dHash 距离实测 0–2（时间显示在
+  变），换页普遍 > 20；取 6 既不把“秒数跳一下”当成换页，也不会漏掉真的翻页。
+"""
+
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from typing import List, Optional, Sequence, Tuple
+
+from config import SAME_ROW_Y
+
+# 仪表盘行右侧的动作按钮。OCR 偶尔把“前往答题”读成“前往 答题”，
+# 归一化（去空白）后仍能命中，所以这里只列词，不列带空格的写法。
+ACTION_WORDS = ("前往答题", "去答题", "继续答题", "开始答题")
+
+# 进度 “3/10”；斜杠可能是全角，两侧可能带空格
+PROGRESS_RE = re.compile(r"(\d+)\s*[/／⁄]\s*(\d+)")
+
+# `dhash` 的边长与稳定阈值：64 位里差 6 位以内算“没动”
+DHASH_SIZE = 8
+STABLE_DISTANCE = 6
+
+
+def fold(text):
+    """只做 NFKC（全角转半角），保留空白：进度正则靠斜杠两侧的间隙。"""
+    return unicodedata.normalize("NFKC", text or "")
+
+
+def normalize(text):
+    """匹配用的归一化：NFKC（全角转半角）+ 去掉所有空白 + 小写。
+
+    NFKC 会把全角空格、全角数字、全角括号一并处理掉，所以
+    “我的任务（3）”与“我的任务(3)”在匹配时是同一个串。
+    """
+    return re.sub(r"\s+", "", fold(text)).lower()
+
+
+def box_span(box):
+    """四点框的 (x0, y0, x1, y1)。"""
+    xs = [point[0] for point in box]
+    ys = [point[1] for point in box]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def box_center(box):
+    """四点框的中心坐标。"""
+    x0, y0, x1, y1 = box_span(box)
+    return (x0 + x1) / 2.0, (y0 + y1) / 2.0
+
+
+# ======================================================================
+# 词语点击链
+# ======================================================================
+def find_text(lines, want):
+    """在 OCR 行里找 `want`，返回 `(中心坐标, 命中的原文)`；找不到返回 None。
+
+    优先级：完全相等 → 以它开头 → 包含它。同一档里取最靠上的，
+    再取最靠左的（页面上同一词出现两处时，上面的那个才是导航项）。
+    """
+    target = normalize(want)
+    if not target:
+        return None
+    exact, prefix, partial = [], [], []
+    for box, text in lines:
+        norm = normalize(text)
+        if not norm:
+            continue
+        if norm == target:
+            exact.append((box, text))
+        elif norm.startswith(target):
+            prefix.append((box, text))
+        elif target in norm:
+            partial.append((box, text))
+    for bucket in (exact, prefix, partial):
+        if bucket:
+            box, text = min(bucket, key=lambda item: (box_center(item[0])[1],
+                                                      box_center(item[0])[0]))
+            return box_center(box), text
+    return None
+
+
+# ======================================================================
+# 仪表盘读数
+# ======================================================================
+@dataclass
+class Row(object):
+    """仪表盘的一行：左侧名称 + 右侧进度，可能还有一个动作按钮。"""
+
+    y: float
+    text: str
+    done: Optional[int] = None
+    total: Optional[int] = None
+    action: Optional[Tuple[float, float]] = None
+    items: List[Tuple[object, str]] = field(default_factory=list)
+
+    @property
+    def has_progress(self):
+        return self.done is not None and self.total is not None
+
+    @property
+    def finished(self):
+        """有进度且已完成；没有进度的行不算“做完”。"""
+        return self.has_progress and self.done >= self.total
+
+    @property
+    def pending(self):
+        """没做完：有进度但没满，或压根没有进度但带动作按钮。"""
+        if self.has_progress:
+            return self.done < self.total
+        return self.action is not None
+
+
+def _find_action(items):
+    """行内找动作按钮中心；多个命中取最靠右（按钮总在右侧）。"""
+    hits = []
+    for box, text in items:
+        norm = normalize(text)
+        if any(normalize(word) in norm for word in ACTION_WORDS):
+            hits.append(box)
+    if not hits:
+        return None
+    return max((box_center(box) for box in hits), key=lambda pos: pos[0])
+
+
+def dashboard_rows(lines, row_gap=SAME_ROW_Y):
+    """把一屏 OCR 行聚成仪表盘行，从上到下返回。
+
+    聚行按中心点 y 的邻近判定：先按 y 排序，与当前行的参考 y 相差不超过
+    `row_gap` 就归入同一行。`row_gap` 给默认值但可调——不同 App 的行高
+    差别很大，真机判错时先调这个数。
+    """
+    ordered = sorted(((box_center(box)[1], box_center(box)[0], box, text)
+                      for box, text in lines),
+                     key=lambda item: (item[0], item[1]))
+    rows = []
+    current = []
+    ref_y = None
+    for y, _x, box, text in ordered:
+        if ref_y is None or abs(y - ref_y) <= row_gap:
+            current.append((box, text))
+            ref_y = y if ref_y is None else ref_y
+        else:
+            rows.append(current)
+            current = [(box, text)]
+            ref_y = y
+    if current:
+        rows.append(current)
+
+    out = []
+    for items in rows:
+        ordered_items = sorted(items, key=lambda item: box_center(item[0])[0])
+        text = " ".join(t for _box, t in ordered_items)
+        match = PROGRESS_RE.search(fold(text))
+        row = Row(y=min(box_center(box)[1] for box, _t in ordered_items),
+                  text=text, items=ordered_items,
+                  action=_find_action(ordered_items))
+        if match:
+            row.done = int(match.group(1))
+            row.total = int(match.group(2))
+        out.append(row)
+    return out
+
+
+def pick_pending(rows, require_action=True):
+    """挑第一行没做完的；全做完或没有可执行的行返回 None。
+
+    默认要求该行**带动作按钮**。仪表盘每行右侧都有「前往答题」，而答题页
+    顶部那个题号「1/5」也会被读成进度——真机验收时就是这么撞上的：不要求
+    按钮的话，程序会把“本题进度”当成“任务完成度”，在答题页上原地空转。
+    没有按钮的行本来也点不动，跳过再滚屏更稳。
+
+    优先看有进度的行（`done < total`）——那才是题库类仪表盘的主目标；
+    只有全都满/全无进度时，才退而取带动作按钮的行（“去答题”一类）。
+    """
+    def usable(row):
+        return row.action is not None if require_action else True
+
+    for row in rows:
+        if usable(row) and row.has_progress and row.done < row.total:
+            return row
+    for row in rows:
+        if usable(row) and not row.has_progress and row.action is not None:
+            return row
+    return None
+
+
+def progress_text(row):
+    """日志用：`done/total` 或 `?`。"""
+    if not row.has_progress:
+        return "?"
+    return "%d/%d" % (row.done, row.total)
+
+
+# ======================================================================
+# 页面稳定性（dHash）
+# ======================================================================
+def dhash(frame, size=DHASH_SIZE):
+    """灰度 dHash：返回 `size*size` 位的整数（默认 64 位）。
+
+    只用 numpy，不引 PIL：帧本来就是 `(h, w, 3)` 的 RGB ndarray。
+    转灰度取整数近似（0.299R + 0.587G + 0.114B），再缩到 (size+1)×size
+    的块均值网格，比较左右相邻块的大小关系。
+    """
+    import numpy as np
+
+    arr = np.asarray(frame)
+    if arr.ndim == 3:
+        gray = (0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1]
+                + 0.114 * arr[:, :, 2])
+    else:
+        gray = arr.astype("float32")
+    height, width = gray.shape[:2]
+    if height < 2 or width < 2:
+        return 0
+    # 块均值：把图切成 (size+1) 列 × size 行
+    ys = np.linspace(0, height, size + 1).astype(int)
+    xs = np.linspace(0, width, size + 2).astype(int)
+    cells = np.zeros((size, size + 1), dtype="float32")
+    for row in range(size):
+        y0, y1 = ys[row], max(ys[row] + 1, ys[row + 1])
+        for col in range(size + 1):
+            x0, x1 = xs[col], max(xs[col] + 1, xs[col + 1])
+            cells[row, col] = gray[y0:y1, x0:x1].mean()
+    bits = cells[:, 1:] > cells[:, :-1]
+    value = 0
+    for bit in bits.flatten():
+        value = (value << 1) | int(bit)
+    return value
+
+
+def distance(left, right):
+    """两个 dHash 的汉明距离（位不同个数）。"""
+    return bin((left ^ right) & ((1 << 64) - 1)).count("1")
+
+
+def is_stable(left, right, threshold=STABLE_DISTANCE):
+    """两帧是否“没动”（距离不超过阈值）。"""
+    return distance(left, right) <= threshold
