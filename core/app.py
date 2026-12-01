@@ -98,16 +98,20 @@ class RunWorkspace:
 
 def build_session(adb, config, hooks, *, answerer, workspace=None,
                   device=None, lock=None, clock=None, waiter=None,
-                  stop_event=None, ready=None, shot_saver=None):
+                  stop_event=None, ready=None, shot_saver=None,
+                  flow_factory=None):
     """把一次运行的现场装成 Session。
 
     `device` 不传时按 adb + hooks 新建（`lock` 与预览线程共用同一把）；
-    `workspace` 为空表示本轮不记录任何文件，此时 exporter/shot_saver 都为空。
+    `workspace` 为空表示本轮不记录任何文件，此时 exporter/shot_saver 都为空；
+    `flow_factory(device)` 给超能模式用：Session 自己不造 Spine，由外壳决定
+    挂不挂编排，但设备必须是同一个（预览、答题、编排共用一个串口）。
     """
     if device is None:
         device = Device(adb, hooks, lock=lock)
     if shot_saver is None and workspace is not None:
         shot_saver = workspace.save_shot
+    flow = flow_factory(device) if flow_factory is not None else None
     return Session(
         adb, config, hooks,
         device=device,
@@ -120,4 +124,5 @@ def build_session(adb, config, hooks, *, answerer, workspace=None,
         ready=ready,
         run_dir=workspace.run_dir if workspace is not None else None,
         shot_dir=workspace.shot_dir if workspace is not None else None,
+        flow=flow,
     )

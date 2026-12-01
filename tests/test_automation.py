@@ -9,6 +9,7 @@ OCR，只测“点了启动会发生什么、什么时候才允许再启动”�
 import os
 import time
 import unittest
+from unittest import mock
 
 # 与 test_capture 同理：整进程只能有一个 Qt 应用实例，且必须是 QGuiApplication
 # （test_qt_pages / test_preview_item 建的就是它）。
@@ -18,7 +19,9 @@ from PySide6.QtGui import QGuiApplication   # noqa: E402
 
 from ui.automation_model import AutomationModel   # noqa: E402
 from ui.capture import CaptureController         # noqa: E402
+from core import supermode as sm                   # noqa: E402
 from core.answer.source import BrowserAnswerSource  # noqa: E402
+from core.flow import SupermodeFlow                 # noqa: E402
 
 
 class FakeSignal:
@@ -65,6 +68,13 @@ class FakeParams:
         self.supermodeEnabled = False
         self.supermodeUseCdp = False
         self.supermodeChanged = FakeSignal()
+
+    def supermode_config(self):
+        """`ParamsModel.supermode_config()` 的同名方法（S7.6 起启动时要快照）。
+
+        真模型交出的也是**归一化后**的整段（缺键补全、坏值兜底），替身照办。
+        """
+        return sm.normalize_config(self._supermode)
 
 
 class FakeAdb:
@@ -397,6 +407,35 @@ class AutomationTest(unittest.TestCase):
         model.start()
         self.assertTrue(wait_until(lambda: not model.running))
         self.assertFalse([line for line in self.logs if "超能模式" in line])
+
+    # ------------------------------------------------------------------
+    # 超能模式接线（S7.6）：快照带整段、编排与 Session 共用一个设备
+    # ------------------------------------------------------------------
+    def test_snapshot_carries_the_supermode_segment(self):
+        model = self.make()
+        self.params._supermode = {"enabled": True,
+                                  "steps": [{"find": "学习强行"}],
+                                  "max_refresh": 2}
+        cfg = model._snapshot()
+        self.assertTrue(cfg.supermode["enabled"])
+        self.assertEqual(["学习强行"],
+                         [entry["find"] for entry in cfg.supermode["steps"]])
+        # 归一化会补全缺键：手写的 max_refresh 原样带过
+        self.assertEqual(2, cfg.supermode["max_refresh"])
+        self.assertEqual("", cfg.supermode["package"])
+
+    def test_snapshot_without_params_has_empty_segment(self):
+        model = AutomationModel(log=lambda text: None)
+        self.assertEqual({}, model._snapshot().supermode)
+
+    def test_make_flow_shares_the_device_and_reads_steps(self):
+        model = self.make()
+        model._cfg = model._snapshot()
+        device = mock.Mock()
+        flow = model._make_flow(device)
+        self.assertIsInstance(flow, SupermodeFlow)
+        self.assertIs(device, flow.spine.device)
+        self.assertEqual(("学习强行", "我的任务"), flow.steps)
 
 
 if __name__ == "__main__":

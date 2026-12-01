@@ -451,6 +451,19 @@ class ParamsModel(QObject):
 
     supermodeSource = Property(str, _get_sm_source, notify=supermodeChanged)
 
+    def supermode_config(self):
+        """整段只读副本（dict）：启动时做参数快照用，QML 不读它。
+
+        `steps` 逐项复制：只做浅拷贝的话，调用方往列表里 append 会改到模型
+        自己的步骤链——快照就该是“拍下来之后谁也不影响谁”。
+        """
+        out = dict(self._supermode)
+        steps = out.get("steps")
+        if isinstance(steps, list):
+            out["steps"] = [dict(entry) if isinstance(entry, dict) else entry
+                            for entry in steps]
+        return out
+
     # ------------------------------------------------------------------
     def scrcpyFlags(self):
         """把勾选项翻译成 (scrcpy 参数, adb shell 步骤, 文案列表)。"""

@@ -291,6 +291,18 @@ class ParamsModelTest(ModelTestCase):
         model.supermodeUseCdp = True
         self.assertEqual(len(seen), 2)
 
+    def test_supermode_config_is_a_read_only_copy(self):
+        """S7.6 起启动时要拿整段做快照：给的是副本，改它不能碰到模型。"""
+        model = self.make()
+        model.supermodeStepsText = "首页 → 我的任务"
+        segment = model.supermode_config()
+        self.assertEqual([{"find": "首页"}, {"find": "我的任务"}],
+                         segment["steps"])
+        segment["enabled"] = True              # 改副本
+        segment["steps"].append({"find": "别处"})
+        self.assertFalse(model.supermodeEnabled)
+        self.assertEqual(["首页", "我的任务"], model.supermodeSteps)
+
     def test_bad_supermode_section_is_not_written_back(self):
         """段写成一句话（不是对象）只影响显示，落盘时跳过该键。"""
         self.write(dict(self.BASELINE, supermode="oops"))

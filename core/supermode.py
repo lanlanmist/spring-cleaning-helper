@@ -452,6 +452,10 @@ def is_stable(left, right, threshold=STABLE_DISTANCE):
 # 计划里写死的三步：首页 → 学习强行 → 信息技术部 → 我的任务。前两步是
 # 从这里开始点的，顺序不能省（部门页右侧的「我的任务」是“最近使用”带出来的）。
 DEFAULT_APP_NAME = "数智江南"
+# `package` 没配时编排用这个：留空**不能**退化成“当前前台包名”——从桌面起跑时
+# 前台是 launcher，`launch_app(None)` 会拿 launcher 去 monkey 启动（真机取证：
+# `data="com.huawei.android.launcher"`，命令直接失败），整条链路第一步就断了。
+DEFAULT_PACKAGE = "com.jnbank.jnsg"
 DEFAULT_STEPS = ("学习强行", "信息技术部", "我的任务")
 
 # 取题通道：cdp 读 DOM（单题几毫秒），ocr 走经典链路；连不上时一律回退 OCR

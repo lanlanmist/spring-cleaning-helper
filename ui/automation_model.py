@@ -29,6 +29,11 @@ S7.5 起多了一层**超能模式**（`params.supermode` 段）：从首页按�
 走进答题页，取题可选 CDP。本对象只负责把该段翻成页面能直接绑定的文案与
 状态（`supermodeEnabled` / `supermodeText` / `supermodeHint`），编排本身在
 `core/supermode.py`，参数真相仍在 `ParamsModel`。
+
+S7.6 起编排真的接上了：`start()` 在参数快照里带上整段，启用时把
+`_make_flow` 交给 `build_session`——由它把**同一个** `Device` 交给
+`Spine`，于是“预览、答题、走链”共用一台手机。工作线程只读快照，不回头
+读 ParamsModel（与 `RunConfig` 其余字段同一口径）。
 """
 
 import threading
@@ -41,8 +46,10 @@ from app_state import (STATE_GROUP_END, STATE_QUESTION, STATE_RESULT,
 from core.aibridge import AiAnswerSource, AiBridge
 from core.answer.source import BrowserAnswerSource
 from core.app import RunWorkspace, build_session
+from core.flow import SupermodeFlow
 from core.hooks import LogHooks, SessionHooks
 from core import ocr as ocr_pool
+from core.spine import Spine
 from core import supermode as sm
 
 # 答案来源。默认内置浏览器：不需要标定，外部门窗那条只是留给没有 WebEngine 的机器
@@ -519,7 +526,18 @@ class AutomationModel(QObject):
         return build_session(
             self._service(), cfg, hooks, answerer=answerer,
             workspace=workspace, stop_event=self._stop,
-            ready=self._wait_ocr_ready)
+            ready=self._wait_ocr_ready,
+            flow_factory=(self._make_flow if cfg.supermode.get("enabled")
+                          else None))
+
+    def _make_flow(self, device):
+        """超能模式的编排：把**同一个**设备交给 Spine，Session 那边只认动作。
+
+        外壳不参与“怎么走、怎么挑卡”，只回答两个问题：挂不挂（`cfg.supermode`
+        里的 `enabled`）与日志往哪儿写（`_note` 走信号回 GUI 线程）。
+        """
+        spine = Spine(device, hooks=LogHooks(self._note))
+        return SupermodeFlow(spine, self._cfg.supermode)
 
     def _wait_ocr_ready(self):
         """等 OCR 预热；返回 False 表示不可用或被要求停止。"""
@@ -561,6 +579,10 @@ class AutomationModel(QObject):
             return bool(value)
 
         prompt = getattr(p, "prompt", "") if p is not None else ""
+        supermode = {}
+        if p is not None and hasattr(p, "supermode_config"):
+            # 超能模式段：整段快照（工作线程不再回头读模型）
+            supermode = dict(p.supermode_config() or {})
         return RunConfig(
             prompt=(prompt or "").strip(),
             ai_wait_ms=number("aiWait", config.DEFAULT_AI_WAIT_MS),
@@ -575,6 +597,7 @@ class AutomationModel(QObject):
             save_shots=flag("saveResultScreens", False),
             save_questions=flag("saveQuestionScreens", False),
             auto_scroll=flag("autoScroll", False),
+            supermode=supermode,
         )
 
     def _auto_scroll(self):

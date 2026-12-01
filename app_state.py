@@ -8,7 +8,7 @@
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # --- 页面状态（按优先级判定） ---
 STATE_QUESTION = "question"     # 答题页（检测到选项/查看提示）
@@ -45,3 +45,6 @@ class RunConfig:
     save_shots: bool
     save_questions: bool
     auto_scroll: bool
+    # 超能模式段（S7.6）：归一化后的 `params.supermode` 整段快照；空 dict
+    # 表示没启用/没配。放这里是为了让工作线程只读快照，不回头读 ParamsModel。
+    supermode: dict = field(default_factory=dict)

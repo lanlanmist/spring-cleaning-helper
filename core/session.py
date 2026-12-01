@@ -25,6 +25,15 @@ S4.4 把 V3.4 留在 `AutomationMixin` 里的最后一截也搬了进来：长�
 - `shot_saver(role, frame, index)`：什么时候该存图由这里决定，文件名、
   目录与日志归外壳（role 取 `question` / `result` / `ai`）；
 - `ready()`：OCR 预热闸门，返回 False 则本轮不跑（日志由外壳打）。
+
+S7.6 起多一样可选的 `flow`：超能模式的编排（`core/flow.py`）。它把手机从
+桌面送进答题页，并在“本组结束 / 这一屏认不出”时换一张卡。Session 只认它
+的三个动作与一屏 `(frame, lines)`，不认识 Spine / Dashboard：
+
+- `run()` 开头先 `flow.open()`，拿到的那一屏直接当第一轮的现场（不重复截图）；
+- `STATE_GROUP_END` 且挂了 flow：不再点「再来一组」，改成 `flow.next_quiz()`；
+- `STATE_UNKNOWN` 且挂了 flow：算一次 `flow.refresh()`（有次数上限），
+  换到新的一屏就继续答题，换不到就停手。
 """
 
 import os
@@ -103,7 +112,7 @@ class Session:
                  device=None, clock=None, waiter=None, stop_event=None,
                  exporter=None, shot_saver=None, ready=None,
                  run_dir=None, shot_dir=None, clipboard=None,
-                 clipboard_write=None):
+                 clipboard_write=None, flow=None):
         self.cfg = config
         self.hooks = hooks if hooks is not None else NULL_HOOKS
         self.vision = Vision(hooks=self.hooks, ocr=ocr)
@@ -131,6 +140,10 @@ class Session:
                            else codeblock.read_clipboard)
         self._clipboard_write = (clipboard_write if clipboard_write is not None
                                  else codeblock.write_clipboard)
+        # 超能模式编排；None = 经典流程（从当前屏幕开始答题）。
+        # `_pending` 是编排刚交回来的那一屏：第一轮直接用，省一次截图与 OCR。
+        self.flow = flow
+        self._pending = None
 
         # --- 跨轮现场（V3.4 散在 OCRApp 上的那几项） ---
         self.answer_ctx = None      # {"key", "answer", "clicked", "tapped", "miss"}
@@ -158,6 +171,8 @@ class Session:
         try:
             # 预热未完成时先等（UI 不冻结，Esc 仍可停止）
             if self._ready is not None and not self._ready():
+                return self.stats["answered"]
+            if self.flow is not None and not self._enter_supermode():
                 return self.stats["answered"]
             while not self.stop_event.is_set():
                 rounds += 1
@@ -188,10 +203,15 @@ class Session:
 
     def run_once(self):
         """执行一轮：截图 + OCR 判态并处理。返回 True 表示本轮成功。"""
-        frame = self.device.screencap()
-        if frame is None:
-            return False
-        lines = self._ocr(frame)
+        pending, self._pending = self._pending, None
+        if pending is not None:
+            # 编排刚交回来的一屏（S7.6）：不再重复截图与 OCR
+            frame, lines = pending
+        else:
+            frame = self.device.screencap()
+            if frame is None:
+                return False
+            lines = self._ocr(frame)
         if not lines:
             self._log("OCR 识别失败或无内容。")
             return False
@@ -202,6 +222,8 @@ class Session:
              ROLE_OF_STATE.get(state, FRAME_OTHER))
 
         if state == STATE_GROUP_END:
+            if self.flow is not None:
+                return self._supermode_turn("本组已结束")
             self._log(f"检测到组结束页面，点击“{GROUP_END_BTN}”。")
             self.pending_record = None
             self.answer_ctx = None
@@ -217,8 +239,42 @@ class Session:
         if state == STATE_QUESTION:
             return self._handle_question(frame, lines)
 
+        if self.flow is not None:
+            # 认不出这一屏多半是“断题/被弹窗挡住”，交给编排重进一次
+            return self._supermode_turn("这一屏认不出（可能断题）", refresh=True)
         self._log("当前页面无法识别，请确认手机处于答题 APP。")
         return False
+
+    # ==================================================================
+    # 超能模式（S7.6）：编排交回来的那一屏 + 换卡/重进
+    # ==================================================================
+    def _enter_supermode(self):
+        """`run()` 开头走一遍编排；成功则把那一屏排给第一轮。"""
+        frame, lines = self.flow.open()
+        if frame is None:
+            self._log("超能模式：没能进入答题页，本次运行结束。")
+            return False
+        self._pending = (frame, lines)
+        return True
+
+    def _supermode_turn(self, reason, refresh=False):
+        """换一张卡：组结束继续下一张，认不出则算一次重进（有上限）。
+
+        拿到新的一屏就排给下一轮，并清空答题现场——新卡的第一题与上一张卡
+        的最后一题没有关系，复用 `answer_ctx` 会让它按旧题去点选项。
+        """
+        self._log("超能模式：" + reason + "。")
+        frame, lines = (self.flow.refresh() if refresh
+                        else self.flow.next_quiz())
+        if frame is None:
+            self._log("超能模式：没有可继续的任务卡，本次运行结束。")
+            self.stop_event.set()
+            return False
+        self._pending = (frame, lines)
+        self.answer_ctx = None
+        self.pending_record = None
+        self.state = None       # 新的一页：让下一轮把“页面状态”重新打一遍
+        return True
 
     # ==================================================================
     # 各状态分支

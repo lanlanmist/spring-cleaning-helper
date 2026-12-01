@@ -1244,6 +1244,47 @@ Spine 只把人送到答题页。
   `package` 没有界面入口，等真正启动 App 那条接线时一起给；③ 超过 8 步是**静默截断**，
   卡片只说“最多 8 步”，看不出被砍了哪几步。
 
+**S7.6 编排接进 `Session`**（`v4-s7-supermode-flow`，2026-12-01）：新增 `core/flow.py`
+（`SupermodeFlow`），`Session` 从此**真的会自己走进答题页**——S7.5 的“启用只影响日志”到此兑现。
+
+- **分工**：`Spine` 管“怎么走到某页”、`core.supermode` 管“这一页上有什么”、`Dashboard` 管
+  “读卡 / 挑卡 / 点进”，本模块只管“按运行期节奏串起来”。交给 `Session` 的只有三个动作：
+  `open()`（从桌面进答题页）、`next_quiz()`（组结束换卡）、`refresh()`（断题重进）。`Session`
+  不认识 `Spine` / `Dashboard` / `Card`，只认这三个动作和一屏 `(frame, lines)`——答题（解析、
+  点选项、判分）仍归 `Session`。
+- **两条预算分开记**：`max_refresh`（配置段手写，默认 3，`0` / 负数 / 非数字一律回默认）管
+  “重进”；`MAX_CARDS=12` 管“整轮最多进几张卡”。后者防的不是重进，是在一张永远「已练习 0 次」、
+  点进去没题的坏卡上绕圈。
+- **先看再按**（`_leave_quiz`）：先用 `sm.cards(lines)` 判断是不是已经在仪表盘，不是才按
+  `input keyevent 4`；这一按若弹出「退出」确认框，点的是「退出」而不是「取消」，随后
+  `wait_stable` + `wait_page`。多按一次的后果是退出 App——判分页与组结束页按返回都会弹框。
+- **`_pending` 省一屏**：编排交回的 `(frame, lines)` 直接排给下一轮（`run_once` 里
+  `pending, self._pending = self._pending, None`），第一轮不再重复截图 + OCR。
+- **换卡要清现场**：`answer_ctx` / `pending_record` 置 `None`、`state = None`——新卡的第一题与
+  上一张卡的最后一题无关，留着 `answer_ctx` 会按旧题去点选项。
+- **接线**：`build_session(..., flow_factory=None)`，工厂收 `device`——预览、答题、编排共用同一台
+  手机。`RunConfig.supermode`（`default_factory=dict`）承载归一化后的**整段快照**，工作线程只读
+  快照、不回调 QML 模型；`ParamsModel.supermode_config()` 交的是副本（`steps` 逐项复制，浅拷贝会
+  让调用方 append 改到模型本身）。
+- 真机取证摸出两条缺陷，都修在根上：
+  1. **空 `package` 会去启动桌面**：`params.json` 里 `package` 默认为空，`launch_app(None)` 的兜底
+     是“当前前台包名”，从桌面起跑时前台是 `com.huawei.android.launcher`，`monkey` 直接失败
+     （`data="com.huawei.android.launcher"`），链路第一步就断。加 `sm.DEFAULT_PACKAGE`
+     （`com.jnbank.jnsg`）：空包名时编排自己兜底，**不让这一层退化成“当前前台”**。顺带
+     `go_home(package=...)` 也有了真包名可比，退出到桌面立刻停（修前在桌面上傻按 6 次返回）。
+  2. **换卡原地打转**：`Dashboard.pick` 只按“已练习最少”排，三张卡都 0 次时 `next_quiz()` 又点回
+     同一张（真机取证：返回一次又进「重点业务」）。`SupermodeFlow._pick` 排除刚离开的那张，
+     全部轮过一遍之后才允许重复。
+- 验收：**909 tests OK**（869+40：`test_flow` 24 条、`test_session_supermode` 10 条、
+  `test_app_core` 2 条、`test_automation` 3 条、`test_qt_models` 1 条）；真机三段
+  （`_build/flow_live_check.py`，1080×2310，**从桌面起跑**）：`open()` **38.67s** 点 4 次落在
+  `单选题 1/5`、`next_quiz()` **16.69s** 换到「科技法规」、`refresh()` **17.25s**（预算 1/3，
+  途中遇到一次“页面还在加载中，再等一轮”）、`go_home()` 19.24s 按 3 次返回停在首页。
+- 仍挂账：① CDP 取题通道还没接进答题链路（`data_source=cdp` 现在只影响提示文案），S7 的
+  “两条通道都能跑”还差 CDP 那半；② `app_name` / `package` 仍无界面入口（手改 `params.json`）；
+  ③ 判分页的「答案解析」区还没读（S7.4 挂账，等答案校验一起做）；④ 挂上 flow 之后的**真机整轮**
+  （含点选项、提交、判分）还没跑，留给下一拍联调。
+
 ### S8 断线自愈（功能 6b）
 
 - 状态机加 `PAUSED_OFFLINE / RECONNECTING`，UI 显示"设备离线，正在重连 (n)"
@@ -1388,6 +1429,7 @@ Spine 只把人送到答题页。
 | `v4-s7-supermode-cdp` | 2026-11-30 | 166 文件（S7.4：**CDP 生产化**——新增 `core/cdp.py` 528 行（`port_for_pid` 9300+pid%200、`parse_sockets`/`latest_socket` **去掉 `@` 前缀**、`pick_page`、最小 WS 客户端 + `Cdp.open/close/quiz/nodes/evaluate`、断连自愈一次、`normalize_quiz` 擦题干 `[题目：]` 与选项重复字母、`read_quiz` 三条出口回退 OCR）+ `tests/test_cdp.py` 42 条；`tools/cdp_probe.py` 保留为诊断脚本；不碰 Session / UI） | `_snapshots/v4-s7-supermode-cdp.zip`（3394.8 KB，sha256 `8acb333a…a4ffc90e`） | `v4-s7-supermode-cdp` | 验收：**842 tests OK**（800+42）；真机 `_build/cdp_live_check.py`：`open` 0.27s（socket pid 12039 → `tcp:9339`）、`quiz()` 66ms 建链 / **8ms** 纯读取、判断题与单选题两轮题干+选项 px 全对、同屏 OCR 14 行且 `A．：A:3年` / `B.` / `D.D:10年` 分裂（正是 CDP 要解决的问题）、`close()` 后 `forward --list` 为空且重复 `close()` 0 行、回退演练 3.67s 拿回 15 行；**真机逮到** DOM 脏数据（题干带 `[题目：]`、选项 `raw` 是 `A.A:正确`）→ 补 `normalize_quiz` |
 | `v4-s7-supermode-cdp-b` | 2026-11-30 | 166 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机脚本 `_build/cdp_live_check.py` 与结果 `cdp_live_check.json` 留在 `_build` 不进快照） | `_snapshots/v4-s7-supermode-cdp-b.zip`（3395.3 KB，sha256 `0c61009a…643856b4`） | `v4-s7-supermode-cdp-b` | 同上 |
 | `v4-s7-supermode-ui` | 2026-11-30 | 166 文件（S7.5：**超能模式 UI**——`core/supermode.py` 加配置段（5 个受管键、`steps_to_text`/`split_steps`/`normalize_config`，空链回默认、截 8 步）+101 行；`core/dashboard.py` 的 `TASK_STEPS` 改用 `sm.DEFAULT_STEPS`；`ui/params_model.py` 加 `SUPERMODE_KEY`/`supermodeChanged`/6 属性/整段落盘（段非对象时记 `_invalid`）；`ui/automation_model.py` 加 `supermodeEnabled/Text/Hint` + 信号转发 + 启动日志；`ui/qml/pages/QuizPage.qml` 加「超能模式」卡（启用开关 / 步骤链 `TextField` + 恢复默认 / CDP 开关 / 只支持选择题提示）+118 行；`params.json` 加 `supermode` 段（`enabled=false`，保留 `expand_depth`/`max_refresh`）；测试 +27） | `_snapshots/v4-s7-supermode-ui.zip`（3405.3 KB，sha256 `abf9a623…22000ee8`） | `v4-s7-supermode-ui` | 验收：**869 tests OK**（842+27）；GUI 三张实拍（`_build/quiz_supermode_{off,on,on_ink}.png`，1180×800，QML 警告 0）：未启用橙提示 / 启用 `已启用：3 步 · CDP` / 深墨蓝可读；步骤链 `首页/学习强行、我的任务/返回` → `首页 → 学习强行 → 我的任务 → 返回`；**测试逮到** `steps: ""` 走字符串分支产出空链 → `_step_entries` 统一兜底默认三步 |
+| `v4-s7-supermode-ui-b` | 2026-11-30 | 166 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；GUI 验收脚本 `_build/quiz_supermode_shot.py` 与三张截图留在 `_build` 不进快照） | `_snapshots/v4-s7-supermode-ui-b.zip`（3405.8 KB，sha256 `5abcf4f6…71409ff6`） | `v4-s7-supermode-ui-b` | 同上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1688,7 +1730,14 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   `supermodeEnabled/Text/Hint` 与信号转发；答题页「超能模式」卡（启用开关 / 步骤链
   `TextField` +「恢复默认」/ CDP 开关 / “仅支持选择题”提示）；**869 tests OK**；
   GUI 三张实拍 `_build/quiz_supermode_{off,on,on_ink}.png`、QML 警告 0
-- 之后：S7.6 编排接进 `Session`（真机从桌面走完整链路）→ S8 断线自愈 → S9 打包发版
+- [x] **S7.6 编排接进 Session**（2026-12-01，`v4-s7-supermode-flow`）：`core/flow.py`（`SupermodeFlow`，
+  `open` / `next_quiz` / `refresh` 三个动作）+ `tests/test_flow.py` 24 条；`Session` 注入 `flow` 与
+  `_pending`（编排交回的那一屏直接当第一轮，不再重复截图 + OCR）、组结束换卡、认不出算一次重进；
+  `build_session(flow_factory)` + `RunConfig.supermode` 整段快照 + `ParamsModel.supermode_config()`
+  交副本；**909 tests OK**；真机从桌面**起跑**：`open` 38.67s 落 `单选题 1/5`、`next_quiz` 16.69s
+  换到另一张卡、`refresh` 17.25s、`go_home` 3 次返回；真机摸出两条缺陷（空 `package` 去启动桌面、
+  换卡又点回同一张）均已修在根上
+- 之后：S8 断线自愈 → S9 打包发版
 
 ### 9.3 挂账不改
 

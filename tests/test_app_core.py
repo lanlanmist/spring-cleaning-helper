@@ -165,6 +165,28 @@ class BuildSessionTest(unittest.TestCase):
                                 shot_saver=saver)
         self.assertIs(saver, session._shot_saver)
 
+    def test_flow_factory_gets_the_shared_device(self):
+        """超能模式：编排与答题必须用同一个设备（同一台手机的同一个串口）。"""
+        seen = {}
+        flow = mock.Mock()
+
+        def factory(device):
+            seen["device"] = device
+            return flow
+
+        device = mock.Mock()
+        session = build_session(self.adb, self.cfg, self.hooks,
+                                answerer=None, device=device,
+                                flow_factory=factory)
+        self.assertIs(device, seen["device"])
+        self.assertIs(device, session.device)
+        self.assertIs(flow, session.flow)
+
+    def test_without_flow_factory_stays_classic(self):
+        session = build_session(self.adb, self.cfg, self.hooks, answerer=None)
+        self.assertIsNone(session.flow)
+        self.assertIsNone(session._pending)
+
 
 if __name__ == "__main__":
     unittest.main()
