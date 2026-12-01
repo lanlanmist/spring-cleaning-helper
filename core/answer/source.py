@@ -45,6 +45,12 @@ disabled`、DeepSeek 的 `aria-disabled=true`），拿它要求"稳定"的结果
 （`NO_SEND`），说明不是“重发一次就好”的小毛病——本模块会调 `fatal` 回调
 让外壳立即停机，而不是一题一题地把同一题重发到失败上限。
 
+第五个真机坑（S7.8 接入 CDP 取题之后）：题干从 DOM 读出来又干净又完整，豆包
+反而先走一遍"搜索 / 深度思考"再吐字，15s 里一个新字都没有——停止键在、文本
+还是上一题。原来这种"仍在生成但没新文本"直接算一次 miss，三次就把整轮叫停。
+现在超时后会复查一次页面：还挂着停止键就再宽限一轮（`GRACE_ROUNDS`），仍不
+发话才认命；页面已经不生成（发送没生效）则立刻放过本题。
+
 等待上限取 `config.ai_wait_ms`（参数页可调，默认 15s），超过就按"部分结果"
 交给提纯——与 S6a 的约定一致，不猜、不无限等。
 """
@@ -73,6 +79,9 @@ MIN_TIMEOUT_S = 3.0
 SETTLE_S = 0.9
 # 比这更短、且不含任何选项字母的文本，按站点的占位词处理
 PLACEHOLDER_MAX_LEN = 12
+# 超时且没看见新文本时，若页面仍在生成（还挂着停止键）就再宽限几轮。
+# 豆包的"搜索 / 深度思考"能稳稳超过一个 ai_wait_ms（S7.8 真机，15s 一个字没吐）
+GRACE_ROUNDS = 1
 
 
 def _default_sleep(seconds):
@@ -109,12 +118,19 @@ class _FreshProbe:
 
     `send_enabled` 一律重写成 True：发送键在空输入框时本来就是禁用的，
     拿它当"生成结束"会在每题都白等到超时（真机校准时才发现）。
+
+    "有没有新回复"还有第三个凭据：最后一条助手消息的 `msg_id`。豆包会把老
+    节点摘掉，`count` 涨到 4 就不动了，相邻两题答案再一样时文本/条数双双
+    不变——2026-12-01 三轮真机都栽在这儿（每轮都在某道"答案与上一题相同"
+    的题上被算成没回复，三次后停机）。站点给出唯一编号时以它为准。
     """
 
-    def __init__(self, owner, baseline, letters=None, now=None, count=0):
+    def __init__(self, owner, baseline, letters=None, now=None, count=0,
+                 msg_id=""):
         self._owner = owner
         self._baseline = baseline
         self._baseline_count = int(count or 0)
+        self._baseline_id = str(msg_id or "")
         self._letters = [str(x) for x in (letters or ()) if str(x)]
         self._now = now or (lambda: 0.0)
         self.changed = False
@@ -135,16 +151,17 @@ class _FreshProbe:
             self._last = current.text
             self._changed_at = now
         grew = current.count > self._baseline_count
-        if grew or (current.text and current.text != self._baseline):
+        new_id = bool(current.msg_id) and current.msg_id != self._baseline_id
+        if grew or new_id or (current.text and current.text != self._baseline):
             self.changed = True
         stale = (bool(self._baseline) and current.text == self._baseline
-                 and not grew)
+                 and not grew and not new_id)
         quiet_for = 0.0 if self._changed_at is None else now - self._changed_at
         unsettled = (stale or not current.text or quiet_for < SETTLE_S
                      or self._placeholder(current.text))
         return Probe(has_stop=True if unsettled else current.has_stop,
                      text=current.text, send_enabled=True,
-                     count=current.count)
+                     count=current.count, msg_id=current.msg_id)
 
 
 class _IdleProbe:
@@ -216,8 +233,16 @@ class BrowserAnswerSource:
         self._wait_started(baseline, baseline_count)
         started = self._now()
         fresh = _FreshProbe(self, baseline, letters=options.keys(),
-                            now=self._now, count=baseline_count)
+                            now=self._now, count=baseline_count,
+                            msg_id=before.msg_id)
         status, reply = self._make_waiter(fresh).run()
+        grace = 0
+        while (status == TIMEOUT and not fresh.changed
+               and grace < GRACE_ROUNDS and self._still_generating()):
+            grace += 1
+            self._log("等了 %.0fs 页面还在生成（一个新字都没吐），再宽限 %.0fs…"
+                      % (self._now() - started, self._timeout_s()))
+            status, reply = self._make_waiter(fresh).run()
         waited = self._now() - started
         if status == STOPPED:
             return None
@@ -286,6 +311,10 @@ class BrowserAnswerSource:
                 return False
         self._log("页面还没开始回应，继续按稳定判定盯着。")
         return False
+
+    def _still_generating(self):
+        """复查页面是否真的还在生成：超时又没新文本时，据此决定要不要宽限。"""
+        return self._probe_once().has_stop
 
     def _make_waiter(self, probe):
         return AnswerWaiter(

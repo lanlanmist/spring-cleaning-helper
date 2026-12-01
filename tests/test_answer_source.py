@@ -248,6 +248,76 @@ class SameAnswerTwiceTest(SourceTestCase):
         self.assertIsNone(source("题干", OPTIONS))
         self.assertTrue(any("没等到新回复" in line for line in logs))
 
+    def test_same_text_and_same_count_with_new_message_id_is_accepted(self):
+        """豆包虚拟化：条数涨到 4 就不动，答案又一样时只剩消息编号能作证。
+
+        2026-12-01 三轮真机的事故现场：题号 6 与题号 5 都答 B，页面 1 秒就回了，
+        文本与条数却双双不变，被算成"没等到新回复"，三次后整轮停机。
+        """
+        source, _browser, logs = self.make([
+            Probe(False, "答案：B", True, 4, "63547845685567490"),
+            Probe(False, "答案：B", True, 4, "63547845685567490"),
+            Probe(False, "答案：B", True, 4, "63541103829660418"),
+            Probe(False, "答案：B", True, 4, "63541103829660418"),
+            Probe(False, "答案：B", True, 4, "63541103829660418"),
+            Probe(False, "答案：B", True, 4, "63541103829660418"),
+        ], reply="答案：B")
+        self.assertEqual(source("题干", OPTIONS), "B")
+        self.assertFalse(any("没等到新回复" in line for line in logs))
+
+    def test_empty_message_id_stays_quiet(self):
+        """站点不给编号（空串）时不能当成“又来了新回复”。"""
+        source, _browser, logs = self.make(
+            [Probe(False, "答案：A", True, 4)] * 400,
+            reply="答案：A", cfg=Cfg(ai_wait_ms=3000))
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertTrue(any("没等到新回复" in line for line in logs))
+
+
+class SlowStartGraceTest(SourceTestCase):
+    """S7.8 真机缺陷：题目发出去后页面进了"搜索 / 深度思考"，15s 里一个字的
+    新文本都没吐（停止键在、文本还是上一题），原来按 `没等到新回复` 算一次
+    miss，连续三次就把整轮叫停。规矩改成：超时且没新文本，但**页面仍在生成**
+    时再宽限一轮；只有页面已经不生成（发送没生效 / 站点没反应）才立刻放弃。
+    """
+
+    OLD = "上一题的答案：A"
+
+    def thinking(self, count):
+        """页面仍在生成、文本还是上一题的那一串帧。"""
+        return [Probe(True, self.OLD, False)] * count
+
+    def test_slow_start_still_generating_gets_one_more_round(self):
+        # 第 1 轮 3s 要吃掉 12 帧（假时钟 0.3×10 的浮点数差一点点），
+        # 宽限前的复查再吃 1 帧，所以“思考”帧给 14 个才有余量
+        source, _browser, logs = self.make(
+            [idle(), generating()]                       # 发送前空闲 / 发出后开始回应
+            + self.thinking(14)                          # 第 1 轮 3s 全在“思考”
+            + [answer("本题答案：C")] * 8,              # 宽限里终于吐字
+            reply=self.OLD, cfg=Cfg(ai_wait_ms=3000))
+        self.assertEqual(source("题干", OPTIONS), "C")
+        self.assertTrue(any("宽限" in line for line in logs))
+        self.assertFalse(any("没等到新回复" in line for line in logs))
+
+    def test_idle_page_gives_up_without_grace(self):
+        """超时且页面已经不再生成（没停止键）→ 不宽限，立刻放过本题。"""
+        source, _browser, logs = self.make(
+            [idle(), generating()] + [answer(self.OLD)] * 40,
+            reply=self.OLD, cfg=Cfg(ai_wait_ms=3000))
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertTrue(any("没等到新回复" in line for line in logs))
+        self.assertFalse(any("宽限" in line for line in logs))
+
+    def test_grace_is_given_only_once(self):
+        """宽限也只有一轮：还是不发话就认了，别把一道题等成两分钟。"""
+        source, browser, logs = self.make(
+            [idle(), generating()] + self.thinking(200),
+            reply=self.OLD, cfg=Cfg(ai_wait_ms=3000))
+        self.assertIsNone(source("题干", OPTIONS))
+        self.assertEqual(sum(1 for line in logs if "宽限" in line), 1)
+        self.assertTrue(any("没等到新回复" in line for line in logs))
+        self.assertLess(browser.probe_calls, 40)
+
 
 class IdleGateTest(SourceTestCase):
     def test_waits_for_previous_round_to_finish(self):

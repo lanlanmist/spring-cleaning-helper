@@ -1323,6 +1323,47 @@ Spine 只把人送到答题页。
   ③ 判分页的「答案解析」区还没读；④ 组结束页上的「再来一组」这颗按钮一直没被点过
   （`--questions 10` 走的是换卡这条路），要验得跑“一组 5 题答完就收”的形态。
 
+**S7.8 CDP 取题接入**（`v4-s7-cdp-quiz`，2026-12-01）：把 `core/cdp.py` 从「能读」变成
+「真用」——`Session._handle_question` 每轮先 `cdp.quiz()` 读 WebView DOM（`stem` +
+`options[].px` 设备像素），命中就**不 OCR、不滚动采集、不点代码块「复制」**、发题文本也不加
+「右缘截断」标注；判态、提交、判分、点击仍走 OCR。四类失败（`CdpError` / `ok=False` /
+题干空 / 选项 < 2）当场回退 `vision.parse_page()`，整轮不断。
+
+- **接线**：`build_session(..., cdp=None)` 按 `RunConfig.supermode.data_source == "cdp"` 造
+  `Cdp(adb, hooks)`（显式注入优先，其他来源为 `None`）；`Session.run()` 的 finally 调
+  `_close_cdp()`（关 WS + `adb forward --remove`，收尾异常只记一行）——真机连跑十轮也不
+  留残留转发。`_build/batch_regress.py` 加 `--data-source {ocr,cdp}`：报告单列「CDP 取题
+  （命中 N 次 / 回退 M 次）」，**有回退或 DOM 命中不足判不通过**。
+- **测试**：`tests/test_session_cdp.py` 13 条（DOM 命中点 px 坐标、四类回退各自的日志、
+  无 cdp 时老路径一字不变、收尾只关一次、脏 label/`px` 形状过滤）；`test_app_core` 3 条
+  （按 `data_source` 造 Cdp、其他来源为 None、显式注入优先）；**926 tests OK**。
+- **真机首两轮暴露一条真缺陷**：CDP 通道命中 9/9、11/11、回退 0，导出题干干净（无
+  「[题目：]」、无重复字母、判断题 2 选项正常），但两轮都在「卡二」某题连续三次
+  「没等到新回复（页面上还是上一题的答案）」→ 撞 `AI_ANSWER_MAX_MISS=3` 停机
+  （判分 6/10、8/10）。同参数换 OCR 通道对照轮 10/10 通过、无该日志。
+- **取证定案**（`_build/doubao_gap_diag.py` 逐帧摊 `stop/字数/条数/尾巴`；
+  `_build/doubao_node_diag.py` dump 助手节点属性）：豆包**每条回复 1 秒就到**，缺陷在
+  「怎么认出新回复」——① 豆包把老节点摘掉，助手消息**条数涨到 4 就不再涨**；② 相邻两题
+  答案相同时（第 5 题 B、第 6 题也 B）文本一字不差 → `_FreshProbe` 把新回复当旧文本，
+  空等 15s 后算一次 miss，重发三次停机。题干越干净越容易连着撞同类题。
+- **修法两条（都修在根上）**：① `pagejs.probe_js` 多读 `id`（最后一条助手消息的
+  `data-message-id`，站点没有就给空串）→ `wait.Probe.msg_id` → `_FreshProbe` 把「编号
+  变了」也算新回复，条数触顶/文本相同都能认；② `BrowserAnswerSource` 在「超时 + 没新
+  文本 + 页面仍在生成（还挂着停止键）」时再宽限一轮（`GRACE_ROUNDS=1`），别把慢回答
+  算成 miss。配套 7 条新测试（宽限 3 条、消息编号 2 条、解析 2 条）；**933 tests OK**。
+- **验收**（复跑同一套整轮，`--questions 10 --supermode --data-source cdp`）：
+  ① `10:41:51–10:46:27`（4m36s）：判分 **10/10**、CDP 命中 **10**、回退 **0**、首题 297ms
+  其后 0~16ms（含一道 **5 选项**题）、进卡 2 张、点击 34 次，导出
+  `screenshots/20261201_104151/`（md 2699 B、xlsx 6655 B），答对 5/10；
+  ② `10:47:51–10:52:30`（4m39s）：判分 **10/10**、CDP 命中 **10**、回退 **0**、首题 281ms
+  其后 0~16ms（题型含单选/多选/判断，多选 4 题）、点击 38 次，导出
+  `screenshots/20261201_104751/`（md 3937 B、xlsx 7110 B），答对 7/10。两轮都**没有**
+  「没等到新回复」，也没有任何回退。
+- 仍挂账：① 判分准确率随题目批次波动（本轮 5/10 与 7/10，此前 OCR 对照 8/10）——属既有
+  挂账「AI 对内网制度细节的准确率」，多选漏选（我方 A / 正确 AB、ACD）也是这一条，工具链
+  只保证「题没读错、字母点对」；② 判分页的「答案解析」区仍未读；③ 组结束页的「再来
+  一组」仍没点过；④ `app_name` / `package` 仍无界面入口。
+
 ### S8 断线自愈（功能 6b）
 
 - 状态机加 `PAUSED_OFFLINE / RECONNECTING`，UI 显示"设备离线，正在重连 (n)"
@@ -1786,7 +1827,15 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   加组结束页夹具与 `test_adopts_the_card_the_app_jumped_to`；**910 tests OK**；真机整轮
   `--questions 10 --supermode` 4m39s：进卡 2 张、换卡 21s、判分 10 题（8 对 2 错）、
   点击 34 次、`refreshes=0/3`
-- 之后：S7.8 CDP 取题接入（复跑同一套整轮）→ S8 断线自愈 → S9 打包发版
+- [x] **S7.8 CDP 取题接入**（2026-12-01，`v4-s7-cdp-quiz`）：`Session._handle_question` 先
+  `cdp.quiz()`（`stem` + `options[].px`），命中不 OCR/不滚动/不复制、四类失败回退
+  `vision.parse_page()`；`build_session(cdp)` 按 `data_source` 造、`run()` 收尾关通道；
+  `batch_regress.py --data-source {ocr,cdp}`（回退或命中不足判不通过）；
+  `tests/test_session_cdp.py` 13 条 + `test_app_core` 3 条；真机摸出「答案相同 + 豆包条数
+  触顶 4」这条缺陷，改成读 `data-message-id` 认新回复 + 慢回答宽限一轮（`GRACE_ROUNDS=1`）；
+  **933 tests OK**；真机两轮各 10/10 判分、CDP 命中 10 / 回退 0、首题 281~297ms
+  其后 0~16ms、点击 34/38 次
+- 之后：S8 断线自愈 → S9 打包发版
 
 ### 9.3 挂账不改
 

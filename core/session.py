@@ -34,6 +34,11 @@ S7.6 起多一样可选的 `flow`：超能模式的编排（`core/flow.py`）。
 - `STATE_GROUP_END` 且挂了 flow：不再点「再来一组」，改成 `flow.next_quiz()`；
 - `STATE_UNKNOWN` 且挂了 flow：算一次 `flow.refresh()`（有次数上限），
   换到新的一屏就继续答题，换不到就停手。
+
+S7.8 起再多一样可选的 `cdp`：直接读 WebView 的 DOM 取题干与选项
+（`core/cdp.py`）。它只替换“题目从哪来”这一小段——判态、提交、判分、点击
+仍走 OCR 那套。CDP 只能更快，不能成为唯一通道：没开调试、端口打不通、
+DOM 结构变了都只是“这一次没取到”，当场回退 `vision.parse_page()`。
 """
 
 import os
@@ -46,6 +51,7 @@ from app_state import (STATE_GROUP_END, STATE_QUESTION, STATE_RESULT,
 from config import (AI_ANSWER_MAX_MISS, MAX_CONSECUTIVE_FAILURES,
                     MAX_LONG_Q_SCROLLS, SAME_ROW_X, SAME_ROW_Y,
                     SCROLL_SETTLE_S, WORD_FINISH, WORD_LOADING)
+from core import cdp as cdp_channel
 from core import codeblock
 from core import state as page_state
 from core.device import Device
@@ -105,6 +111,36 @@ def _has_finish_button(ocr_lines, frame_h):
                for box, t in ocr_lines)
 
 
+def _dom_question(data):
+    """CDP `quiz()` 的返回 → `(题干, {字母: {"pos", "text"}})`；不合格给空值。
+
+    选项坐标用 DOM 里的 `px`（设备像素，与 `adb shell input tap` 同一坐标系），
+    所以点击不用换算；`text` 已经被 `core.cdp.normalize_quiz()` 擦掉重复字母。
+    字母只认 A~H（与 `MAX_OPTION_LETTERS` 同口径），其余形状一律跳过——
+    宁可少一个选项让调用方回退 OCR，也不要把脏坐标点下去。
+    """
+    if not isinstance(data, dict) or not data.get("ok"):
+        return "", {}
+    stem = str(data.get("stem") or "").strip()
+    options = {}
+    for item in data.get("options") or []:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip().upper()
+        px = item.get("px")
+        if len(label) != 1 or label not in "ABCDEFGH":
+            continue
+        if not isinstance(px, (list, tuple)) or len(px) < 2:
+            continue
+        try:
+            pos = (float(px[0]), float(px[1]))
+        except (TypeError, ValueError):
+            continue
+        options[label] = {"pos": pos,
+                          "text": str(item.get("text") or "").strip()}
+    return stem, options
+
+
 class Session:
     """一次自动化运行的完整现场：状态机 + 统计 + 跨轮记忆。"""
 
@@ -112,7 +148,7 @@ class Session:
                  device=None, clock=None, waiter=None, stop_event=None,
                  exporter=None, shot_saver=None, ready=None,
                  run_dir=None, shot_dir=None, clipboard=None,
-                 clipboard_write=None, flow=None):
+                 clipboard_write=None, flow=None, cdp=None):
         self.cfg = config
         self.hooks = hooks if hooks is not None else NULL_HOOKS
         self.vision = Vision(hooks=self.hooks, ocr=ocr)
@@ -144,6 +180,9 @@ class Session:
         # `_pending` 是编排刚交回来的那一屏：第一轮直接用，省一次截图与 OCR。
         self.flow = flow
         self._pending = None
+        # CDP 取题（S7.8）：None = 只走 OCR；外壳按 `supermode.data_source`
+        # 决定注不注入。它只替换“题干与选项从哪来”，判态与判分仍走 OCR。
+        self.cdp = cdp
 
         # --- 跨轮现场（V3.4 散在 OCRApp 上的那几项） ---
         self.answer_ctx = None      # {"key", "answer", "clicked", "tapped", "miss"}
@@ -196,6 +235,7 @@ class Session:
             self._log(f"任务异常终止：{e}")
         finally:
             self.is_running = False
+            self._close_cdp()
             self._finish_export()
             self._log(f">>> 自动化已安全停止，本次共完成 "
                       f"{self.stats['answered']} 题。")
@@ -309,27 +349,34 @@ class Session:
         return self._tap(target, btn)
 
     def _handle_question(self, frame, lines):
-        """答题页：解析 →（长题滚动采集）→ 取答案 → 点击 → 等提交。"""
+        """答题页：取题（CDP 优先，失败回退 OCR）→ 取答案 → 点击 → 等提交。"""
         started = self._clock()
         frame_h, frame_w = frame.shape[:2]
-        question_text, option_pos = self._parse_page(frame, lines)
-        if not question_text and not option_pos:
-            self._log("未能解析出题干或选项，本轮跳过。")
-            return False
-
-        # 长题模式：选项不足 2 个，或字母不从 A 起连续（缺项说明有选项
-        # 被挤出屏幕）→ 滚动采集
-        long_mode = (len(option_pos) < 2
-                     or not self.vision.letters_continuous(option_pos))
-        if long_mode:
-            self._log(f"仅检出 {len(option_pos)} 个选项（"
-                      f"{','.join(sorted(option_pos)) or '无'}），疑似题干过长，"
-                      "尝试滚动采集选项…")
-            question_text, option_pos = self._collect_scrolled(
-                question_text, option_pos, frame_w, frame_h, lines)
-            if not question_text or not option_pos:
-                self._log("滚动后仍无法采集到题目与选项，本轮跳过。")
+        dom = self._dom_quiz()
+        if dom is not None:
+            # DOM 里选项是完整的、题干是原文：既没有“选项被挤出屏幕”，
+            # 也没有“代码行被右缘切断”，所以不做滚动采集、不加切断标注
+            question_text, option_pos = dom
+            long_mode = False
+        else:
+            question_text, option_pos = self._parse_page(frame, lines)
+            if not question_text and not option_pos:
+                self._log("未能解析出题干或选项，本轮跳过。")
                 return False
+
+            # 长题模式：选项不足 2 个，或字母不从 A 起连续（缺项说明有选项
+            # 被挤出屏幕）→ 滚动采集
+            long_mode = (len(option_pos) < 2
+                         or not self.vision.letters_continuous(option_pos))
+            if long_mode:
+                self._log(f"仅检出 {len(option_pos)} 个选项（"
+                          f"{','.join(sorted(option_pos)) or '无'}），疑似题干过长，"
+                          "尝试滚动采集选项…")
+                question_text, option_pos = self._collect_scrolled(
+                    question_text, option_pos, frame_w, frame_h, lines)
+                if not question_text or not option_pos:
+                    self._log("滚动后仍无法采集到题目与选项，本轮跳过。")
+                    return False
 
         self._log(f"识别题目：{question_text[:60]}...")
         for letter, info in sorted(option_pos.items()):
@@ -364,14 +411,19 @@ class Session:
             # 代码块：题目 App 的代码块不换行，超出屏幕右缘的部分 OCR 看不到，
             # 先靠右上角的「复制」按钮把完整原文取回来（长题已滚动过就不取，
             # 那时按钮坐标已失效）
-            blocks = [] if long_mode else self._grab_code_blocks(lines, frame_w)
-            # 发给 AI 的题干额外标注“哪几行代码被屏幕右缘切断”；
-            # question_text 本身保持干净，导出与去重都用原文本
-            ai_text = self._mark_edge_cuts(question_text, lines,
-                                           frame_w, frame_h)
-            # 拿到完整原文时，把“被截断”的标注换掉：那句话会让模型以为还缺东西
-            ai_text = codeblock.compose(ai_text, blocks,
-                                        (EDGE_CUT_TIP, EDGE_CUT_NOTE))
+            if dom is not None:
+                # DOM 里的题干就是完整原文，没有“右缘被切”“代码块被裁”这回事
+                ai_text = question_text
+            else:
+                blocks = ([] if long_mode
+                          else self._grab_code_blocks(lines, frame_w))
+                # 发给 AI 的题干额外标注“哪几行代码被屏幕右缘切断”；
+                # question_text 本身保持干净，导出与去重都用原文本
+                ai_text = self._mark_edge_cuts(question_text, lines,
+                                               frame_w, frame_h)
+                # 拿到完整原文时，把“被截断”的标注换掉：那句话会让模型以为还缺东西
+                ai_text = codeblock.compose(ai_text, blocks,
+                                            (EDGE_CUT_TIP, EDGE_CUT_NOTE))
             answer = _clean_answer(self.answerer(ai_text, option_pos,
                                                  ctx["miss"]))
             if not answer:
@@ -667,6 +719,52 @@ class Session:
         if frame is None:
             return None, None
         return frame, self._ocr(frame)
+
+    # ==================================================================
+    # CDP 取题（S7.8）
+    # ==================================================================
+    def _dom_quiz(self):
+        """用 CDP 从 WebView 的 DOM 取题干与选项；不可用或读不全返回 None。
+
+        CDP 只替换“题目从哪来”这一小段，判态、提交、判分仍走 OCR。所以这里
+        任何失败都只是“这一次没取到”：说一句为什么，调用方回退
+        `vision.parse_page()`，整轮照常跑下去。
+        """
+        if self.cdp is None:
+            return None
+        started = self._clock()
+        try:
+            data = self.cdp.quiz()
+        except cdp_channel.CdpError as e:
+            self._log(f"CDP 取题失败（{e}），回退 OCR 解析。")
+            return None
+        except Exception as e:                 # noqa: BLE001 —— 不许掀翻线程
+            self._log(f"CDP 取题异常（{e}），回退 OCR 解析。")
+            return None
+        if not isinstance(data, dict) or not data.get("ok"):
+            self._log("CDP 没读出答题页（这一屏可能不是答题页），回退 OCR 解析。")
+            return None
+        stem, options = _dom_question(data)
+        if not stem or len(options) < 2:
+            self._log("CDP 读到的题目不完整（题干 %d 字、选项 %d 个），"
+                      "回退 OCR 解析。" % (len(stem), len(options)))
+            return None
+        self._log("CDP 取题：%s %s，%d 个选项（%.0f ms）"
+                  % (data.get("type") or "?", data.get("index") or "?",
+                     len(options), (self._clock() - started) * 1000))
+        return stem, options
+
+    def _close_cdp(self):
+        """收 CDP 连接与端口转发；没有、已关过、收尾失败都只记一行。"""
+        if self.cdp is None:
+            return
+        close = getattr(self.cdp, "close", None)
+        if close is None:
+            return
+        try:
+            close()
+        except Exception as e:                 # noqa: BLE001 —— 收尾不许抛
+            self._log(f"CDP 收尾失败（可忽略）：{e}")
 
     # ==================================================================
     # 长题：滚动采集与搜索点击（S4.4）

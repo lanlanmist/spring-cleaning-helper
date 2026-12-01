@@ -35,11 +35,17 @@ class Probe:
     `count` 是页面上助手消息的条数（2026-11-27 整组回归后加的）：相邻两题
     答案一样时，新回复的文本与上一题完全相同，只有条数记得住"又多了一条"。
     不认识这个字段的站点/测试给默认 0 就行。
+
+    `msg_id` 是最后一条助手消息的站点内部编号（2026-12-01 加的）：豆包会把
+    老节点摘掉，条数到第 4 条就不涨了，那时"文本相同 + 条数相同"又分不出
+    新回复——而每条消息的 `data-message-id` 是唯一的，新回复一定换个值。
+    站点不给这个属性时是空串，判定退回条数/文本。
     """
 
-    __slots__ = ("has_stop", "text", "send_enabled", "count")
+    __slots__ = ("has_stop", "text", "send_enabled", "count", "msg_id")
 
-    def __init__(self, has_stop=False, text="", send_enabled=True, count=0):
+    def __init__(self, has_stop=False, text="", send_enabled=True, count=0,
+                 msg_id=""):
         self.has_stop = bool(has_stop)
         self.text = str(text or "")
         self.send_enabled = bool(send_enabled)
@@ -47,10 +53,13 @@ class Probe:
             self.count = max(0, int(count or 0))
         except (TypeError, ValueError):
             self.count = 0
+        self.msg_id = str(msg_id or "")
 
     def __repr__(self):
-        return "Probe(has_stop=%r, len=%d, send=%r, count=%d)" % (
-            self.has_stop, len(self.text), self.send_enabled, self.count)
+        return "Probe(has_stop=%r, len=%d, send=%r, count=%d, id=%r)" % (
+            self.has_stop, len(self.text), self.send_enabled, self.count,
+            self.msg_id)
+
 
 
 def _default_sleep(seconds):

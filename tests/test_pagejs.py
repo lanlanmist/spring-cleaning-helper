@@ -46,7 +46,7 @@ class ProbeJsTest(unittest.TestCase):
         self.assertTrue(script.startswith("(function(){"))
         self.assertTrue(script.endswith("()"))
         self.assertIn("JSON.stringify", script)
-        for key in ("stop", "send", "text", "count"):
+        for key in ("stop", "send", "text", "count", "id"):
             self.assertIn(key, script)
 
     def test_carries_all_three_selector_groups(self):
@@ -168,13 +168,13 @@ class ParseProbeTest(unittest.TestCase):
                          ensure_ascii=False)
         self.assertEqual(pagejs.parse_probe(raw),
                          {"stop": True, "send": False, "text": "最终答案：B",
-                          "count": 0})
+                          "count": 0, "id": ""})
 
     def test_non_string_values(self):
         raw = json.dumps({"stop": 1, "send": 0, "text": 42})
         self.assertEqual(pagejs.parse_probe(raw),
                          {"stop": True, "send": False, "text": "",
-                          "count": 0})
+                          "count": 0, "id": ""})
 
     def test_count_of_assistant_messages(self):
         """条数是“有没有新回复”的唯一可靠凭据（相邻两题答案一样时文本不变）。"""
@@ -186,6 +186,17 @@ class ParseProbeTest(unittest.TestCase):
         for extra in ({}, {"count": None}, {"count": "x"}, {"count": -2}):
             raw = json.dumps(dict({"text": "答案：A"}, **extra))
             self.assertEqual(pagejs.parse_probe(raw)["count"], 0, repr(extra))
+
+    def test_message_id_of_last_reply(self):
+        """豆包每条回复带 data-message-id：条数不涨时靠它认出新回复。"""
+        raw = json.dumps({"stop": False, "send": True, "text": "答案：B",
+                          "count": 4, "id": "63541103829660418"})
+        self.assertEqual(pagejs.parse_probe(raw)["id"], "63541103829660418")
+
+    def test_missing_or_bad_message_id_is_empty(self):
+        for extra in ({}, {"id": None}, {"id": 12}, {"id": False}):
+            raw = json.dumps(dict({"text": "答案：A"}, **extra))
+            self.assertEqual(pagejs.parse_probe(raw)["id"], "", repr(extra))
 
     def test_bad_values_are_none(self):
         """导航中/被拦截时 runJavaScript 可能回 None 或半截串，一律当读不到。"""

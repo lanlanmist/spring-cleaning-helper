@@ -15,6 +15,7 @@ from unittest import mock
 
 from app_state import RunConfig
 from core.app import RunWorkspace, build_session
+from core.cdp import Cdp
 from core.exporter import SessionExporter
 from core.hooks import SessionHooks
 
@@ -186,6 +187,33 @@ class BuildSessionTest(unittest.TestCase):
         session = build_session(self.adb, self.cfg, self.hooks, answerer=None)
         self.assertIsNone(session.flow)
         self.assertIsNone(session._pending)
+
+    def test_cdp_built_when_data_source_is_cdp(self):
+        """S7.8：取题通道选 CDP 时由这里造 Cdp（连不连得上留给 Session 回退）。"""
+        cfg = run_config(supermode={"data_source": "cdp", "steps": []})
+        session = build_session(self.adb, cfg, self.hooks, answerer=None)
+        self.assertIsInstance(session.cdp, Cdp)
+        self.assertIs(self.adb, session.cdp.adb)
+        self.assertIs(self.hooks, session.cdp.hooks)
+
+    def test_cdp_absent_for_other_data_sources(self):
+        cases = [
+            ("没启用超能模式", run_config()),
+            ("OCR 通道", run_config(supermode={"data_source": "ocr"})),
+        ]
+        for name, cfg in cases:
+            with self.subTest(name=name):
+                session = build_session(self.adb, cfg, self.hooks,
+                                        answerer=None)
+                self.assertIsNone(session.cdp)
+
+    def test_explicit_cdp_wins(self):
+        """诊断脚本与测试要能注入桩，别被参数快照覆盖掉。"""
+        cdp = mock.Mock()
+        cfg = run_config(supermode={"data_source": "cdp"})
+        session = build_session(self.adb, cfg, self.hooks,
+                                answerer=None, cdp=cdp)
+        self.assertIs(cdp, session.cdp)
 
 
 if __name__ == "__main__":

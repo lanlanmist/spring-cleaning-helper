@@ -86,11 +86,15 @@ def _click_helper():
 def probe_js(site):
     """探测一次页面状态：停止键在不在、发送键可不可用、最后一条回复多长、共有几条。
 
-    返回 JSON 字符串：`{"stop":bool,"send":bool,"text":str,"count":int}`。
+    返回 JSON 字符串：`{"stop":bool,"send":bool,"text":str,"count":int,"id":str}`。
     前三个字段是 `core/answer/wait.py:Probe` 的原有字段；`count` 是页面上
     助手消息的条数——连续两题的答案相同时（都答 "答案：A"），光看文本
     分不出“新回复”和“上一题还挂着”，只有多出来一条才是真凭据
     （2026-11-27 整组回归的真实事故）。
+
+    `id` 是最后一条助手消息的 `data-message-id`（豆包有）：页面会把老节点
+    摘掉，条数涨到 4 就不动了，那时相邻两题答案又相同时只有这个编号还能
+    分出"又来了一条"（2026-12-01 真机）。站点没这个属性时是空串。
     """
     return (
         "(function(){%s"
@@ -98,13 +102,14 @@ def probe_js(site):
         "var send=__q(%s);"
         "var nodes=[];"
         "try{nodes=document.querySelectorAll(%s);}catch(x){}"
-        "var text='';"
+        "var text='',id='';"
         "if(nodes.length){var last=nodes[nodes.length-1];"
-        "text=(last.innerText||last.textContent||'');}"
+        "text=(last.innerText||last.textContent||'');"
+        "try{id=last.getAttribute('data-message-id')||'';}catch(x){}}"
         "var enabled=!!send&&!send.disabled"
         "&&send.getAttribute('aria-disabled')!=='true';"
         "return JSON.stringify({stop:!!stop,send:enabled,text:text,"
-        "count:nodes.length});})()"
+        "count:nodes.length,id:id});})()"
         % (_helper(), _selectors(site, "stop"), _selectors(site, "send"),
            json.dumps(site.get("assistant") if isinstance(site, dict) else None,
                       ensure_ascii=False)
@@ -234,13 +239,16 @@ def press_js(site):
 
 
 def parse_probe(raw):
-    """`probe_js` 的回值 → `{"stop":bool,"send":bool,"text":str,"count":int}`；坏值 None。
+    """`probe_js` 的回值 → `{"stop":bool,"send":bool,"text":str,"count":int,"id":str}`。
 
     页面导航中 JS 可能返回 None 或半截字符串，这里一律当"读不到"，
     由 `wait.py` 按"仍在生成"处理，绝不把半截当最终答案。
 
     `count`（助手消息条数）缺省或给坏了都给 0：老站点/老脚本不返回这个
     字段，调用方按“条数没变”处理，退回到原来只看文本的判定。
+
+    `id`（最后一条助手消息的 `data-message-id`）缺省或给坏了都给空串，
+    同样退回只看文本/条数。
     """
     if not isinstance(raw, str) or not raw.strip():
         return None
@@ -251,6 +259,7 @@ def parse_probe(raw):
     if not isinstance(data, dict):
         return None
     text = data.get("text")
+    msg_id = data.get("id")
     try:
         count = max(0, int(data.get("count") or 0))
     except (TypeError, ValueError):
@@ -258,7 +267,8 @@ def parse_probe(raw):
     return {"stop": bool(data.get("stop")),
             "send": bool(data.get("send")),
             "text": text if isinstance(text, str) else "",
-            "count": count}
+            "count": count,
+            "id": msg_id if isinstance(msg_id, str) else ""}
 
 
 def clean_reply(text):
