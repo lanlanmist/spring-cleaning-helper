@@ -192,6 +192,8 @@ ColumnLayout {
 
                 width: parent.width
                 text: modelData.label
+                // 一组行之间才有分隔：最后一行下面紧跟说明文字，不画线
+                divider: index < scrcpyRepeater.count - 1
                 onToggled: function (on) {
                     Params.setScrcpyOption(optionKey, on);
                 }

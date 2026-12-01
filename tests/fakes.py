@@ -48,6 +48,10 @@ class FakeAdb:
         self.screencap_error = "截图失败（FakeAdb 注入）"
         self.reconnects = 0
         self.reconnect_error = None
+        # S10：`get_model()` / `foreground_package()` 的返回值（可直接改）
+        self.model_name = "HONOR V20"
+        self.model_serial = None
+        self.foreground = "com.jnbank.jnsg"
 
     # ------------------------------------------------------------------
     # 构造
@@ -83,6 +87,15 @@ class FakeAdb:
 
     def get_density(self):
         return self.density
+
+    # S10：机型与前台包名——设备页预览要显示机型、超能模式要读前台 App
+    def get_model(self, serial=None):
+        """`serial` 只在“刷新时顺手读机型”那条路上给（还没选定设备）。"""
+        self.model_serial = serial
+        return self.model_name
+
+    def foreground_package(self):
+        return self.foreground
 
     def screencap(self):
         if self.offline:

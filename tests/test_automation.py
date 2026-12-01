@@ -70,6 +70,9 @@ class FakeParams:
                                      {"find": "我的任务"}]}
         self.supermodeEnabled = False
         self.supermodeUseCdp = False
+        self.supermodePackage = "com.jnbank.jnsg"
+        self.delayAuto = True
+        self.questionLimitEnabled = True
         self.supermodeChanged = FakeSignal()
 
     def supermode_config(self):
@@ -82,6 +85,14 @@ class FakeParams:
 
 class FakeAdb:
     serial = "S1"
+    model_name = "HONOR V20"
+    foreground = "com.jnbank.jnsg"
+
+    def get_model(self):
+        return self.model_name
+
+    def foreground_package(self):
+        return self.foreground
 
 
 class FakeDevices:
@@ -423,9 +434,9 @@ class AutomationTest(unittest.TestCase):
         self.assertTrue(cfg.supermode["enabled"])
         self.assertEqual(["学习强行"],
                          [entry["find"] for entry in cfg.supermode["steps"]])
-        # 归一化会补全缺键：手写的 max_refresh 原样带过
+        # 归一化会补全缺键：手写的 max_refresh 原样带过，包名回默认值
         self.assertEqual(2, cfg.supermode["max_refresh"])
-        self.assertEqual("", cfg.supermode["package"])
+        self.assertEqual(sm.DEFAULT_PACKAGE, cfg.supermode["package"])
 
     def test_snapshot_without_params_has_empty_segment(self):
         model = AutomationModel(log=lambda text: None)
@@ -463,6 +474,37 @@ class AutomationTest(unittest.TestCase):
         model = self.make()
         AutomationHooks(model).on_state(STATE_PAUSED_OFFLINE, STATE_QUESTION)
         self.assertEqual("设备离线，已暂停", model.stateText)
+
+    # ------------------------------------------------------------------
+    # 前台包名（S10）：超能模式卡片上的「获取当前前台」
+    # ------------------------------------------------------------------
+    def test_detect_package_writes_the_segment(self):
+        model = self.make()
+        model.detectPackage()
+        self.assertTrue(wait_until(
+            lambda: model.packageProbeText == "已取到：com.jnbank.jnsg"))
+        self.assertEqual("com.jnbank.jnsg", self.params.supermodePackage)
+        self.assertIn("超能模式：前台包名已设为 com.jnbank.jnsg。", self.logs)
+
+    def test_detect_package_needs_a_device(self):
+        model = self.make(connected=False)
+        model.detectPackage()
+        self.assertEqual("请先连接设备", model.packageProbeText)
+
+    def test_detect_package_reports_a_read_failure(self):
+        model = self.make()
+        self.params.supermodePackage = "cn.old"
+
+        def boom():
+            raise RuntimeError("adb 返回错误：error: no devices/emulators found")
+
+        self.model._devices._adb.foreground_package = boom
+        model.detectPackage()
+        self.assertTrue(wait_until(
+            lambda: model.packageProbeText.startswith("读取失败")))
+        # 读失败不动已有包名：宁可留着上次的值，也不要抹成空
+        self.assertEqual("cn.old", self.params.supermodePackage)
+        self.assertTrue([line for line in self.logs if "读取前台包名失败" in line])
 
 
 if __name__ == "__main__":

@@ -36,10 +36,63 @@ def _prepare_console():
             pass
 
 
+def self_check():
+    """打包版环境自检（无界面）：adb / OCR 模型 / 内置浏览器三项。
+
+    发版冒烟拿它当闸门——`大扫除小助手.exe --self-check` 退出码 0 才算这三样
+    在冻结环境里真的能用（模型确实从 exe 同级 `models/rapid` 读到了）；
+    用户机器上出问题，也先跑它把环境因素排除掉。
+    """
+    import time
+
+    import config
+
+    problems = []
+    print("[自检] 程序目录：%s" % config.BASE_DIR)
+    print("[自检] 版本：%s" % config.APP_VERSION)
+
+    try:
+        from adb_service import AdbService
+        adb = AdbService()
+        first = adb._run(["version"]).strip().splitlines()[0]
+        devices = adb.list_devices()
+        print("[自检] adb：%s（%s）" % (first, adb.adb_path))
+        print("[自检] 设备：%d 台在线%s" % (
+            len(devices), "（%s）" % devices[0][1] if devices else "，接上手机再跑一次"))
+    except Exception as e:                       # noqa: BLE001 —— 自检就是要报
+        problems.append("adb：%s" % e)
+
+    try:
+        from core import ocr
+        started = time.perf_counter()
+        ok, seconds, error = ocr.warm_up()
+        if ok:
+            print("[自检] OCR：%s 预热完成 %.1fs（墙钟 %.1fs）"
+                  % (ocr.engine_name(), seconds, time.perf_counter() - started))
+        else:
+            problems.append("OCR：%s" % error)
+    except Exception as e:                       # noqa: BLE001
+        problems.append("OCR：%s" % e)
+
+    try:
+        import PySide6                               # noqa: F401
+        from PySide6.QtWebEngineQuick import QtWebEngineQuick   # noqa: F401
+        print("[自检] 内置浏览器：Qt WebEngine 组件齐全")
+    except Exception as e:                       # noqa: BLE001 —— 缺了不致命
+        problems.append("内置浏览器：%s" % e)
+
+    for text in problems:
+        print("[自检] 不通过：%s" % text)
+    print("[自检] 结果：%s" % ("通过" if not problems else "未通过"))
+    return 0 if not problems else 1
+
+
 def main(argv=None):
     """返回进程退出码。"""
     _prepare_console()
     args = list(sys.argv[1:] if argv is None else argv)
+    if "--self-check" in args:
+        return self_check()
     try:
         from ui.app import run
     except ImportError as e:

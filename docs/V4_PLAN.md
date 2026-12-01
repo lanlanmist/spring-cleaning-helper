@@ -1908,6 +1908,31 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   会被客户端自动拉起（实测只是慢到 5.7s，不产生掉线窗口），改用 `adb usb` 反复重启 adbd
   （`batch_regress.py --bounce-usb`），整轮三次掉线（`paused_offline → reconnecting` ×3、
   每轮 4~5s 恢复）仍判分 6/6、导出完整
+- [x] **S10 试用反馈 8 条**（2026-12-01，`v4-s10-trial-feedback`）：对照
+  `screenPNG/2026.12.01-raw` 三张试用图逐条改：
+  ① 预览右下角的 `other` 是**页面角色**不是机型（`hooks.FRAME_OTHER`）→
+  `AdbService.get_model(serial)` 读 `ro.config.marketing_name`（HONOR V20），
+  `DeviceModel` 在**刷新时**顺手取（不用先点「连接」），列表行与预览同时换成机型名，
+  `Main.qml` 的 `roleNames` 把 `other` 译成「当前画面」；
+  ② `StatusPill` 右侧留白 12→18（无圆点时左右各 12，纯对称）；
+  ③ `ToggleRow` 行高 40/52→46/58 + 通栏浅灰虚线（4 实 4 空，`divider` 末行关掉），
+  设置页「保存选项」卡片间距 4→6；
+  ④ 超能模式 / CDP 默认开；答题页「前台包名」一行（手填 + 「获取当前前台」→
+  `AdbService.foreground_package()` 认 `mCurrentFocus`/`mFocusedApp`），真机落盘
+  `com.jnbank.jnsg`；
+  ⑤ 设置页「按下面的参数固定等待」开关（**开 = 四个滑条生效**，关 = 程序自动判：
+  AI 回答稳定就取 + `AUTO_AI_WAIT_S=45s` 上限、提交窗口 6s、AI 重试 30s），
+  自动判定时滑条置灰并压到 0.45 透明；
+  ⑥ 答题数量上限搬到答题页（内置浏览器卡与超能模式卡之间）：开超能可手动打开
+  （手动值优先）、关超能自动打开并置灰；超能模式按 `sm.auto_limit()` 取
+  「未答 × 1.1」，换卡重设基线；
+  ⑦ `BrowserPage` 站点按钮 `RowLayout`→`Flow`，960 宽实测折两行不出框；
+  ⑧ 断线自愈说明补 `width` + `WordWrap`。
+  **1003 tests OK**；`check_gold` 字母 8/8、题干相似度 1.000；真机只读验收
+  `MODEL=HONOR V20` / `PKG=com.jnbank.jnsg`，实拍 `_build/s10_live_win.png`、
+  `_build/s10_browser_min.png`、`_build/s10_page_{device,quiz,settings}.png`。
+  验收脚本踩过一个坑：`bind_models()` 的返回值不留引用，`setContextProperty` 的模型
+  会被 GC，QML 里一切属性读成 `undefined`（截图全空）——脚本已改，产品侧无此问题
 - 之后：S9 打包发版
 
 ### 9.3 挂账不改

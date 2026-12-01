@@ -59,6 +59,26 @@ class SupermodeFlow(object):
         self.refreshes = 0         # 已用掉的重进次数
         self.cards = 0             # 已进过的答题页张数
         self._last_card = None     # 刚离开的那张卡（换卡时排除，见 `_pick`）
+        # 自动上限（S10）：进卡时读到的“任务目标 / 已练习”，交给 Session 算
+        # “本次最多答几题”。读不到就留 None，Session 那边退回手动值。
+        self.target = None
+        self.practiced = None
+        self.quiz_total = None     # 答题页自己写的 `1/5` 里的 5（兜底用）
+
+    # ------------------------------------------------------------------
+    # 自动上限（S10）
+    # ------------------------------------------------------------------
+    def auto_limit(self):
+        """超能模式下的答题数量上限；还读不到数字时返回 0。
+
+        优先用卡上的“任务目标 - 已练习”（未答），读不到再退回答题页自己的
+        `1/5` 里的总数（刚进来的这一组）。两者都认不出就返回 0，由 Session
+        决定退回手动上限还是不限——这里不猜。
+        """
+        count = sm.auto_limit(self.target, self.practiced)
+        if count:
+            return count
+        return sm.auto_limit(self.quiz_total, 0)
 
     # ------------------------------------------------------------------
     def _log(self, message):
@@ -129,6 +149,10 @@ class SupermodeFlow(object):
         if kind is None:
             return False
         self.cards += 1
+        # 这一屏是 App 自己跳过来的新卡：卡上的“目标/已练习”没读到，得把
+        # 上一张卡的数字清掉，否则自动上限会拿旧卡算本次题数
+        self.target, self.practiced = None, None
+        self.quiz_total = kind[2]
         self._log("超能模式：App 已自己进了下一张卡（%s %s/%s），直接用这一屏。"
                   % (kind[0], kind[1], kind[2]))
         return True
@@ -166,6 +190,8 @@ class SupermodeFlow(object):
             return None, []
         self.cards += 1
         self._last_card = card.title
+        # 自动上限用这两个数：本次该答的 = 任务目标 - 已练习（再上浮 10%）
+        self.target, self.practiced = card.target, card.practiced
         frame, lines = self.dashboard.enter(card)
         if not lines:
             return None, []
@@ -173,6 +199,7 @@ class SupermodeFlow(object):
         if kind is None:
             self._log("超能模式：点进去的这一屏不是答题页，先停在这里。")
             return None, []
+        self.quiz_total = kind[2]
         return frame, lines
 
     def _pick(self, cards):

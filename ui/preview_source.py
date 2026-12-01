@@ -151,6 +151,15 @@ class PreviewSource:
 
         serial, model = picked
         adb.serial = serial
+        # 控制台也报对外机型名（HONOR V20）：`adb devices -l` 给的是内部型号
+        # （PCT_AL10），跟界面上显示的对不上会让人以为取错了（S10 反馈）。
+        # `getattr` 兜住替身 adb（测试里只实现抓帧那几个方法）。
+        getter = getattr(adb, "get_model", None)
+        if callable(getter):
+            try:
+                model = getter() or model
+            except AdbError:
+                pass
         self.device_name = "%s %s" % (model, serial)
         self._report("预览已连接 %s" % self.device_name)
         return picked

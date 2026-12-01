@@ -21,7 +21,7 @@ import numpy as np
 from app_state import (AI_PAGE_ANSWER_WORD_RE, AI_PAGE_LETTER_RE,
                        AI_PAGE_OPTION_RE)
 from config import (AI_ANSWER_POLL_S, AI_ANSWER_RETRY_S, AI_RETRY_TIP,
-                    AI_SCROLL_CLICKS, AI_SCROLL_UNITS)
+                    AI_SCROLL_CLICKS, AI_SCROLL_UNITS, AUTO_AI_RETRY_S)
 from core.hooks import NULL_HOOKS, emit
 from core.ocr.base import text_lines
 from core.state import box_center
@@ -278,13 +278,18 @@ class AiBridge:
             return
         self._shot_saver(frame)
 
-    def wait_answer(self, valid_letters, roi=None, scroll_pos=None):
+    def wait_answer(self, valid_letters, roi=None, scroll_pos=None,
+                    retry_s=None):
         """轮询读取 AI 答案：固定等待期满时页面可能仍未生成完答案
         （深度检索类 AI 普遍 15 秒以上），每 AI_ANSWER_POLL_S 秒重试一次，
-        最长再等 AI_ANSWER_RETRY_S 秒；勾选“自动滚动到页末”时每次重试前
-        重新滚动，保证持续变长的答案保持在画面内。
+        最长再等 retry_s（默认 AI_ANSWER_RETRY_S）秒；勾选“自动滚动到页末”
+        时每次重试前重新滚动，保证持续变长的答案保持在画面内。
+
+        `retry_s` 是给“延时自动判定”（params.json 的 `delay_auto`）留的：
+        自动模式不睡固定秒数，答案一出现就返回，窗口给大一点（AUTO_AI_RETRY_S）。
         """
-        deadline = self._clock() + AI_ANSWER_RETRY_S
+        window = AI_ANSWER_RETRY_S if retry_s is None else max(0.0, float(retry_s))
+        deadline = self._clock() + window
         retries = 0
         while not self._should_stop():
             answer = self.read_answer(valid_letters, roi)
@@ -352,14 +357,24 @@ class AiAnswerSource:
         self.bridge.send_question(f"{question_text}\n{option_lines}",
                                   self.input_pos, self.send_pos,
                                   AI_RETRY_TIP if miss else None)
+        auto = bool(getattr(self.cfg, "delay_auto", False))
         wait_ms = self.cfg.ai_wait_ms
-        self._log(f"等待 AI 回答 {wait_ms}ms ...")
-        if self.bridge.sleep(wait_ms / 1000.0):
-            return None
+        if auto:
+            # 自动：不睡固定秒数，直接进轮询读答案（读到就返回，窗口放宽）
+            self._log("等待 AI 回答：自动判定，答案出现即取（最多 %.0fs）…"
+                      % AUTO_AI_RETRY_S)
+        else:
+            self._log(f"等待 AI 回答 {wait_ms}ms ...")
+            if self.bridge.sleep(wait_ms / 1000.0):
+                return None
         # 部分 AI 回答后不自动滚到页末：先滚轮翻到页底露出答案
         if getattr(self.cfg, "auto_scroll", False) and self.scroll_pos:
             if self.bridge.scroll_to_bottom(self.scroll_pos):
                 return None
+        if auto:
+            return self.bridge.wait_answer(set(options), self.roi,
+                                           self.scroll_pos,
+                                           retry_s=AUTO_AI_RETRY_S)
         return self.bridge.wait_answer(set(options), self.roi, self.scroll_pos)
 
     def _log(self, message):

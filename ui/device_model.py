@@ -31,7 +31,10 @@ class DeviceModel(QObject):
     serialSelected = Signal(str)      # 连接成功：序列号，交给预览源
     # 工作线程 → GUI 线程（AutoConnection：跨线程自动排队、同线程直接调）
     _refreshed = Signal(object)
-    _connected = Signal(str, str)     # serial, 状态文案
+    # 刷新时顺手读到的对外机型名（serial, 名称）：列表与预览都等它，
+    # 用户不用先点「连接」才看得到 HONOR V20（S10 反馈）
+    _model_ready = Signal(str, str)
+    _connected = Signal(str, str, str)  # serial, 状态文案, 机型名（对外名称）
     _error = Signal(str)
     _note_requested = Signal(str)     # 工作线程记日志，转回 GUI 线程再写
 
@@ -48,7 +51,9 @@ class DeviceModel(QObject):
         self._busy = False
         self._connected_flag = False
         self._serial = ""
+        self._model_name = ""
         self._refreshed.connect(self._apply_refresh)
+        self._model_ready.connect(self._apply_model_name)
         self._connected.connect(self._apply_connected)
         self._error.connect(self._apply_error)
         self._note_requested.connect(self._on_note)
@@ -98,6 +103,16 @@ class DeviceModel(QObject):
         return self._serial
 
     serial = Property(str, _get_serial, notify=connectedChanged)
+
+    def _get_model_name(self):
+        """对外机型名（HONOR V20 这种）；没连或读不到时是空串。
+
+        预览下方原来显示的是页面角色（`other` / `question`），那是“这一屏
+        是什么”，不是机型。机型单独给一份，QML 优先显示它。
+        """
+        return self._model_name
+
+    modelName = Property(str, _get_model_name, notify=connectedChanged)
 
     def currentDevice(self):
         """当前选中的 (serial, model)；没选返回 None（测试与连接共用）。"""
@@ -175,6 +190,17 @@ class DeviceModel(QObject):
             self._error.emit("刷新设备失败：%s" % e)
             return
         self._refreshed.emit(list(devices))
+        # `devices -l` 只给内部型号（PCT_AL10），对外机型名得再问一次
+        # `getprop`。只有一台设备时才问：手机列表页里逐台 getprop 会把
+        # 刷新拖慢好几秒，而多设备时连哪台本来就还没定。
+        if len(devices) == 1:
+            serial = devices[0][0]
+            try:
+                name = adb.get_model(serial)
+            except AdbError:
+                name = ""
+            if name:
+                self._model_ready.emit(serial, name)
 
     def _connect_worker(self, serial, model):
         adb = self._service()
@@ -186,12 +212,19 @@ class DeviceModel(QObject):
             adb.serial = None
             self._error.emit("连接设备失败：%s" % e)
             return
+        # 机型对外名称（HONOR V20）：读不到就退回 devices -l 给的这个型号
+        try:
+            names = adb.get_model()
+        except AdbError:
+            names = ""
+        if not names:
+            names = model
 
         flags, steps, labels = (self._params.scrcpyFlags()
                                 if self._params is not None else ((), (), ()))
         summary = " / ".join(labels) if labels else "未勾选，按 scrcpy 默认参数启动"
         self._note("已连接 %s (%s)，分辨率 %dx%d，密度 %s。"
-                   % (model, serial, w, h, density))
+                   % (names, serial, w, h, density))
         self._note("附加设置：%s。" % summary)
         if "--turn-screen-off" in flags:
             # 真机实测（S6b-6b）：scrcpy 的 `--turn-screen-off` **不会**冻结
@@ -213,8 +246,9 @@ class DeviceModel(QObject):
             # 跳过（上一次运行留下的镜像窗口还在）。不再在前面套“已启动”。
             self._note("scrcpy 镜像：%s。" % used)
         self._connected.emit(
-            serial, "已连接: %s (%s)  %dx%d  密度 %s" % (model, serial, w, h,
-                                                        density))
+            serial, "已连接: %s (%s)  %dx%d  密度 %s" % (names, serial, w, h,
+                                                        density),
+            names)
 
     def _note(self, text):
         """工作线程里记日志：转成信号回 GUI 线程再写（LogModel 不许跨线程改）。"""
@@ -244,9 +278,33 @@ class DeviceModel(QObject):
             self._log("未发现已授权的 adb 设备，请检查 USB 连接与调试开关。")
 
     @Slot(str, str)
-    def _apply_connected(self, serial, status):
+    def _apply_model_name(self, serial, model_name):
+        """刷新阶段读到的对外机型名：列表那行换成它，预览右下角也跟着变。
+
+        列表里原本写的是 `ro.product.model`（PCT_AL10），跟界面上别处的
+        “HONOR V20”对不上，用户会以为取错了设备。
+        """
+        if not model_name:
+            return
+        updated = False
+        for item in self._devices:
+            if item["serial"] == serial and item["model"] != model_name:
+                item["model"] = model_name
+                item["label"] = "%s - %s" % (serial, model_name)
+                updated = True
+        if updated:
+            self.devicesChanged.emit()
+        # 还没连（`_serial` 空）或连的就是这台：预览显示它；连了别的设备就
+        # 让 `_apply_connected` 说了算，别把另一台的机型名盖上去。
+        if model_name != self._model_name and self._serial in ("", serial):
+            self._model_name = model_name
+            self.connectedChanged.emit()
+
+    @Slot(str, str, str)
+    def _apply_connected(self, serial, status, model_name=""):
         self._set_busy(False)
         self._serial = serial
+        self._model_name = model_name or ""
         self._connected_flag = True
         self.connectedChanged.emit()
         self._set_status(status)

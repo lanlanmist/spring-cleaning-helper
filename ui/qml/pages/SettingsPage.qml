@@ -27,11 +27,12 @@ ColumnLayout {
             stepSlider.value = Params.step;
         if (Math.round(settleSlider.value) !== Params.scrollSettle)
             settleSlider.value = Params.scrollSettle;
-        if (Math.round(limitSlider.value) !== Params.questionLimit)
-            limitSlider.value = Params.questionLimit;
         if (Math.round(reconnectSlider.value) !== Params.reconnectTimeout)
             reconnectSlider.value = Params.reconnectTimeout;
 
+        // 开关是“按参数固定等待”，与 `Params.delayAuto`（True = 自动）反向
+        if (delayAutoToggle.checked !== !Params.delayAuto)
+            delayAutoToggle.checked = !Params.delayAuto;
         if (recToggle.checked !== Params.saveRecords)
             recToggle.checked = Params.saveRecords;
         if (resultToggle.checked !== Params.saveResultScreens)
@@ -96,6 +97,20 @@ ColumnLayout {
                     font.pixelSize: Theme.fontSmall
                 }
 
+                // 固定等待 / 自动判定（S10）：**开=按下面四个数字**，关=程序自己判
+                // （AI 回答等页面稳定就取）。开关控制的就是它下面那四条滑条，
+                // 所以极性按“打开就让滑条生效”来，别写反（`Params.delayAuto`
+                // 是反向的：True = 自动）。
+                ToggleRow {
+                    id: delayAutoToggle
+                    objectName: "settingsDelayFixed"
+                    divider: false
+                    width: parent.width
+                    text: "按下面的参数固定等待"
+                    description: "关掉（默认）时由程序自动判定：AI 回答等页面稳定就取；打开后下面四项生效"
+                    onToggled: function (on) { Params.delayAuto = !on }
+                }
+
                 SlimSlider {
                     id: aiWaitSlider
                     width: parent.width
@@ -104,6 +119,7 @@ ColumnLayout {
                     to: 60000
                     stepSize: 500
                     suffix: "ms"
+                    enabled: !Params.delayAuto
                     onMoved: Params.aiWait = Math.round(value)
                 }
 
@@ -115,6 +131,7 @@ ColumnLayout {
                     to: 10000
                     stepSize: 100
                     suffix: "ms"
+                    enabled: !Params.delayAuto
                     onMoved: Params.clickResponse = Math.round(value)
                 }
 
@@ -126,6 +143,7 @@ ColumnLayout {
                     to: 3000
                     stepSize: 50
                     suffix: "ms"
+                    enabled: !Params.delayAuto
                     onMoved: Params.step = Math.round(value)
                 }
 
@@ -137,18 +155,8 @@ ColumnLayout {
                     to: 10000
                     stepSize: 100
                     suffix: "ms"
+                    enabled: !Params.delayAuto
                     onMoved: Params.scrollSettle = Math.round(value)
-                }
-
-                SlimSlider {
-                    id: limitSlider
-                    width: parent.width
-                    label: "答题数量上限"
-                    from: 1
-                    to: 200
-                    stepSize: 1
-                    suffix: " 题"
-                    onMoved: Params.questionLimit = Math.round(value)
                 }
             }
 
@@ -178,6 +186,7 @@ ColumnLayout {
                 }
 
                 Text {
+                    width: parent.width
                     text: "手机掉线时先暂停答题（状态显示“设备离线，正在重连 (n)”），"
                           + "每 2 秒看一次设备、每 15 秒重连一次；超过这个时间还没回来"
                           + "才停止任务，已答的题都已保存。"
@@ -234,6 +243,7 @@ ColumnLayout {
 
                 ToggleRow {
                     id: hiddenToggle
+                    divider: false
                     width: parent.width
                     text: "运行期间隐藏内置浏览器"
                     description: "只在“内置浏览器”来源下生效；页面与登录态不动"
@@ -245,7 +255,7 @@ ColumnLayout {
             // ---------- 保存选项 ----------
             Card {
                 width: parent.width
-                spacing: 4
+                spacing: 6
 
                 Text {
                     text: "保存选项"
@@ -287,6 +297,7 @@ ColumnLayout {
 
                 ToggleRow {
                     id: topmostToggle
+                    divider: false
                     width: parent.width
                     text: "窗口置顶"
                     description: "外壳压在其他窗口之上（立即生效）"

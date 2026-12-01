@@ -53,3 +53,9 @@ class RunConfig:
     supermode: dict = field(default_factory=dict)
     # 断线自愈（S8）：设备掉线后最多等多少分钟才真停（0 表示用 config 默认值）
     reconnect_timeout_min: int = 0
+    # 延时自动判定（S10）：True 时上面四个 delay 字段不生效，改由 Session /
+    # 答案来源按页面状态决定（AI 回答改成“稳定就取”）。
+    delay_auto: bool = False
+    # 答题数量上限开关（S10）：False 表示上限交给超能模式的识别结果
+    # （`SupermodeFlow.auto_limit()`）；True 时按 `question_limit` 手动值。
+    question_limit_enabled: bool = True

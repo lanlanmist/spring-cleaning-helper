@@ -42,6 +42,20 @@ ApplicationWindow {
     property string themeName: Theme.label
     property var themeKeys: Theme.keys
     property string currentPage: "device"
+
+    // 预览下方那行字的右半边：机型（HONOR V20 这种）而不是页面角色。
+    // `canvas.role` 是“这一屏是什么”（question / result / ai / other，见
+    // core/hooks.py），被当成机型读过一次；机型由 DeviceModel 连上时取
+    // `ro.config.marketing_name`，取不到才退回页面角色（译成中文，别再把
+    // 原始角色名 "other" 当成型号）。
+    readonly property var roleNames: ({
+        question: "答题页", result: "判分页", ai: "AI 画面", other: "当前画面"
+    })
+    function previewCaption() {
+        if (typeof Devices !== "undefined" && Devices.modelName !== "")
+            return Devices.modelName;
+        return root.roleNames[canvas.role] || canvas.role;
+    }
     // 图标用 Segoe MDL2 Assets 的码位（Win10/11 自带）；雅黑里没有这几个字形，
     // 直接写 ▯ ✎ ≡ ⚙ 会渲染成空白。若要去跨平台再换成矢量。
     property string iconFont: "Segoe MDL2 Assets"
@@ -197,7 +211,7 @@ ApplicationWindow {
                 Text {
                     Layout.fillWidth: true
                     text: canvas.hasFrame
-                          ? canvas.frameSize + " · " + canvas.role
+                          ? canvas.frameSize + " · " + root.previewCaption()
                           : "未连接设备"
                     color: Theme.muted
                     font.family: Theme.fontFamily

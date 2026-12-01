@@ -167,17 +167,39 @@ class FourPagesTest(unittest.TestCase):
     def test_settings_sliders_follow_params(self):
         page = self.open_page("settings")
         sliders = self.children_of(page, "SlimSlider")
-        self.assertEqual(len(sliders), 6, "设置页应有 6 个延时/上限滑条")
+        # S10：答题数量上限搬到答题页了，设置页只剩四个延时 + 掉线等待
+        self.assertEqual(len(sliders), 5, "设置页应有 5 个延时/重连滑条")
         params = self.models.params
         expected = [params.aiWait, params.clickResponse, params.step,
-                    params.scrollSettle, params.questionLimit,
-                    params.reconnectTimeout]
+                    params.scrollSettle, params.reconnectTimeout]
         self.assertEqual([round(s.property("value")) for s in sliders], expected)
 
         # 外部改值（手改 params.json 后 reload）→ 800ms 防抖不参与显示，立刻就变
         params.scrollSettle = 4321
         self.app.processEvents()
         self.assertEqual(round(sliders[3].property("value")), 4321)
+
+    def test_delay_switch_gates_the_sliders(self):
+        """S10：开关写“按下面的参数固定等待”——开着滑条才生效，关着由程序自动判。"""
+        page = self.open_page("settings")
+        toggle = page.findChild(QObject, "settingsDelayFixed")
+        self.assertIsNotNone(toggle, "设置页缺 objectName=settingsDelayFixed")
+        sliders = self.children_of(page, "SlimSlider")
+        # 前四个是延时，最后一个是断线自愈的“掉线后最多等待”（它永远可用）
+        delay_sliders = sliders[:4]
+        params = self.models.params
+
+        params.delayAuto = False                     # 固定等待
+        self.app.processEvents()
+        self.assertTrue(toggle.property("checked"))
+        self.assertTrue(all(s.property("enabled") for s in delay_sliders))
+
+        toggle.setProperty("checked", False)         # 用户点一下（关）
+        toggle.toggled.emit(False)
+        self.assertTrue(params.delayAuto, "关掉开关 = 交回程序自动判定")
+        self.app.processEvents()
+        self.assertFalse(any(s.property("enabled") for s in delay_sliders),
+                         "自动判定时四条滑条不生效，要置灰")
 
     def test_reconnect_slider_writes_back_to_params(self):
         """S8：设置页那条“掉线后最多等待”要能落到 params.json。"""
@@ -198,7 +220,7 @@ class FourPagesTest(unittest.TestCase):
     def test_settings_toggles_follow_params(self):
         page = self.open_page("settings")
         toggles = self.children_of(page, "ToggleRow")
-        self.assertEqual(len(toggles), 6)
+        self.assertEqual(len(toggles), 7)
         params = self.models.params
         # 按文字取而不是按顺序取：卡片增删（S6b-2 加了「AI 答案来源」）不该
         # 把断言连带改位置
@@ -210,6 +232,8 @@ class FourPagesTest(unittest.TestCase):
             "自动滚动到页末": params.autoScroll,
             "窗口置顶": params.topmost,
             "运行期间隐藏内置浏览器": params.browserHidden,
+            # S10：开关是“按参数固定等待”，与 `delayAuto`（True = 自动）反向
+            "按下面的参数固定等待": not params.delayAuto,
         }
         self.assertEqual(sorted(by_text), sorted(expected))
         for text, checked in expected.items():
@@ -409,6 +433,63 @@ class FourPagesTest(unittest.TestCase):
                          ["首页", "学习强行", "我的任务"])
         self.assertEqual(self.models.params.supermodeStepCount, 3)
         self.assertEqual(steps.property("text"), "首页 → 学习强行 → 我的任务")
+
+    # ------------------------------------------------------------------
+    # 答题页：上限卡与前台包名（S10）
+    # ------------------------------------------------------------------
+    def test_quiz_limit_card_follows_params(self):
+        """上限卡夹在内置浏览器与超能模式之间，开关与滑条都跟 Params 同源。"""
+        page = self.open_page("quiz")
+        card = page.findChild(QObject, "quizLimitCard")
+        toggle = page.findChild(QObject, "quizLimitToggle")
+        slider = page.findChild(QObject, "quizLimitSlider")
+        pill = page.findChild(QObject, "quizLimitPill")
+        for name, item in (("quizLimitCard", card), ("quizLimitToggle", toggle),
+                           ("quizLimitSlider", slider),
+                           ("quizLimitPill", pill)):
+            self.assertIsNotNone(item, "QuizPage 缺 objectName=%s" % name)
+
+        params = self.models.params
+        self.assertEqual(toggle.property("checked"), params.questionLimitEnabled)
+        self.assertEqual(round(slider.property("value")), params.questionLimit)
+
+        # 控件 → 模型
+        self.addCleanup(params.reload)
+        slider.moved.emit(42)
+        self.app.processEvents()
+        self.assertEqual(42, params.questionLimit)
+
+    def test_quiz_limit_toggle_tracks_supermode(self):
+        """开超能 → 上限自动关且可手动再开；关超能 → 自动打开并置灰。"""
+        page = self.open_page("quiz")
+        toggle = page.findChild(QObject, "quizLimitToggle")
+        params = self.models.params
+        self.addCleanup(params.reload)
+
+        params.supermodeEnabled = True
+        self.app.processEvents()
+        self.assertFalse(toggle.property("checked"))
+        self.assertTrue(toggle.property("enabled"), "超能开着时仍可手动打开上限")
+
+        params.supermodeEnabled = False
+        self.app.processEvents()
+        self.assertTrue(toggle.property("checked"))
+        self.assertFalse(toggle.property("enabled"), "关掉超能后上限必须开着")
+
+    def test_quiz_package_row_shows_and_writes(self):
+        page = self.open_page("quiz")
+        field = page.findChild(QObject, "quizSupermodePackage")
+        button = page.findChild(QObject, "quizSupermodeDetect")
+        self.assertIsNotNone(field, "QuizPage 缺 objectName=quizSupermodePackage")
+        self.assertIsNotNone(button, "QuizPage 缺 objectName=quizSupermodeDetect")
+        params = self.models.params
+        self.assertEqual(field.property("text"), params.supermodePackage)
+
+        # 控件 → 模型（手填包名）
+        self.addCleanup(params.reload)
+        field.setProperty("text", "cn.custom.app")
+        self.app.processEvents()
+        self.assertEqual("cn.custom.app", params.supermodePackage)
 
     # ------------------------------------------------------------------
     # 日志页：模型是真相

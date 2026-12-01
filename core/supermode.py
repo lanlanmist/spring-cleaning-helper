@@ -26,6 +26,7 @@
   变），换页普遍 > 20；取 6 既不把“秒数跳一下”当成换页，也不会漏掉真的翻页。
 """
 
+import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -460,7 +461,13 @@ DEFAULT_STEPS = ("学习强行", "信息技术部", "我的任务")
 
 # 取题通道：cdp 读 DOM（单题几毫秒），ocr 走经典链路；连不上时一律回退 OCR
 DATA_SOURCES = ("ocr", "cdp")
-DEFAULT_SOURCE = "ocr"
+# 默认 CDP（V4 S10）：DOM 读题比 OCR 快一个量级，且不会把“A.”读成“4.”；
+# 连不上 WebView 时这一题自动回退 OCR，所以默认吃这条快路是安全的。
+DEFAULT_SOURCE = "cdp"
+
+# 答题数量上限（S10）：超能模式按识别到的“已答/未答”自己算，
+# 未答数量上浮 10% 当作本次最多答几题——上浮是给“同题重进/判错重答”留的余量。
+AUTO_LIMIT_RATIO = 1.1
 
 MAX_STEPS = 8                  # 再长多半是手滑贴了一整段文字进来
 # 分隔符：NFKC 之后全角箭头/斜杠/竖线都折成半角，但箭头本身还是 U+2192
@@ -545,13 +552,38 @@ def normalize_config(raw):
 
     只碰 `enabled` / `app_name` / `package` / `steps` / `data_source` 五个键；
     `expand_depth`、`max_refresh` 之类留给 S7.6，手改过的值不许被这里抹掉。
+
+    缺省即“开着、走 CDP、包名用数智江南那个”（S10 按用户要求改的口径）：
+    超能模式是主用法，默认关掉等于每台机器第一次跑都要先去答题页打开一次。
     """
     data = dict(raw) if isinstance(raw, dict) else {}
     out = dict(data)
-    out["enabled"] = _as_flag(data.get("enabled"), False)
+    out["enabled"] = _as_flag(data.get("enabled"), True)
     out["app_name"] = _as_text(data.get("app_name"), DEFAULT_APP_NAME)
-    out["package"] = _as_text(data.get("package"), "")
+    out["package"] = _as_text(data.get("package"), DEFAULT_PACKAGE)
     out["steps"] = _step_entries(data.get("steps"))
     source = str(data.get("data_source") or "").strip().lower()
     out["data_source"] = source if source in DATA_SOURCES else DEFAULT_SOURCE
     return out
+
+
+def auto_limit(target, practiced):
+    """按“任务目标 / 已练习”算本次最多答几题；不知道目标返回 0（=不算）。
+
+    未答 = 目标 - 已练习，再上浮 `AUTO_LIMIT_RATIO`（10%）。目标读完就
+    凑成 1 题下限：宁可多答一道，也不要因为“已经超额”直接判 0 题不动。
+    """
+    if target is None:
+        return 0
+    try:
+        total = int(target)
+    except (TypeError, ValueError):
+        return 0
+    if total <= 0:
+        return 0
+    try:
+        done = int(practiced) if practiced is not None else 0
+    except (TypeError, ValueError):
+        done = 0                       # 认不出的“已练习”按 0 算，宁可多答几题
+    pending = max(0, total - done)
+    return max(1, int(math.ceil(pending * AUTO_LIMIT_RATIO)))

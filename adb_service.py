@@ -110,6 +110,46 @@ class AdbService:
         m = re.search(r"(\d+)", out)
         return int(m.group(1)) if m else None
 
+    def get_model(self, serial=None):
+        """机型名（给人看的）；一个都读不到返回空串。
+
+        `adb devices -l` 里的 model 是 `ro.product.model`（本机是 PCT_AL10），
+        那是内部型号，不是用户认得的机型；`ro.config.marketing_name` 才是
+        “HONOR V20”这种对外名称（2026-12-01 真机取证）。三个键按这个顺序退。
+
+        `serial` 给了就查那一台（刷新列表时还没选定设备，不能靠 `self.serial`；
+        也不该为了读一次型号去改共享的 `self.serial`——别的线程正拿它跑命令）。
+        """
+        args = ["-s", serial] if serial else self._device_args()
+        out = self._run(args + ["shell", "getprop"])
+        values = {}
+        for line in out.splitlines():
+            m = re.match(r"\[([^\]]+)\]:\s*\[(.*)\]", line)
+            if m:
+                values[m.group(1)] = m.group(2).strip()
+        for key in ("ro.config.marketing_name", "ro.product.marketname",
+                    "ro.product.model"):
+            name = values.get(key, "")
+            if name:
+                return name
+        return ""
+
+    def foreground_package(self):
+        """当前前台应用的包名；读不到返回空串。
+
+        `dumpsys window` 里 `mCurrentFocus=Window{... u0 pkg/act}` 是 8~12 的
+        写法，部分 ROM 只给 `mFocusedApp`，两个都认。超能模式的“获取当前
+        前台软件包名”与桌面 App 用的是同一份数据。
+        """
+        out = self._run(self._device_args() + ["shell", "dumpsys", "window"])
+        for line in out.splitlines():
+            if "mCurrentFocus" not in line and "mFocusedApp" not in line:
+                continue
+            m = re.search(r"([A-Za-z][\w.]*)/[\w.$]+", line)
+            if m and "." in m.group(1):
+                return m.group(1)
+        return ""
+
     def reconnect(self):
         """重新握手一次（断线自愈用，S8）。
 

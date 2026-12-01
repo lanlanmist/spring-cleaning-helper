@@ -20,6 +20,9 @@ Item {
 
     implicitWidth: 360
     implicitHeight: 30
+    // 失能（S10：延时改成自动判定时那四条就不生效）要看得出来：
+    // Qt 的 enabled 只管交互，颜色得自己压一档
+    opacity: root.enabled ? 1.0 : 0.45
 
     function displayText() {
         var v = root.valueDigits > 0 ? root.value.toFixed(root.valueDigits)

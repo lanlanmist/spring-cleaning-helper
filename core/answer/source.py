@@ -57,7 +57,7 @@ disabled`、DeepSeek 的 `aria-disabled=true`），拿它要求"稳定"的结果
 
 import time
 
-from config import AI_RETRY_TIP
+from config import AI_RETRY_TIP, AUTO_AI_WAIT_S
 from core.answer import pagejs
 from core.answer.extract import extract_answer, looks_multi
 from core.answer.wait import (POLL_S, STABLE_POLLS, STOPPED, STABLE, TIMEOUT,
@@ -324,7 +324,14 @@ class BrowserAnswerSource:
             log=self._log)
 
     def _timeout_s(self):
-        """等待上限 = 参数页的 ai_wait_ms（手改成 0 也给 3s）。"""
+        """等待上限。
+
+        自动模式（`delay_auto`）给 `AUTO_AI_WAIT_S`：稳定判定本来就是一看见
+        停笔就返回，这个数字只是“最久等多久”，给宽一点反而更少误判成超时。
+        手动模式照旧吃参数页的 `ai_wait_ms`（手改成 0 也给 3s）。
+        """
+        if getattr(self.cfg, "delay_auto", False):
+            return AUTO_AI_WAIT_S
         try:
             seconds = int(getattr(self.cfg, "ai_wait_ms", 15000)) / 1000.0
         except (TypeError, ValueError):

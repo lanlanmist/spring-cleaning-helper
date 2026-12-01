@@ -55,9 +55,11 @@ import time
 from app_state import (STATE_GROUP_END, STATE_PAUSED_OFFLINE, STATE_QUESTION,
                        STATE_RECONNECTING, STATE_RESULT, STATE_SUBMITTED,
                        STATE_UNKNOWN)
-from config import (AI_ANSWER_MAX_MISS, DEFAULT_RECONNECT_TIMEOUT_MIN,
-                    MAX_CONSECUTIVE_FAILURES, MAX_LONG_Q_SCROLLS, SAME_ROW_X,
-                    SAME_ROW_Y, SCROLL_SETTLE_S, WORD_FINISH, WORD_LOADING)
+from config import (AI_ANSWER_MAX_MISS, AUTO_CLICK_RESPONSE_MS,
+                    AUTO_SCROLL_SETTLE_MS, AUTO_STEP_MS, AUTO_SUBMIT_WAIT_S,
+                    DEFAULT_RECONNECT_TIMEOUT_MIN, MAX_CONSECUTIVE_FAILURES,
+                    MAX_LONG_Q_SCROLLS, SAME_ROW_X, SAME_ROW_Y, SCROLL_SETTLE_S,
+                    WORD_FINISH, WORD_LOADING)
 from core import cdp as cdp_channel
 from core import codeblock
 from core import state as page_state
@@ -206,6 +208,10 @@ class Session:
         self.last_result_fp = None  # 上一张判分页指纹
         self.scroll_index = {}      # 长题：字母 → 相对页面顶部的下滚屏数
         self.scrolled_down = 0      # 长题：当前已下滚的屏数
+        # 上限（S10）：`_limit_mark` 记“哪个上限在哪个卡标记下生效”，换卡才
+        # 重设基线；`_limit_base` 是那一轮开始时已答的题数
+        self._limit_mark = None
+        self._limit_base = 0
 
     # ==================================================================
     # 对外
@@ -236,10 +242,7 @@ class Session:
                     if failures >= MAX_CONSECUTIVE_FAILURES:
                         self._log(f"连续 {failures} 轮失败，自动停止。")
                         break
-                limit = getattr(self.cfg, "question_limit", 0) or 0
-                if limit and self.stats["answered"] >= limit:
-                    self._log(f"已完成 {self.stats['answered']} 题，"
-                              "达到上限，自动停止。")
+                if self._limit_reached():
                     break
                 if max_rounds and rounds >= max_rounds:
                     break
@@ -564,7 +567,7 @@ class Session:
                     return False
                 ctx["clicked"].add(ch)
                 ctx["tapped"][ch] = pos
-                if self._wait(self.cfg.step_ms / 1000.0):
+                if self._wait(self._delay_s(self.cfg.step_ms, AUTO_STEP_MS)):
                     return False
 
         # 提交：等页面出现“确定”后点击。判分页只读得到正确答案，
@@ -575,7 +578,7 @@ class Session:
             "options": {letter: info["text"]
                         for letter, info in option_pos.items()},
         }
-        ok = self._wait_and_submit(self.cfg.click_response_ms / 1000.0)
+        ok = self._wait_and_submit(self._submit_wait_s())
         if ok:
             # 本题已进入判分页：清空缓存，避免“再来一组”重做同一道题时
             # 因复用已点击集合而什么都不点就直接提交
@@ -957,7 +960,7 @@ class Session:
         """长题模式：按字母所在屏号滚到目标位置再点击；找不到则弃题点 A。"""
         rel = self.scrolled_down      # 相对页面顶部的下滚屏数
         index = self.scroll_index
-        step_s = self.cfg.step_ms / 1000.0
+        step_s = self._delay_s(self.cfg.step_ms, AUTO_STEP_MS)
         # 先点离当前屏最近的字母，减少来回滚动
         ordered = sorted(answer,
                          key=lambda ch: (abs(index.get(ch, rel) - rel), ch))
@@ -1023,7 +1026,8 @@ class Session:
         frame_h, frame_w = frame.shape[:2]
         self._log("本屏未读到正确答案，下滚一屏再读。")
         self._scroll_page(frame_w, frame_h)
-        if self._wait(self.cfg.scroll_settle_ms / 1000.0):
+        if self._wait(self._delay_s(self.cfg.scroll_settle_ms,
+                                    AUTO_SCROLL_SETTLE_MS)):
             return frame, lines, correct
         new_frame, new_lines = self._snapshot()
         if new_frame is None or not new_lines:
@@ -1055,11 +1059,58 @@ class Session:
             return self.stop_event.is_set()
         return self.stop_event.wait(seconds)
 
+    # ==================================================================
+    # 延时与上限（S10）
+    # ==================================================================
+    def _delay_s(self, fixed_ms, auto_ms):
+        """这一处的等待秒数：自动模式吃程序给的下限，手动模式吃参数页滑条。"""
+        if getattr(self.cfg, "delay_auto", False):
+            return auto_ms / 1000.0
+        return fixed_ms / 1000.0
+
+    def _submit_wait_s(self):
+        """等「确定」出现的窗口。自动模式给宽一点也不会慢：出现就立刻点。"""
+        if getattr(self.cfg, "delay_auto", False):
+            return AUTO_SUBMIT_WAIT_S
+        return self.cfg.click_response_ms / 1000.0
+
+    def _limit_now(self):
+        """`(上限, 换卡标记)`。手动上限全程累计（标记恒 0）；超能自动上限按卡重算。"""
+        manual = int(getattr(self.cfg, "question_limit", 0) or 0)
+        if getattr(self.cfg, "question_limit_enabled", True):
+            return manual, 0
+        if self.flow is None or not hasattr(self.flow, "auto_limit"):
+            return manual, 0
+        auto = int(self.flow.auto_limit() or 0)
+        if not auto:
+            # 识别还没到位：先按手动值守一道，别放着无限跑
+            return manual, 0
+        return auto, int(getattr(self.flow, "cards", 0))
+
+    def _limit_reached(self):
+        """到上限了没；到点记一行原因并返回 True。"""
+        limit, mark = self._limit_now()
+        if not limit:
+            return False
+        if mark and (mark, limit) != self._limit_mark:
+            # 换了一张卡：上限与基线一起换。累计已答直接比新上限的话，
+            # 第二张卡一进去就“已超额”，等于只答第一张
+            self._limit_mark = (mark, limit)
+            self._limit_base = self.stats["answered"]
+            self._log(f"超能模式：本卡自动上限 {limit} 题"
+                      f"（从第 {self._limit_base + 1} 题起算）。")
+        if self.stats["answered"] - self._limit_base >= limit:
+            self._log(f"已完成 {self.stats['answered']} 题，"
+                      "达到上限，自动停止。")
+            return True
+        return False
+
     def _tap(self, pos, name):
         """点一下并等点击响应延时；返回 True 表示点成功且未被打断。"""
         if not self.device.tap(pos, name):
             return False
-        return not self._wait(self.cfg.click_response_ms / 1000.0)
+        return not self._wait(self._delay_s(self.cfg.click_response_ms,
+                                            AUTO_CLICK_RESPONSE_MS))
 
     def _enter_state(self, state, target, line_count):
         """状态变化时发 on_state 并打一行日志（未变化时保持安静）。"""

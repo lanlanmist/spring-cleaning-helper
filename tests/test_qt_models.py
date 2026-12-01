@@ -234,14 +234,15 @@ class ParamsModelTest(ModelTestCase):
     # ------------------------------------------------------------------
     def test_supermode_defaults_when_section_is_missing(self):
         model = self.make()
-        self.assertFalse(model.supermodeEnabled)
+        # S10：默认就开着超能模式、走 CDP、包名用默认（数智江南）
+        self.assertTrue(model.supermodeEnabled)
         self.assertEqual(model.supermodeSteps,
                          ["学习强行", "信息技术部", "我的任务"])
         self.assertEqual(model.supermodeStepCount, 3)
         self.assertEqual(model.supermodeStepsText,
                          "学习强行 → 信息技术部 → 我的任务")
-        self.assertFalse(model.supermodeUseCdp)
-        self.assertEqual(model.supermodeSource, "ocr")
+        self.assertTrue(model.supermodeUseCdp)
+        self.assertEqual(model.supermodeSource, "cdp")
         # 段会随第一次落盘补进文件（手写的 params.json 里可能没有它）
         self.assertIn("supermode", model.updates())
 
@@ -286,9 +287,9 @@ class ParamsModelTest(ModelTestCase):
         model = self.make()
         seen = []
         model.supermodeChanged.connect(lambda: seen.append(1))
-        model.supermodeEnabled = True
-        model.supermodeEnabled = True          # 等值不重复发
-        model.supermodeUseCdp = True
+        model.supermodeEnabled = False         # 默认是开着的，先关掉
+        model.supermodeEnabled = False         # 等值不重复发
+        model.supermodeUseCdp = False
         self.assertEqual(len(seen), 2)
 
     def test_supermode_config_is_a_read_only_copy(self):
@@ -298,19 +299,57 @@ class ParamsModelTest(ModelTestCase):
         segment = model.supermode_config()
         self.assertEqual([{"find": "首页"}, {"find": "我的任务"}],
                          segment["steps"])
-        segment["enabled"] = True              # 改副本
+        segment["enabled"] = False             # 改副本
         segment["steps"].append({"find": "别处"})
-        self.assertFalse(model.supermodeEnabled)
+        self.assertTrue(model.supermodeEnabled)
         self.assertEqual(["首页", "我的任务"], model.supermodeSteps)
 
     def test_bad_supermode_section_is_not_written_back(self):
-        """段写成一句话（不是对象）只影响显示，落盘时跳过该键。"""
+        """段写成一句话（不是对象）只影响显示，落盘时跳过该键。
+
+        S10 起缺省即“开着”，所以这一段读到的是默认配置（enabled=True、
+        包名走默认），但文件里那句 `"oops"` 一个字节都不动。
+        """
         self.write(dict(self.BASELINE, supermode="oops"))
         model = self.make()
-        self.assertFalse(model.supermodeEnabled)
+        self.assertTrue(model.supermodeEnabled)
         self.assertNotIn("supermode", model.updates())
         model.flush()
         self.assertEqual(_read(self.path)["supermode"], "oops")
+
+    def test_supermode_switch_drives_the_question_limit(self):
+        """S10（按用户口径）：开超能 → 上限自动关；关超能 → 自动打开且不能再关。"""
+        model = self.make()
+        # 段缺失时缺省即“开着”，上限跟着推成“关”（题数按识别结果算）
+        self.assertTrue(model.supermodeEnabled)
+        self.assertFalse(model.questionLimitEnabled)
+
+        model.supermodeEnabled = False
+        self.assertTrue(model.questionLimitEnabled)
+        model.questionLimitEnabled = False      # 界面置灰，模型层也不许关
+        model.supermodeEnabled = True
+        self.assertFalse(model.questionLimitEnabled)
+
+    def test_question_limit_switch_is_kept_from_the_file(self):
+        """文件里写死的那一项照文件走——手动打开上限是允许的。"""
+        self.write(dict(self.BASELINE, question_limit_enabled=True))
+        model = self.make()
+        self.assertTrue(model.supermodeEnabled)
+        self.assertTrue(model.questionLimitEnabled)
+
+    def test_delay_auto_defaults_on_and_round_trips(self):
+        model = self.make()
+        self.assertTrue(model.delayAuto, "缺键时默认开着（吃程序的自动判定）")
+        model.delayAuto = False
+        model.flush()
+        self.assertFalse(_read(self.path)["delay_auto"])
+
+    def test_package_defaults_to_the_quiz_app(self):
+        model = self.make()
+        self.assertEqual(model.supermodePackage, "com.jnbank.jnsg")
+        model.supermodePackage = "  "
+        self.assertEqual(model.supermodePackage, "com.jnbank.jnsg",
+                         "删空回默认值，不落一个空包名")
 
 
 @unittest.skipUnless(HAVE_QT, "未安装 PySide6")
@@ -361,11 +400,37 @@ class DeviceModelTest(ModelTestCase):
         self.assertEqual(len(model.devices), 1)
         item = model.devices[0]
         self.assertEqual(item["serial"], "fake-serial")
-        self.assertEqual(item["label"], "fake-serial - FakePhone")
+        # 刷新时顺手读到了对外机型名，列表那行不再写内部型号（S10）
+        self.assertEqual(item["label"], "fake-serial - HONOR V20")
         self.assertEqual(model.currentIndex, 0)
         self.assertFalse(model.busy)
         self.assertEqual(model.status, "发现 1 台设备")
         self.assertTrue(any("发现 1 台设备" in line for line in self.logs))
+
+    def test_refresh_reads_the_friendly_model_name(self):
+        """不点「连接」也要有机型：刷新时按序列号问一次 `getprop`（S10）。"""
+        model = self.make_model(self.adb, self.params)
+        model.refresh()
+        self.assertEqual(self.adb.model_serial, "fake-serial")
+        self.assertEqual(model.devices[0]["model"], "HONOR V20")
+        self.assertEqual(model.modelName, "HONOR V20")
+        self.assertFalse(model.connected, "只是刷新，不是连接")
+
+    def test_refresh_keeps_the_listing_name_when_getprop_is_blank(self):
+        """`getprop` 一个键都没有：列表保持 `devices -l` 的型号，不写空串。"""
+        self.adb.model_name = ""
+        model = self.make_model(self.adb, self.params)
+        model.refresh()
+        self.assertEqual(model.devices[0]["model"], "FakePhone")
+        self.assertEqual(model.modelName, "")
+
+    def test_model_name_falls_back_to_the_device_listing(self):
+        """读不到机型名就退回 `adb devices -l` 的型号，预览里不空着。"""
+        self.adb.model_name = ""
+        model = self.make_model(self.adb, self.params)
+        model.refresh()
+        model.connectTo()
+        self.assertEqual(model.modelName, "FakePhone")
 
     def test_connect_applies_shell_steps_and_scrcpy(self):
         model = self.make_model(self.adb, self.params)
@@ -377,6 +442,8 @@ class DeviceModelTest(ModelTestCase):
         self.assertTrue(model.connected)
         self.assertEqual(model.serial, "fake-serial")
         self.assertEqual(self.adb.serial, "fake-serial")
+        # S10：预览右下角显示机型（`ro.config.marketing_name`），不是内部型号
+        self.assertEqual(model.modelName, "HONOR V20")
         self.assertEqual([desc for desc, _ in self.adb.shell_steps],
                          ["保持屏幕常亮(USB 连接期间不自动锁屏)"])
         self.assertEqual(self.adb.scrcpy_args, ["--stay-awake", "--max-fps",

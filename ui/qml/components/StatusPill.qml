@@ -16,7 +16,10 @@ Rectangle {
     })
     readonly property color dotColor: tones[pill.tone] !== undefined ? tones[pill.tone] : Theme.muted
 
-    implicitWidth: label.implicitWidth + (pill.withDot ? 24 : 16)
+    // 右侧留白比左侧宽：左边有圆点撑着，右边贴字会显得憋（截图反馈 S10）。
+    // 左右按"视觉重心"配：有圆点时左边 9(点距) + 6(点) + 6(缝) = 21，右边给到 18；
+    // 没圆点时左右都 12，纯对称。
+    implicitWidth: label.implicitWidth + (pill.withDot ? 39 : 24)
     implicitHeight: 22
     radius: height / 2
     color: Theme.pillBg
@@ -36,7 +39,7 @@ Rectangle {
 
     Text {
         id: label
-        x: pill.withDot ? 21 : 8
+        x: pill.withDot ? 21 : 12
         anchors.verticalCenter: parent.verticalCenter
         text: pill.text
         color: Theme.ink

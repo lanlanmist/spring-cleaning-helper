@@ -84,7 +84,10 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 10
 
-        RowLayout {
+        // 站点按钮用 Flow 而不是 RowLayout：窗口缩到最小（960px）时 8 个
+        // 站点一行放不下，RowLayout 会让最后一个溢出卡片（截图反馈 S10），
+        // Flow 自己折行。
+        Flow {
             width: parent.width
             spacing: 8
 
@@ -96,8 +99,8 @@ ColumnLayout {
 
                     readonly property bool active: modelData.id === Browser.siteId
 
-                    implicitWidth: chipLabel.implicitWidth + 26
-                    implicitHeight: 30
+                    width: chipLabel.implicitWidth + 26
+                    height: 30
                     radius: height / 2
                     color: chip.active ? Theme.accentSoft : Theme.pillBg
                     border.width: 1
@@ -120,8 +123,6 @@ ColumnLayout {
                     }
                 }
             }
-
-            Item { Layout.fillWidth: true }
         }
 
         RowLayout {

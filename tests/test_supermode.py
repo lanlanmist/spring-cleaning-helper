@@ -408,12 +408,13 @@ class ConfigTest(unittest.TestCase):
     def test_missing_section_gets_defaults(self):
         for raw in (None, {}, "nope", []):
             got = sm.normalize_config(raw)
-            self.assertFalse(got["enabled"])
+            # S10：默认就开着超能模式、走 CDP、包名用默认（数智江南）
+            self.assertTrue(got["enabled"])
             self.assertEqual(got["app_name"], "数智江南")
-            self.assertEqual(got["package"], "")
+            self.assertEqual(got["package"], sm.DEFAULT_PACKAGE)
             self.assertEqual([step["find"] for step in got["steps"]],
                              list(sm.DEFAULT_STEPS))
-            self.assertEqual(got["data_source"], "ocr")
+            self.assertEqual(got["data_source"], "cdp")
 
     def test_unmanaged_keys_survive(self):
         """`expand_depth` / `max_refresh` 留给 S7.6，这里不许抹掉。"""
@@ -445,15 +446,19 @@ class ConfigTest(unittest.TestCase):
     def test_data_source_is_whitelisted(self):
         self.assertEqual(sm.normalize_config({"data_source": "CDP"})
                          ["data_source"], "cdp")
+        # 认不出的值回默认通道（S10 起默认是 cdp）
         self.assertEqual(sm.normalize_config({"data_source": "socket"})
-                         ["data_source"], "ocr")
+                         ["data_source"], sm.DEFAULT_SOURCE)
         self.assertEqual(sm.normalize_config({"data_source": None})
+                         ["data_source"], sm.DEFAULT_SOURCE)
+        self.assertEqual(sm.normalize_config({"data_source": "ocr"})
                          ["data_source"], "ocr")
 
     def test_flag_and_text_tolerate_hand_edits(self):
         self.assertTrue(sm.normalize_config({"enabled": "on"})["enabled"])
         self.assertFalse(sm.normalize_config({"enabled": "no"})["enabled"])
-        self.assertFalse(sm.normalize_config({"enabled": "whatever"})["enabled"])
+        # 认不出的值回默认（S10 起默认开着）
+        self.assertTrue(sm.normalize_config({"enabled": "whatever"})["enabled"])
         self.assertEqual(sm.normalize_config({"app_name": "  "})["app_name"],
                          "数智江南")
         self.assertEqual(sm.normalize_config({"package": " cn.x "})["package"],
@@ -467,6 +472,33 @@ class ConfigTest(unittest.TestCase):
         got = sm.normalize_config({"steps": [{"find": "A"}, {"find": "B"}]})
         self.assertEqual(sm.step_words(got), ["A", "B"])
         self.assertEqual(sm.step_words(None), list(sm.DEFAULT_STEPS))
+
+
+class AutoLimitTest(unittest.TestCase):
+    """S10：超能模式的自动上限 = 未答数量上浮 10%。
+
+    卡上的数字来自 `Card(target, practiced)`；读不到目标就返回 0（=不设上限），
+    由 `Session` 退回手动上限。
+    """
+
+    def test_pending_gets_ten_percent_headroom(self):
+        self.assertEqual(6, sm.auto_limit(5, 0))        # 5 × 1.1 = 5.5 → 6
+        self.assertEqual(11, sm.auto_limit(10, 0))
+        self.assertEqual(2, sm.auto_limit(1, 0))        # 1 × 1.1 = 1.1 → 2（上浮取整）
+
+    def test_practiced_is_deducted(self):
+        self.assertEqual(6, sm.auto_limit(10, 5))       # 5 × 1.1 = 5.5 → 6
+        self.assertEqual(1, sm.auto_limit(10, 10))      # 都练过了也留 1 题
+        self.assertEqual(1, sm.auto_limit(10, 20))      # 超额不返回 0
+
+    def test_unknown_target_means_no_limit(self):
+        for target in (None, 0, -3, "abc"):
+            self.assertEqual(0, sm.auto_limit(target, 0), repr(target))
+
+    def test_unreadable_practiced_counts_as_zero(self):
+        self.assertEqual(11, sm.auto_limit(10, None))
+        self.assertEqual(11, sm.auto_limit(10, "x"))
+        self.assertEqual(11, sm.auto_limit("10", "0"))
 
 
 if __name__ == "__main__":

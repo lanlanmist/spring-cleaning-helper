@@ -68,6 +68,10 @@ BOOL_FIELDS = (
     ("autoScroll", "auto_scroll_bottom", False),
     ("topmost", "window_topmost", False),
     ("browserHidden", "browser_hidden_during_run", True),
+    # 延时自动判定（S10）：开着就不吃四个延时滑条，AI 回答改成“页面稳定就取”
+    ("delayAuto", "delay_auto", True),
+    # 答题数量上限开关（S10）：关掉时上限交给超能模式按“已答/未答”自己算
+    ("questionLimitEnabled", "question_limit_enabled", True),
 )
 
 # params 键 → 该键变化时该发的信号名（QML 的 notify 靠它逐项刷新）
@@ -84,6 +88,8 @@ _SIGNALS = {
     "auto_scroll_bottom": "autoScrollChanged",
     "window_topmost": "topmostChanged",
     "browser_hidden_during_run": "browserHiddenChanged",
+    "delay_auto": "delayAutoChanged",
+    "question_limit_enabled": "questionLimitEnabledChanged",
     SUPERMODE_KEY: "supermodeChanged",
 }
 
@@ -151,6 +157,8 @@ class ParamsModel(QObject):
     saveQuestionScreensChanged = Signal()
     autoScrollChanged = Signal()
     browserHiddenChanged = Signal()
+    delayAutoChanged = Signal()
+    questionLimitEnabledChanged = Signal()
     aiModeChanged = Signal()
     scrcpyOptionsChanged = Signal()
     supermodeChanged = Signal()      # 超能模式段任一字段变化（QML 只挂这一个）
@@ -215,6 +223,11 @@ class ParamsModel(QObject):
         self._supermode = sm.normalize_config(smoke)
         if SUPERMODE_KEY in raw and not isinstance(smoke, dict):
             self._invalid.add(SUPERMODE_KEY)
+        # 上限开关跟着超能模式走（S10）：文件里**没写这一项**时按超能模式推，
+        # 开着超能就默认关掉手动上限（题数按识别到的已答/未答算）。
+        # 写过的——哪怕与联动相反——一律照文件走：用户手动打开上限是允许的。
+        if "question_limit_enabled" not in raw:
+            self._data["question_limit_enabled"] = not self._get_sm_enabled()
         if notify:
             self._notify_all()
 
@@ -307,6 +320,9 @@ class ParamsModel(QObject):
     topmost = _bool_prop("window_topmost", topmostChanged)
     browserHidden = _bool_prop("browser_hidden_during_run",
                               browserHiddenChanged)
+    delayAuto = _bool_prop("delay_auto", delayAutoChanged)
+    questionLimitEnabled = _bool_prop("question_limit_enabled",
+                                     questionLimitEnabledChanged)
 
     # ------------------------------------------------------------------
     # 属性：文本 / 主题 / scrcpy 选项
@@ -419,9 +435,28 @@ class ParamsModel(QObject):
         return bool(self._supermode.get("enabled"))
 
     def _set_sm_enabled(self, value):
-        self._set_supermode(enabled=bool(value))
+        flag = bool(value)
+        was = self._get_sm_enabled()
+        self._set_supermode(enabled=flag)
+        if flag == was:
+            return
+        # 上限开关跟着超能模式走（S10，按用户口径）：
+        # - 开超能 → 自动关掉手动上限，题数按识别到的“已答/未答”算
+        #   （用户也可以再手动打开，那时手动值优先，见 core/session.py）
+        # - 关超能 → 自动打开手动上限，界面上置灰不可再关
+        self._set_bool("question_limit_enabled", not flag)
 
     supermodeEnabled = Property(bool, _get_sm_enabled, _set_sm_enabled,
+                                notify=supermodeChanged)
+
+    def _get_sm_package(self):
+        return self._supermode.get("package") or sm.DEFAULT_PACKAGE
+
+    def _set_sm_package(self, value):
+        text = "" if value is None else str(value).strip()
+        self._set_supermode(package=text or sm.DEFAULT_PACKAGE)
+
+    supermodePackage = Property(str, _get_sm_package, _set_sm_package,
                                 notify=supermodeChanged)
 
     def _get_sm_steps_text(self):

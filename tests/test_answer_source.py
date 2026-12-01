@@ -13,7 +13,7 @@
 
 import unittest
 
-from config import AI_RETRY_TIP
+from config import AI_RETRY_TIP, AUTO_AI_WAIT_S
 from core.answer import pagejs
 from core.answer.source import BrowserAnswerSource
 from core.answer.wait import Probe
@@ -23,11 +23,13 @@ OPTIONS = {"A": {"text": "封装"}, "B": {"text": "继承"},
 
 
 class Cfg:
-    """RunConfig 的最小替身：这两个字段是本模块唯一读的。"""
+    """RunConfig 的最小替身：这几个字段是本模块唯一读的。"""
 
-    def __init__(self, prompt="请给出答案。", ai_wait_ms=15000):
+    def __init__(self, prompt="请给出答案。", ai_wait_ms=15000,
+                 delay_auto=False):
         self.prompt = prompt
         self.ai_wait_ms = ai_wait_ms
+        self.delay_auto = delay_auto
 
 
 class FakeClock:
@@ -473,6 +475,12 @@ class ComposeTest(SourceTestCase):
         self.assertEqual(source._timeout_s(), 20.0)
         source2, _b2, _l2 = self.make([idle()], cfg=Cfg(ai_wait_ms=0))
         self.assertEqual(source2._timeout_s(), 3.0)
+
+    def test_auto_delay_uses_the_program_ceiling(self):
+        """S10：自动判定时不吃 `ai_wait_ms`，改成“稳定就取 + 程序给的宽上限”。"""
+        source, _browser, _logs = self.make(
+            [idle()], cfg=Cfg(ai_wait_ms=9000, delay_auto=True))
+        self.assertEqual(source._timeout_s(), AUTO_AI_WAIT_S)
 
 
 if __name__ == "__main__":

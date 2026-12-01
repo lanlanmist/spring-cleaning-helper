@@ -119,12 +119,14 @@ class AutomationModel(QObject):
     calibrationChanged = Signal()
     modeChanged = Signal()
     supermodeChanged = Signal()
+    packageProbeChanged = Signal()
 
     # 工作线程 → GUI 线程
     _noteRequested = Signal(str)
     _statsRequested = Signal(int)
     _reconnectRequested = Signal(int)
     _stateRequested = Signal(str)
+    _packageProbe = Signal(str, str)     # (前台包名, 错误描述)
     _finished = Signal()
 
     def __init__(self, params=None, devices=None, capture=None, log=None,
@@ -157,6 +159,9 @@ class AutomationModel(QObject):
         self._scroll = None
         self._queue = []
         self._pending = None
+        # 前台包名探测（S10）：同一时刻只跑一次，结果转回 GUI 线程再落参数
+        self._package_busy = False
+        self._package_text = ""
 
         self._capture = capture
         if capture is not None:
@@ -169,6 +174,7 @@ class AutomationModel(QObject):
         self._statsRequested.connect(self._on_stats)
         self._reconnectRequested.connect(self._on_reconnect)
         self._stateRequested.connect(self._on_state)
+        self._packageProbe.connect(self._on_package_probe)
         self._finished.connect(self._on_finished)
         # 设置页改 AI 模式时刷新答题页的提示（Params 模型是真相，这里只转发）
         if params is not None and hasattr(params, "aiModeChanged"):
@@ -233,6 +239,62 @@ class AutomationModel(QObject):
         return SUPERMODE_HINT + "启用后的进入顺序：" + " → ".join(words) + "。"
 
     supermodeHint = Property(str, _get_supermode_hint, notify=supermodeChanged)
+
+    # ---- 前台包名（S10）：超能模式第一行的「获取当前前台」----
+    def _get_package_text(self):
+        return self._package_text
+
+    packageProbeText = Property(str, _get_package_text,
+                                notify=packageProbeChanged)
+
+    @Slot()
+    def detectPackage(self):
+        """读一次当前前台应用的包名，成功就写回 `params.supermode.package`。
+
+        上一次还没回来就不再起第二条；adb 要几百毫秒，放工作线程，结果经
+        `_packageProbe` 回 GUI 线程再改属性与参数（与设备模型同一口径）。
+        """
+        if self._package_busy:
+            return
+        if not self._connected():
+            self._set_package_text("请先连接设备")
+            return
+        self._package_busy = True
+        self._set_package_text("正在读取前台包名…")
+        threading.Thread(target=self._probe_package, name="qt-foreground",
+                         daemon=True).start()
+
+    def _probe_package(self):
+        try:
+            adb = self._service()
+            if adb is None:
+                raise RuntimeError("还没有可用的 adb 实例")
+            package = adb.foreground_package()
+        except Exception as e:                      # noqa: BLE001 —— 线程里兜住
+            self._packageProbe.emit("", str(e))
+            return
+        self._packageProbe.emit(package or "", "")
+
+    @Slot(str, str)
+    def _on_package_probe(self, package, error):
+        self._package_busy = False
+        if error:
+            self._set_package_text("读取失败：%s" % error)
+            self._note("读取前台包名失败：%s" % error)
+            return
+        if not package:
+            self._set_package_text("没读到前台包名，请把要答的 App 切到前台再试")
+            return
+        if self._params is not None and hasattr(self._params, "supermodePackage"):
+            self._params.supermodePackage = package
+        self._set_package_text("已取到：%s" % package)
+        self._note("超能模式：前台包名已设为 %s。" % package)
+
+    def _set_package_text(self, text):
+        if text == self._package_text:
+            return
+        self._package_text = text
+        self.packageProbeChanged.emit()
 
     def _browser_ready(self):
         """内置浏览器是否已挂上页面（`Browser.ready`）。"""
@@ -613,6 +675,9 @@ class AutomationModel(QObject):
             save_shots=flag("saveResultScreens", False),
             save_questions=flag("saveQuestionScreens", False),
             auto_scroll=flag("autoScroll", False),
+            # 延时自动判定 + 答题上限开关（S10）
+            delay_auto=flag("delayAuto", True),
+            question_limit_enabled=flag("questionLimitEnabled", True),
             supermode=supermode,
         )
 
