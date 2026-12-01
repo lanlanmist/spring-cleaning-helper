@@ -42,6 +42,12 @@ class FakeAdb:
         self.shell_steps = []     # apply_shell_steps 收到的参数表
         self.scrcpy_args = []     # launch_scrcpy 收到的参数表（S5.4 设备页用）
         self.fail_screencaps = 0  # 接下来 N 次截图抛 AdbError（模拟掉线）
+        # S8 断线自愈：`offline=True` 时 list_devices 返回空、截图报 adb 的
+        # “设备不在”原文；`screencap_error` 可换掉那句原文（普通失败用）
+        self.offline = False
+        self.screencap_error = "截图失败（FakeAdb 注入）"
+        self.reconnects = 0
+        self.reconnect_error = None
 
     # ------------------------------------------------------------------
     # 构造
@@ -59,7 +65,15 @@ class FakeAdb:
     # AdbService 同名接口
     # ------------------------------------------------------------------
     def list_devices(self):
+        if self.offline:
+            return []
         return [(self.serial, "FakePhone")]
+
+    def reconnect(self):
+        """记一次重连；`reconnect_error` 非空时抛出来（模拟 adb 也没设备可连）。"""
+        self.reconnects += 1
+        if self.reconnect_error is not None:
+            raise AdbError(self.reconnect_error)
 
     def ensure_adb(self):
         """与 AdbService 对齐："adb 找不到"抛 AdbError，这里永远找得到。"""
@@ -71,10 +85,13 @@ class FakeAdb:
         return self.density
 
     def screencap(self):
+        if self.offline:
+            # 设备不在了：报 adb 的原文，让 Device.offline 能认出来（S8）
+            raise AdbError("adb 返回错误：error: no devices/emulators found")
         if self.fail_screencaps > 0:
             # 注入的失败不消耗帧号：真机上掉线也不会把页面往后推一页
             self.fail_screencaps -= 1
-            raise AdbError("截图失败（FakeAdb 注入）")
+            raise AdbError(self.screencap_error)
         self.screencaps += 1
         if not self.frames:
             raise AdbError("FakeAdb 没有可用帧")

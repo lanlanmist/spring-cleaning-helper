@@ -41,8 +41,9 @@ import threading
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 import config
-from app_state import (STATE_GROUP_END, STATE_QUESTION, STATE_RESULT,
-                       STATE_SUBMITTED, STATE_UNKNOWN, RunConfig)
+from app_state import (STATE_GROUP_END, STATE_PAUSED_OFFLINE, STATE_QUESTION,
+                       STATE_RECONNECTING, STATE_RESULT, STATE_SUBMITTED,
+                       STATE_UNKNOWN, RunConfig)
 from core.aibridge import AiAnswerSource, AiBridge
 from core.answer.source import BrowserAnswerSource
 from core.app import RunWorkspace, build_session
@@ -78,6 +79,9 @@ STATE_LABELS = {
     STATE_SUBMITTED: "等待判分",
     STATE_RESULT: "已判分",
     STATE_GROUP_END: "组结束",
+    # 断线自愈（S8）：等设备回来期间不说“待机”，也不说“已停止”
+    STATE_PAUSED_OFFLINE: "设备离线，已暂停",
+    STATE_RECONNECTING: "设备离线，正在重连",
     STATE_UNKNOWN: "待机",
 }
 
@@ -99,6 +103,8 @@ class AutomationHooks(SessionHooks):
     def on_stats(self, stats):
         self.model._stats.update(stats)      # 工作线程内自读，供截图命名
         self.model._statsRequested.emit(int(stats.get("answered", 0)))
+        # 断线自愈（S8）：重连次数另行上报，状态胶囊显示“正在重连 (n)”
+        self.model._reconnectRequested.emit(int(stats.get("reconnect", 0)))
 
     def on_state(self, state, prev):
         self.model._stateRequested.emit(str(state))
@@ -117,6 +123,7 @@ class AutomationModel(QObject):
     # 工作线程 → GUI 线程
     _noteRequested = Signal(str)
     _statsRequested = Signal(int)
+    _reconnectRequested = Signal(int)
     _stateRequested = Signal(str)
     _finished = Signal()
 
@@ -136,6 +143,7 @@ class AutomationModel(QObject):
 
         self._running = False
         self._answered = 0
+        self._reconnect = 0          # 断线自愈：已经重连几次（界面显示 (n)）
         self._state = STATE_UNKNOWN
         self._stop = threading.Event()
         self._worker = None
@@ -159,6 +167,7 @@ class AutomationModel(QObject):
 
         self._noteRequested.connect(self._on_note)
         self._statsRequested.connect(self._on_stats)
+        self._reconnectRequested.connect(self._on_reconnect)
         self._stateRequested.connect(self._on_state)
         self._finished.connect(self._on_finished)
         # 设置页改 AI 模式时刷新答题页的提示（Params 模型是真相，这里只转发）
@@ -182,7 +191,10 @@ class AutomationModel(QObject):
     answered = Property(int, _get_answered, notify=answeredChanged)
 
     def _get_state_text(self):
-        return STATE_LABELS.get(self._state, "待机")
+        text = STATE_LABELS.get(self._state, "待机")
+        if self._state == STATE_RECONNECTING and self._reconnect:
+            return "%s (%d)" % (text, self._reconnect)
+        return text
 
     stateText = Property(str, _get_state_text, notify=stateTextChanged)
 
@@ -408,6 +420,7 @@ class AutomationModel(QObject):
         self._stop = threading.Event()
         self._stats = {"answered": 0}
         self._answered = 0
+        self._reconnect = 0
         self.answeredChanged.emit()
         self._workspace = RunWorkspace.open(config.SHOT_DIR, cfg, self._note)
         self._set_running(True)
@@ -593,6 +606,9 @@ class AutomationModel(QObject):
                                     config.DEFAULT_SCROLL_SETTLE_MS),
             question_limit=number("questionLimit",
                                   config.DEFAULT_QUESTION_LIMIT),
+            # 断线自愈（S8）：设备掉线后最多等几分钟，超了才真停
+            reconnect_timeout_min=number(
+                "reconnectTimeout", config.DEFAULT_RECONNECT_TIMEOUT_MIN),
             save_records=flag("saveRecords", False),
             save_shots=flag("saveResultScreens", False),
             save_questions=flag("saveQuestionScreens", False),
@@ -631,6 +647,14 @@ class AutomationModel(QObject):
             return
         self._answered = int(answered)
         self.answeredChanged.emit()
+
+    @Slot(int)
+    def _on_reconnect(self, count):
+        """重连次数变了：状态胶囊跟着刷新（“正在重连 (n)”）。"""
+        if int(count) == self._reconnect:
+            return
+        self._reconnect = int(count)
+        self.stateTextChanged.emit()
 
     @Slot(str)
     def _on_state(self, state):

@@ -1364,6 +1364,66 @@ Spine 只把人送到答题页。
   只保证「题没读错、字母点对」；② 判分页的「答案解析」区仍未读；③ 组结束页的「再来
   一组」仍没点过；④ `app_name` / `package` 仍无界面入口。
 
+**S8 断线自愈**（`v4-s8-reconnect`，2026-12-01）：手机掉线不再当场停机——先暂停、等它回来、
+重建通道、**从当前题继续**；等过 `reconnect_timeout_min`（默认 10 分钟）才真停，已导出的记录
+都留着。
+
+- **三层分工**（沿用 S7 的“谁管什么”）：`core.device.Device` 回答“这一帧为什么没拿到”
+  （`offline` 只由 `core.reconnect.looks_offline()` 判，锁超时 / 解码失败不置位）；
+  `core.reconnect.Reconnector` 回答“要不要等、等多久、多久试一次”（`list_devices` 每 2s
+  看一次、`adb reconnect` 每 15s 试一次，时钟 / 等待 / 停止信号全注入，测试一秒都不真睡）；
+  `Session` 只夹在中间：看到 `offline` → 置 `PAUSED_OFFLINE` → `wait_online()` → 重建 CDP
+  → 重新截图继续本题。
+- **掉线判定靠关键词而不是异常类型**：同一件事在 adb 侧有好几种面孔，真机见过的写法都收进
+  `_OFFLINE_RE`——`device offline`、`no devices/emulators found`、`device 'XXX' not found`、
+  `device not found`、`device unauthorized`、`error: closed`。反过来“截图数据解码失败”
+  “等 adb 锁超时”仍按原来的连续失败计数处理：不能因为一次卡顿就空等十分钟。
+- **恢复后不用额外代码就能续答**：`_handle_question` 本来就把本题的答案放进 `answer_ctx`、
+  并记下已点过的字母（`_same_row_tapped` 还有反选保护），所以“暂停 → 恢复”只是让那一轮
+  重跑一遍：答案复用、已点的字母跳过。只有 `_wait_and_submit` 成功后才清 `answer_ctx`——
+  那时已经是下一题了。`_rebuild_channel()` 只在 `cdp` 非空时 `close()` + `open()`，重开失败
+  只记一行、这一程改用 OCR 解析。
+- **超能模式两处空屏要分清“掉线”与“没卡”**：`_enter_supermode` 的 `flow.open()` 与
+  `_supermode_turn` 的空帧，原样走都会在换卡时把掉线判成“进不去 / 没有可继续的任务卡”
+  当场停机；两处都补了 `device.offline` 分支先 `_handle_device_lost()`，等回来再重试一次。
+- **规格里“预览失败不再 `stop_task`”这条不用改**：V4 代码里**没有** `stop_task`——S6b-6 已把
+  预览改成退避重试（`ui/preview_source.py`），S8 只补答题线程这一侧。
+- **参数与界面**：`config.RECONNECT_POLL_S=2` / `RECONNECT_TRY_S=15` /
+  `DEFAULT_RECONNECT_TIMEOUT_MIN=10`；`RunConfig.reconnect_timeout_min`（frozen 快照）与
+  `params.reconnect_timeout_min`；设置页新增「断线自愈」卡（`掉线后最多等待` 1~60 分钟滑条）；
+  状态机加 `PAUSED_OFFLINE` / `RECONNECTING`，状态胶囊显示“设备离线，正在重连 (n)”，
+  `stats["reconnect"]` 懒加键、`AutomationHooks.on_stats` 单发 `_reconnectRequested(int)`。
+- **规格里那条验收手段在本环境失效**（真机取证，两次整轮都白跑）：`adb kill-server` 之后
+  adb 客户端**自己**把 daemon 拉起来——`_build/adb_kill_probe.py` 8 轮（杀完立刻截图）全是
+  `rc=0`、png 307KB，只是慢到 **5.7s**，stderr 只有 `* daemon not running; starting now at
+  tcp:5037` / `* daemon started successfully`；两次整轮（6 题、`--kill-adb`）判分 6/6、
+  0 行断线痕迹、状态序列里没有 `paused_offline`。改用 `adb usb`（重启设备端 adbd）：
+  `_build/adb_usb_probe.py` 3 轮实测设备真的从 `adb devices` 消失 **0.5~0.75s**，截图报
+  `error: closed` / `error: device '46HDU…' not found`（两条都在 `_OFFLINE_RE` 里），停手后
+  0.5s 自己回来、设备上的 App 不受影响。
+- **验收脚本跟着改**：`_build/batch_regress.py` 加 `--bounce-usb <秒>` + `--bounce-for`
+  （默认 12s，每 0.5s 一次连着重启 adbd，撑出连续掉线窗口），报告单列「断线自愈」段并统计
+  “掉线 N 轮、重连 M 次”；`--kill-adb` 降为对照。
+- 真机整轮（`--questions 6 --supermode --bounce-usb 90 --bounce-for 12`，13:47:55 →
+  13:51:16，**3m21s**）：13:49:25 起连着重启 adbd **19 次**（其中 15 次设备已不在），三次
+  掉线全被接住——状态序列 `question → result → question →` **`paused_offline →
+  reconnecting` ×3** `→ result → …`；每轮日志都是「截图拿不到：设备离线，暂停答题，等它
+  回来（最多 10 分钟）」→「设备离线，正在重连（第 1 次，已等 0s）」→「设备已恢复（等了
+  5s / 5s / 4s，重连 1 次），继续本题」→「设备已回来，重新截一屏继续当前题」；判分仍
+  **6/6**、进卡 2 张、点击 22 次、导出 `screenshots/20261201_134755/`（md 1574 B +
+  xlsx 6030 B）。
+- **一个口径写清**：日志里的“第 n 次”和 `stats["reconnect"]` 都是**本轮掉线内**的计数
+  （每次掉线重新从 1 数，UI 就显示“正在重连 (n)”），所以三轮各 1 次、
+  `stats={'answered': 6, 'reconnect': 1}`；报告另按日志行统计“重连 M 次”。
+- 测试：`tests/test_reconnect.py` 12 条（判定 / 轮询 / 超时 / 叫停）、`tests/test_device.py`
+  4 条（`offline` 只认掉线）、`tests/test_session_reconnect.py` 13 条（新建：注入式重连器 +
+  `StubCdp` 覆盖“恢复后重建通道”、超时置停但导出已 finalize、用户自己叫停不冒称设备没回、
+  同一题复用答案且不重复点）、`test_automation` 3 条（状态文案 / (n) / 快照带参数）、
+  `test_qt_pages` 1 条（滑条回写）；**966 tests OK**。
+- 仍挂账：① 只验了 adbd 重启这一类掉线，真实拔插 USB、无线 adb 断连没验过；② 掉线若发生在
+  “等 AI 回答”那段窗口里，那时没有截图，要等下一次截图才发现——不影响正确性，只是发现得晚
+  几秒；③ `app_name` / `package` 仍无界面入口、判分页「答案解析」仍没读，属既有挂账。
+
 ### S8 断线自愈（功能 6b）
 
 - 状态机加 `PAUSED_OFFLINE / RECONNECTING`，UI 显示"设备离线，正在重连 (n)"
@@ -1515,6 +1575,8 @@ Spine 只把人送到答题页。
 | `v4-s7-supermode-round-b` | 2026-12-01 | 169 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机整轮脚本 `_build/batch_regress.py --supermode`、现场取证 `_build/where_live.py` 与结果 `batch_regress_s77.txt` 留在 `_build` 不进快照） | `_snapshots/v4-s7-supermode-round-b.zip`（3423.5 KB，sha256 `2a1a8707…5d8e6bc4f8`） | `v4-s7-supermode-round-b` | 同上 |
 | `v4-s7-cdp-quiz` | 2026-12-01 | 170 文件（S7.8：**CDP 取题接入**——`core/session.py` 加 `cdp` 注入、`_dom_question()`（`quiz()` 返回 → 题干 + `{字母: {"pos", "text"}}`，点击坐标直接用 DOM 里的 `px` 设备像素；字母只认 A~H）、`_read_dom_question()` 的四条回退 OCR 分支、`_close_cdp()`；`core/app.py` 在 `supermode.data_source == "cdp"` 时造 `core.cdp.Cdp`；`tests/test_session_cdp.py` 13 条 + `tests/test_app_core.py` +3 条；真机两轮在“没等到新回复”×3 处停机后**取证定案**并修两条：(1) `core/answer/source.py` 加 `GRACE_ROUNDS=1` 宽限（超时且仍挂着停止键就再跑一轮）+ 3 条测试；(2) `Probe` / `probe_js` / `parse_probe` / `ui/browser.py` 读 `data-message-id`，`_FreshProbe` 认新消息编号——豆包页面虚拟化、助手节点条数到 4 就不再涨，相邻两题答案相同时文本与条数双双不变；+2 条测试 +2 条解析测试；`docs` §4 补 S7.8 段、§9.2 补勾） | `_snapshots/v4-s7-cdp-quiz.zip`（3433.9 KB，sha256 `447115a8…edc01953`） | `v4-s7-cdp-quiz` | 验收：**933 tests OK**（926+7）；真机两轮各 **10/10** 判分、CDP 命中 10 / 回退 0、首题 297 / 281ms 其后 0~16ms（含一道 5 选项题）、点击 34 / 38 次、进卡 2 张、零「没等到新回复」；导出 `screenshots/20261201_104151/`（md 2699 B + xlsx 6655 B，答对 5/10）与 `screenshots/20261201_104751/`（md 3937 B + xlsx 7110 B，答对 7/10）；**真机逮到三条缺陷**——宽限在豆包上不触发（该页不渲染停止键）、相邻同答案被判“没回复”（改认 `data-message-id`）、助手节点条数触顶 4 |
 | `v4-s7-cdp-quiz-b` | 2026-12-01 | 170 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机整轮脚本 `_build/batch_regress.py --data-source cdp`、现场取证 `_build/doubao_gap_diag.py` / `doubao_node_diag.py` 与结果 `batch_regress_s78{,c,d,e}.txt` 留在 `_build` 不进快照） | `_snapshots/v4-s7-cdp-quiz-b.zip`（3433.9 KB，sha256 `5e0a00d0…fe945ab1`） | `v4-s7-cdp-quiz-b` | 同上 |
+| `v4-s8-reconnect` | 2026-12-01 | 173 文件（S8：**断线自愈**——新增 `core/reconnect.py` 150 行（`looks_offline` 认六种 adb 口吻、`Reconnector` 2s 轮询 / 15s `adb reconnect` / 超时放弃，时钟与等待全注入、`on_attempt` 进度回调）+ `tests/test_reconnect.py` 12 条 + `tests/test_session_reconnect.py` 13 条；`core/device.py` 加 `offline`（只认掉线，锁超时/解码失败不置位）；`adb_service.py` 加 `reconnect()`（先 `reconnect offline` 再按 serial 重连）；`core/session.py` 加 `reconnector` 注入与 `_handle_device_lost` / `_rebuild_channel` / `_note_reconnect` / `_wait_minutes`，超能模式两处空屏先判掉线；`config.py` 三常量、`app_state.RunConfig.reconnect_timeout_min`、`params.json` 同键；`ui/params_model.py` 加 `reconnectTimeout`、`ui/automation_model.py` 加两个状态文案与「正在重连 (n)」、`SettingsPage.qml` 加「断线自愈」卡；`tests/test_device.py` +4、`test_automation` +3、`test_qt_pages` 滑条 5→6；`docs` §4 补 S8 段、§9.2 补勾） | `_snapshots/v4-s8-reconnect.zip`（3452.5 KB，sha256 `c7f27543…ceaa5c08`） | `v4-s8-reconnect` | 验收：**966 tests OK**（933+33）；真机**规格那条验收手段失效**——`adb kill-server` 之后客户端自己拉起 daemon（`_build/adb_kill_probe.py` 8 轮全 `rc=0`、只是慢到 5.7s，stderr 只有 `* daemon started successfully`），两次整轮 6 题 0 行断线痕迹、无 `paused_offline`；改用 `adb usb` 重启设备端 adbd（`_build/adb_usb_probe.py` 3 轮：设备真的消失 0.5~0.75s、`error: closed` / `device 'XXX' not found`），`batch_regress.py` 加 `--bounce-usb` / `--bounce-for`；真机整轮 `--questions 6 --supermode --bounce-usb 90 --bounce-for 12` 3m21s：重启 adbd 19 次（15 次设备已不在）、三次掉线全被接住（`paused_offline → reconnecting` ×3，每轮等 4~5s 恢复后“重新截一屏继续当前题”）、判分 **6/6**、进卡 2 张、点击 22 次、导出 `screenshots/20261201_134755/`（md 1574 B + xlsx 6030 B） |
+| `v4-s8-reconnect-b` | 2026-12-01 | 173 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机取证脚本 `_build/adb_kill_probe.py` / `_build/adb_usb_probe.py`、整轮脚本 `_build/batch_regress.py --bounce-usb` 与结果 `batch_s8_reconnect{,2,3}.txt` 留在 `_build` 不进快照） | `_snapshots/v4-s8-reconnect-b.zip`（3453.4 KB，sha256 `34376605…64e81c6`） | `v4-s8-reconnect-b` | 同上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1837,7 +1899,16 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   触顶 4」这条缺陷，改成读 `data-message-id` 认新回复 + 慢回答宽限一轮（`GRACE_ROUNDS=1`）；
   **933 tests OK**；真机两轮各 10/10 判分、CDP 命中 10 / 回退 0、首题 281~297ms
   其后 0~16ms、点击 34/38 次
-- 之后：S8 断线自愈 → S9 打包发版
+- [x] **S8 断线自愈**（2026-12-01，`v4-s8-reconnect`）：`core/reconnect.py`（`looks_offline`
+  认六种 adb 口吻 + `Reconnector` 2s 轮询 / 15s `adb reconnect` / 超时放弃，依赖全注入）、
+  `Device.offline`、`Session._handle_device_lost`（暂停 → 等 → 重建 CDP → 重截继续本题，
+  `answer_ctx` 原样保留）、超能模式两处空屏先判掉线；`RunConfig.reconnect_timeout_min` +
+  设置页「断线自愈」滑条（1~60 分钟）+ 状态 `PAUSED_OFFLINE` / `RECONNECTING` 与
+  「正在重连 (n)」；**966 tests OK**；真机验收换了手段——`adb kill-server` 在 Windows 上
+  会被客户端自动拉起（实测只是慢到 5.7s，不产生掉线窗口），改用 `adb usb` 反复重启 adbd
+  （`batch_regress.py --bounce-usb`），整轮三次掉线（`paused_offline → reconnecting` ×3、
+  每轮 4~5s 恢复）仍判分 6/6、导出完整
+- 之后：S9 打包发版
 
 ### 9.3 挂账不改
 

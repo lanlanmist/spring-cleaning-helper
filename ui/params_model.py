@@ -28,7 +28,8 @@ from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 from app_state import PARAMS_SAVE_DEBOUNCE_MS
 from config import (APP_VERSION, DEFAULT_AI_WAIT_MS, DEFAULT_CLICK_RESPONSE_MS,
-                    DEFAULT_QUESTION_LIMIT, DEFAULT_SCROLL_SETTLE_MS,
+                    DEFAULT_QUESTION_LIMIT, DEFAULT_RECONNECT_TIMEOUT_MIN,
+                    DEFAULT_SCROLL_SETTLE_MS,
                     DEFAULT_SCRCPY_OPTIONS, DEFAULT_STEP_MS, SCRCPY_OPTIONS)
 from core import supermode as sm
 from ui import settings, theme
@@ -54,6 +55,9 @@ INT_FIELDS = (
     ("scrollSettle", "delay_scroll_settle_ms", DEFAULT_SCROLL_SETTLE_MS,
      200, 10000),
     ("questionLimit", "question_limit", DEFAULT_QUESTION_LIMIT, 1, 200),
+    # 断线自愈（S8）：设备掉线后最多等几分钟，超了才真停
+    ("reconnectTimeout", "reconnect_timeout_min",
+     DEFAULT_RECONNECT_TIMEOUT_MIN, 1, 60),
 )
 
 # (属性名, params 键, 默认值)；默认值与 Tk 的 _load_params 逐项一致
@@ -73,6 +77,7 @@ _SIGNALS = {
     "delay_step_ms": "stepChanged",
     "delay_scroll_settle_ms": "scrollSettleChanged",
     "question_limit": "questionLimitChanged",
+    "reconnect_timeout_min": "reconnectTimeoutChanged",
     "save_session_records": "saveRecordsChanged",
     "save_result_screens": "saveResultScreensChanged",
     "save_question_screens": "saveQuestionScreensChanged",
@@ -137,6 +142,7 @@ class ParamsModel(QObject):
     stepChanged = Signal()
     scrollSettleChanged = Signal()
     questionLimitChanged = Signal()
+    reconnectTimeoutChanged = Signal()
     promptChanged = Signal()
     themeKeyChanged = Signal()
     topmostChanged = Signal()
@@ -289,6 +295,8 @@ class ParamsModel(QObject):
     step = _int_prop("delay_step_ms", stepChanged)
     scrollSettle = _int_prop("delay_scroll_settle_ms", scrollSettleChanged)
     questionLimit = _int_prop("question_limit", questionLimitChanged)
+    reconnectTimeout = _int_prop("reconnect_timeout_min",
+                                 reconnectTimeoutChanged)
 
     saveRecords = _bool_prop("save_session_records", saveRecordsChanged)
     saveResultScreens = _bool_prop("save_result_screens",

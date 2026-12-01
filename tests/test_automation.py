@@ -17,8 +17,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtGui import QGuiApplication   # noqa: E402
 
-from ui.automation_model import AutomationModel   # noqa: E402
+from ui.automation_model import AutomationHooks, AutomationModel  # noqa: E402
 from ui.capture import CaptureController         # noqa: E402
+from app_state import (STATE_PAUSED_OFFLINE, STATE_QUESTION,   # noqa: E402
+                       STATE_RECONNECTING)
 from core import supermode as sm                   # noqa: E402
 from core.answer.source import BrowserAnswerSource  # noqa: E402
 from core.flow import SupermodeFlow                 # noqa: E402
@@ -57,6 +59,7 @@ class FakeParams:
         self.step = 150
         self.scrollSettle = 600
         self.questionLimit = 30
+        self.reconnectTimeout = 10
         self.saveRecords = False
         self.saveResultScreens = False
         self.saveQuestionScreens = False
@@ -436,6 +439,30 @@ class AutomationTest(unittest.TestCase):
         self.assertIsInstance(flow, SupermodeFlow)
         self.assertIs(device, flow.spine.device)
         self.assertEqual(("学习强行", "我的任务"), flow.steps)
+
+    # ------------------------------------------------------------------
+    # 断线自愈（S8）：参数快照带上限、状态胶囊带 (n)
+    # ------------------------------------------------------------------
+    def test_snapshot_carries_reconnect_timeout(self):
+        model = self.make()
+        self.params.reconnectTimeout = 7
+        self.assertEqual(7, model._snapshot().reconnect_timeout_min)
+
+    def test_state_text_shows_reconnect_attempts(self):
+        model = self.make()
+        hooks = AutomationHooks(model)
+        hooks.on_state(STATE_RECONNECTING, STATE_PAUSED_OFFLINE)
+        self.assertEqual("设备离线，正在重连", model.stateText)
+        hooks.on_stats({"answered": 0, "reconnect": 3})
+        self.assertEqual("设备离线，正在重连 (3)", model.stateText)
+        # 恢复后回到答题页：不再带 (n)
+        hooks.on_state(STATE_QUESTION, STATE_RECONNECTING)
+        self.assertEqual("答题中", model.stateText)
+
+    def test_offline_pause_has_its_own_label(self):
+        model = self.make()
+        AutomationHooks(model).on_state(STATE_PAUSED_OFFLINE, STATE_QUESTION)
+        self.assertEqual("设备离线，已暂停", model.stateText)
 
 
 if __name__ == "__main__":

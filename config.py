@@ -54,6 +54,12 @@ PREVIEW_INTERVAL_RUNNING = 3.0  # 自动化运行中的预览间隔，减少与�
 ADB_TIMEOUT = 15               # adb 命令超时（秒）
 MAX_CONSECUTIVE_FAILURES = 5   # 连续识别/截图失败多少次后自动停止
 MAX_PREVIEW_FAILURES = 10      # 预览连续截图失败多少次后判定设备断开
+# 断线自愈（S8）：设备掉线时暂停任务等它回来，不按“失败”计数停机。
+# 轮询用 `adb devices`（2s 一次），`adb reconnect` 每 15s 试一次，
+# 超过 reconnect_timeout_min 分钟还没回来才真停（参数见 params.json）。
+RECONNECT_POLL_S = 2.0         # 查一次“设备在不在”的间隔（秒）
+RECONNECT_TRY_S = 15.0         # 两次 `adb reconnect` 之间的最小间隔（秒）
+DEFAULT_RECONNECT_TIMEOUT_MIN = 10   # 等多久才放弃（分钟，界面可改）
 MAX_LONG_Q_SCROLLS = 3         # 长题滚动拼接的最大滚动次数
 SCROLL_SETTLE_S = 0.8          # 每次滚动后等待页面稳定的秒数
 # 同一行判定（像素）：两个选项的点击坐标这么近就当成同一行。多选题里对同一行

@@ -167,16 +167,33 @@ class FourPagesTest(unittest.TestCase):
     def test_settings_sliders_follow_params(self):
         page = self.open_page("settings")
         sliders = self.children_of(page, "SlimSlider")
-        self.assertEqual(len(sliders), 5, "设置页应有 5 个延时滑条")
+        self.assertEqual(len(sliders), 6, "设置页应有 6 个延时/上限滑条")
         params = self.models.params
         expected = [params.aiWait, params.clickResponse, params.step,
-                    params.scrollSettle, params.questionLimit]
+                    params.scrollSettle, params.questionLimit,
+                    params.reconnectTimeout]
         self.assertEqual([round(s.property("value")) for s in sliders], expected)
 
         # 外部改值（手改 params.json 后 reload）→ 800ms 防抖不参与显示，立刻就变
         params.scrollSettle = 4321
         self.app.processEvents()
         self.assertEqual(round(sliders[3].property("value")), 4321)
+
+    def test_reconnect_slider_writes_back_to_params(self):
+        """S8：设置页那条“掉线后最多等待”要能落到 params.json。"""
+        page = self.open_page("settings")
+        params = self.models.params
+        slider = [s for s in self.children_of(page, "SlimSlider")
+                  if s.property("label") == "掉线后最多等待"]
+        self.assertEqual(1, len(slider))
+        slider[0].setProperty("value", 25)
+        # 程序改 value 不会有 Slider.moved（那是拖动才发的），这里照拖动发一次
+        slider[0].moved.emit(25)
+        self.app.processEvents()
+        self.assertEqual(25, params.reconnectTimeout)
+        params.flush()
+        with open(self.params_path, encoding="utf-8") as f:
+            self.assertEqual(25, json.load(f)["reconnect_timeout_min"])
 
     def test_settings_toggles_follow_params(self):
         page = self.open_page("settings")

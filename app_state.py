@@ -16,6 +16,9 @@ STATE_SUBMITTED = "submitted"   # 已选择，出现"确定"
 STATE_RESULT = "result"         # 已判分，出现"下一题"
 STATE_GROUP_END = "group_end"   # 组结束，出现"再来一组"
 STATE_UNKNOWN = "unknown"
+# --- 断线自愈（V4 S8）：与页面无关的两种运行期状态 ---
+STATE_PAUSED_OFFLINE = "paused_offline"   # 设备不在了，任务挂起
+STATE_RECONNECTING = "reconnecting"       # 正在按节奏重连（界面显示 (n)）
 
 # --- AI 全页面提纯答案用的行级正则 ---
 AI_PAGE_OPTION_RE = re.compile(r"^\s*[A-H]\s*[.。:：]")            # "A. xxx" 选项行
@@ -48,3 +51,5 @@ class RunConfig:
     # 超能模式段（S7.6）：归一化后的 `params.supermode` 整段快照；空 dict
     # 表示没启用/没配。放这里是为了让工作线程只读快照，不回头读 ParamsModel。
     supermode: dict = field(default_factory=dict)
+    # 断线自愈（S8）：设备掉线后最多等多少分钟才真停（0 表示用 config 默认值）
+    reconnect_timeout_min: int = 0

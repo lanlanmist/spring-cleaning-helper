@@ -29,6 +29,8 @@ ColumnLayout {
             settleSlider.value = Params.scrollSettle;
         if (Math.round(limitSlider.value) !== Params.questionLimit)
             limitSlider.value = Params.questionLimit;
+        if (Math.round(reconnectSlider.value) !== Params.reconnectTimeout)
+            reconnectSlider.value = Params.reconnectTimeout;
 
         if (recToggle.checked !== Params.saveRecords)
             recToggle.checked = Params.saveRecords;
@@ -147,6 +149,42 @@ ColumnLayout {
                     stepSize: 1
                     suffix: " 题"
                     onMoved: Params.questionLimit = Math.round(value)
+                }
+            }
+
+            // ---------- 断线自愈（S8） ----------
+            // 掉线不再当场停机：先按 2s 一次的节奏看设备、15s 一次重连，
+            // 超过下面这个上限才真停（已答的题都已落盘）
+            Card {
+                width: parent.width
+                spacing: 8
+
+                Text {
+                    text: "断线自愈"
+                    color: Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                }
+
+                SlimSlider {
+                    id: reconnectSlider
+                    width: parent.width
+                    label: "掉线后最多等待"
+                    from: 1
+                    to: 60
+                    stepSize: 1
+                    suffix: " 分钟"
+                    onMoved: Params.reconnectTimeout = Math.round(value)
+                }
+
+                Text {
+                    text: "手机掉线时先暂停答题（状态显示“设备离线，正在重连 (n)”），"
+                          + "每 2 秒看一次设备、每 15 秒重连一次；超过这个时间还没回来"
+                          + "才停止任务，已答的题都已保存。"
+                    color: Theme.muted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                    wrapMode: Text.WordWrap
                 }
             }
 

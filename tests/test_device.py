@@ -135,5 +135,44 @@ class DeviceTest(unittest.TestCase):
         self.assertIn("读取分辨率失败", self.hooks.texts())
 
 
+class OfflineFlagTest(unittest.TestCase):
+    """S8：只有 adb 明说“设备不在了”，`Device.offline` 才置位。
+
+    这个标志是“暂停等重连”的唯一入口——判宽了会把一次解码失败当成掉线
+    （空等十分钟），判窄了则真掉线也只是连失败五次后停下。
+    """
+
+    def setUp(self):
+        self.hooks = RecordingHooks()
+        self.adb = FakeAdb([np.zeros((4, 2, 3), dtype=np.uint8)])
+
+    def test_offline_error_sets_the_flag(self):
+        self.adb.offline = True
+        device = Device(self.adb, self.hooks)
+        self.assertIsNone(device.screencap())
+        self.assertTrue(device.offline)
+        self.assertIn("no devices/emulators found", self.hooks.texts())
+
+    def test_a_successful_frame_clears_the_flag(self):
+        self.adb.offline = True
+        device = Device(self.adb, self.hooks)
+        device.screencap()
+        self.assertTrue(device.offline)
+        self.adb.offline = False
+        self.assertIsNotNone(device.screencap())
+        self.assertFalse(device.offline)
+
+    def test_other_errors_leave_the_flag_alone(self):
+        self.adb.fail_screencaps = 1
+        device = Device(self.adb, self.hooks)
+        self.assertIsNone(device.screencap())
+        self.assertFalse(device.offline)
+
+    def test_lock_timeout_is_not_offline(self):
+        device = Device(self.adb, self.hooks, lock=BusyLock())
+        self.assertIsNone(device.screencap())
+        self.assertFalse(device.offline)
+
+
 if __name__ == "__main__":
     unittest.main()

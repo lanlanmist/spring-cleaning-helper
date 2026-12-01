@@ -112,6 +112,10 @@ def build_session(adb, config, hooks, *, answerer, workspace=None,
     `cdp` 不传且参数快照里 `supermode.data_source == "cdp"` 时，这里按
     `AdbService` 造一个 `core.cdp.Cdp`（S7.8）：取题先读 DOM，读不到 Session
     自己回退 OCR。显式传 `cdp` 优先，测试与诊断脚本用它注入桩。
+
+    S8 起手机掉线不再当场算失败：Session 拿同一个 `adb` 现造 `Reconnector`，
+    等它回来（上限取 `config.reconnect_timeout_min`），回来先重建上面这个
+    `cdp` 再继续当前题——这里不用额外传参。
     """
     if device is None:
         device = Device(adb, hooks, lock=lock)

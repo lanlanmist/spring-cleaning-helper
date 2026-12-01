@@ -11,6 +11,10 @@ S4 之前，“点一下手机”这件事散在三个 mixin 里：每处都自�
 - `screencap()` 失败返回 None：主循环据此记一次“本轮失败”，连续多次才停；
 - `tap()/swipe()` 失败返回 False：调用方决定是放弃本题还是继续。
 
+S8 起 `screencap()` 还多写一个 `offline`：这次失败是不是“设备不在了”。
+它只做判定（`core.reconnect.looks_offline`），不等着、不重试——重连的节奏
+在 `core.reconnect.Reconnector`，`Session` 负责把两者接起来。
+
 日志一律走 `hooks.on_log`（见 core/hooks.py 的契约），不回显 print。
 """
 
@@ -19,6 +23,7 @@ import threading
 from adb_service import AdbError
 from config import ADB_TIMEOUT
 from core.hooks import NULL_HOOKS, emit
+from core.reconnect import looks_offline
 from layout_profile import DEFAULT_LAYOUT
 
 
@@ -32,6 +37,8 @@ class Device:
         # 与本进程的预览线程共享同一把锁
         self.lock = lock if lock is not None else threading.Lock()
         self.timeout = timeout
+        # 最近一次截图是不是“设备不在了”（S8：Session 据此决定暂停等重连）
+        self.offline = False
 
     # ------------------------------------------------------------------
     def _log(self, message):
@@ -47,17 +54,24 @@ class Device:
 
     # ------------------------------------------------------------------
     def screencap(self):
-        """加锁截一帧（RGB，`(h, w, 3)`）；拿不到锁或失败都返回 None。"""
+        """加锁截一帧（RGB，`(h, w, 3)`）；拿不到锁或失败都返回 None。
+
+        `offline` 只在 adb 明说“设备不在了”时为真（见 `looks_offline`）：
+        锁超时、解码失败都只是这一次的事，仍按原来的失败计数处理。
+        """
         if not self.lock.acquire(timeout=self.timeout):
             self._log("等待 adb 锁超时，本轮跳过截图。")
             return None
         try:
-            return self.adb.screencap()
+            frame = self.adb.screencap()
         except AdbError as e:
+            self.offline = looks_offline(str(e))
             self._log(f"截图失败：{e}")
             return None
         finally:
             self.lock.release()
+        self.offline = False
+        return frame
 
     def tap(self, pos, name=""):
         """点击 (x, y)；`name` 只用于日志（“确定”“选项 B”）。"""

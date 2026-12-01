@@ -110,6 +110,21 @@ class AdbService:
         m = re.search(r"(\d+)", out)
         return int(m.group(1)) if m else None
 
+    def reconnect(self):
+        """重新握手一次（断线自愈用，S8）。
+
+        先试 `adb reconnect offline`——设备卡在 offline（USB 重新插拔、服务
+        刚重启、被另一台顶掉）时只有它能把设备拉回来；没有 offline 设备时
+        adb 会报错，这时再按 serial 重连一次。两条都失败就把 `AdbError` 抛给
+        调用方，由重连循环下一轮再试（这里不做任何等待）。
+        """
+        try:
+            self._run(["reconnect", "offline"])
+            return
+        except AdbError:
+            pass
+        self._run(self._device_args() + ["reconnect"])
+
     # ------------------------------------------------------------------
     # 截图与操作
     # ------------------------------------------------------------------

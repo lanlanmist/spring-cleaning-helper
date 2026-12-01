@@ -39,6 +39,12 @@ S7.8 起再多一样可选的 `cdp`：直接读 WebView 的 DOM 取题干与选�
 （`core/cdp.py`）。它只替换“题目从哪来”这一小段——判态、提交、判分、点击
 仍走 OCR 那套。CDP 只能更快，不能成为唯一通道：没开调试、端口打不通、
 DOM 结构变了都只是“这一次没取到”，当场回退 `vision.parse_page()`。
+
+S8 起多了**断线自愈**：截图失败不再一律算“这一轮失败”。`Device.offline`
+为真（adb 明说设备不在了）时挂起等重连——状态切“设备离线”，由注入的
+`Reconnector` 按 2s / 15s 的节奏问与重连，超过 `reconnect_timeout_min`
+才真停；回来就重建 CDP 通道，**当前题的现场原样保留**（`answer_ctx` 不动，
+已发的答案与已点的字母都不重来）。
 """
 
 import os
@@ -46,11 +52,12 @@ import re
 import threading
 import time
 
-from app_state import (STATE_GROUP_END, STATE_QUESTION, STATE_RESULT,
-                       STATE_SUBMITTED, STATE_UNKNOWN)
-from config import (AI_ANSWER_MAX_MISS, MAX_CONSECUTIVE_FAILURES,
-                    MAX_LONG_Q_SCROLLS, SAME_ROW_X, SAME_ROW_Y,
-                    SCROLL_SETTLE_S, WORD_FINISH, WORD_LOADING)
+from app_state import (STATE_GROUP_END, STATE_PAUSED_OFFLINE, STATE_QUESTION,
+                       STATE_RECONNECTING, STATE_RESULT, STATE_SUBMITTED,
+                       STATE_UNKNOWN)
+from config import (AI_ANSWER_MAX_MISS, DEFAULT_RECONNECT_TIMEOUT_MIN,
+                    MAX_CONSECUTIVE_FAILURES, MAX_LONG_Q_SCROLLS, SAME_ROW_X,
+                    SAME_ROW_Y, SCROLL_SETTLE_S, WORD_FINISH, WORD_LOADING)
 from core import cdp as cdp_channel
 from core import codeblock
 from core import state as page_state
@@ -58,6 +65,7 @@ from core.device import Device
 from core.exporter import split_question
 from core.hooks import (FRAME_OTHER, FRAME_QUESTION, FRAME_RESULT,
                         NULL_HOOKS, emit)
+from core.reconnect import Reconnector
 from core.vision import (Vision, normalize_answer, question_key,
                          result_fingerprint)
 from layout_profile import DEFAULT_LAYOUT
@@ -148,11 +156,13 @@ class Session:
                  device=None, clock=None, waiter=None, stop_event=None,
                  exporter=None, shot_saver=None, ready=None,
                  run_dir=None, shot_dir=None, clipboard=None,
-                 clipboard_write=None, flow=None, cdp=None):
+                 clipboard_write=None, flow=None, cdp=None,
+                 reconnector=None):
         self.cfg = config
         self.hooks = hooks if hooks is not None else NULL_HOOKS
         self.vision = Vision(hooks=self.hooks, ocr=ocr)
         self.answerer = answerer if answerer is not None else _no_answerer
+        self.adb = adb
         self.device = device if device is not None else Device(adb, self.hooks)
         self._clock = clock if clock is not None else time.monotonic
         self._waiter = waiter          # 测试注入；产品里用 stop_event.wait
@@ -183,6 +193,10 @@ class Session:
         # CDP 取题（S7.8）：None = 只走 OCR；外壳按 `supermode.data_source`
         # 决定注不注入。它只替换“题干与选项从哪来”，判态与判分仍走 OCR。
         self.cdp = cdp
+        # 断线自愈（S8）：注入的优先（测试用）；None 则第一次掉线时按
+        # `cfg.reconnect_timeout_min` 现造一个，造好就一直复用
+        self._given_reconnector = reconnector
+        self._built_reconnector = None
 
         # --- 跨轮现场（V3.4 散在 OCRApp 上的那几项） ---
         self.answer_ctx = None      # {"key", "answer", "clicked", "tapped", "miss"}
@@ -250,7 +264,7 @@ class Session:
         else:
             frame = self.device.screencap()
             if frame is None:
-                return False
+                return self._handle_device_lost()
             lines = self._ocr(frame)
         if not lines:
             self._log("OCR 识别失败或无内容。")
@@ -286,11 +300,103 @@ class Session:
         return False
 
     # ==================================================================
+    # 断线自愈（S8，功能 6b）：设备掉线就挂起，回来从当前题接着答
+    # ==================================================================
+    def _handle_device_lost(self):
+        """截图没拿到时问一句“是不是设备不在了”，按需挂起等重连。
+
+        返回 True = 等到了、设备已回来：这一轮不算失败，下一轮重新截一屏，
+        `answer_ctx` 原样保留，所以还在当前题上，已发的答案不重发。
+
+        返回 False = 确实拿不到屏：普通失败（锁超时、解码失败）照旧，
+        等超时或用户按停止也都交给 `run()` 的 `finally` 收尾。
+        """
+        if not getattr(self.device, "offline", False):
+            return False
+        reconnector = self._reconnector()
+        if reconnector is None:
+            return False                      # 没有 adb 句柄：退化成普通失败
+        self._set_state(STATE_PAUSED_OFFLINE)
+        self._log("截图拿不到：设备离线，暂停答题，等它回来（最多 %.0f 分钟）。"
+                  % (self._wait_minutes(reconnector)))
+        if not reconnector.wait_online():
+            if self.stop_event.is_set():
+                return False                  # 用户自己按的停止，收尾交给 run()
+            self._log("设备没能回来，本次任务停止；已记录的题目与截图都留在"
+                      "本次任务目录里。")
+            self.stop_event.set()
+            return False
+        self._rebuild_channel()
+        self._log("设备已回来，重新截一屏继续当前题"
+                  "（本题已发的答案与已点的字母都保留）。")
+        return True
+
+    def _reconnector(self):
+        """注入的优先；否则第一次真掉线时现造一个，之后一直复用。"""
+        if self._given_reconnector is not None:
+            # 注入的重连器（测试用）：把“试了第 n 次”的进度回调接上，
+            # 界面才显示得出“正在重连 (n)”
+            given = self._given_reconnector
+            if getattr(given, "on_attempt", None) is None and \
+                    hasattr(given, "on_attempt"):
+                given.on_attempt = self._note_reconnect
+            return given
+        if self.adb is None:
+            return None
+        if self._built_reconnector is None:
+            self._built_reconnector = Reconnector(
+                self.adb, self.hooks, clock=self._clock,
+                sleep=self._waiter, stop_event=self.stop_event,
+                timeout_s=self._wait_minutes() * 60.0,
+                on_attempt=self._note_reconnect)
+        return self._built_reconnector
+
+    def _wait_minutes(self, reconnector=None):
+        """最多等几分钟（日志文案与重连超时同源：界面上设的就是这个数）。"""
+        if reconnector is not None:
+            return float(getattr(reconnector, "timeout_s", 0.0)) / 60.0
+        minutes = getattr(self.cfg, "reconnect_timeout_min", 0) or 0
+        if minutes <= 0:
+            minutes = DEFAULT_RECONNECT_TIMEOUT_MIN
+        return float(minutes)
+
+    def _note_reconnect(self, count):
+        """重连每试一次报一次：状态切“正在重连”，计数供界面显示 (n)。"""
+        self.stats["reconnect"] = count
+        self._emit_stats()
+        self._set_state(STATE_RECONNECTING)
+
+    def _rebuild_channel(self):
+        """设备回来后：走 CDP 的先撤旧 forward 与连接再重开（失败只记日志）。"""
+        if self.cdp is None:
+            return
+        self._close_cdp()
+        reopen = getattr(self.cdp, "open", None)
+        if reopen is None:
+            return
+        try:
+            reopen()
+        except Exception as e:               # noqa: BLE001 —— 连不上就退回 OCR
+            self._log(f"设备回来后 CDP 重连失败（{e}），这一程改用 OCR 解析。")
+
+    def _set_state(self, state):
+        """只发状态、不打“页面状态：…”那行（离线/重连不是 OCR 判出来的）。"""
+        if state == self.state:
+            return False
+        prev, self.state = self.state, state
+        emit(self.hooks, "on_state", state, prev)
+        return True
+
+    # ==================================================================
     # 超能模式（S7.6）：编排交回来的那一屏 + 换卡/重进
     # ==================================================================
     def _enter_supermode(self):
         """`run()` 开头走一遍编排；成功则把那一屏排给第一轮。"""
         frame, lines = self.flow.open()
+        if frame is None and getattr(self.device, "offline", False):
+            # 掉线（S8）：不是“进不去”，等设备回来再进一次
+            if self._handle_device_lost():
+                frame, lines = self.flow.open()
         if frame is None:
             self._log("超能模式：没能进入答题页，本次运行结束。")
             return False
@@ -307,6 +413,9 @@ class Session:
         frame, lines = (self.flow.refresh() if refresh
                         else self.flow.next_quiz())
         if frame is None:
+            if getattr(self.device, "offline", False):
+                # 掉线（S8）：不是“没卡了”，等设备回来再由下一轮换卡
+                return self._handle_device_lost()
             self._log("超能模式：没有可继续的任务卡，本次运行结束。")
             self.stop_event.set()
             return False
