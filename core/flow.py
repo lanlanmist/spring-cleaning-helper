@@ -96,15 +96,42 @@ class SupermodeFlow(object):
     # 内部
     # ------------------------------------------------------------------
     def _turn(self, reason):
-        """换一张卡：离开当前练习 → 回仪表盘 → 读卡 → 挑卡 → 点进答题页。"""
+        """换一张卡：离开当前练习 → 回仪表盘 → 读卡 → 挑卡 → 点进答题页。
+
+        **先看再按**（S7.7 真机取证）：点「完成」之后 App 会**自己**跳到下一张卡
+        的第一题（组结束页的返回栈下面就是新卡的答题页）。这时既不能按返回、
+        也不能去仪表盘挑卡——按一次返回只是回到同一张新卡，`read` 读不到卡片，
+        整轮就被判成“没有可继续的任务卡”。所以先看一眼：这一屏已经是答题页，
+        就直接采纳它。
+        """
         if self.cards >= self.max_cards:
             self._log("超能模式：本次已进过 %d 张卡，不再换卡。" % self.cards)
             return None, []
+        frame, lines = self.spine.look()
+        if self._adopt_new_card(lines):
+            return frame, lines
         self._log("超能模式：%s，回仪表盘换一张卡。" % reason)
         _frame, lines = self._leave_quiz()
         if not lines:
             return None, []
+        if self._adopt_new_card(lines):
+            # 按返回之后 App 才跳的新卡：同一屏，不再去挑卡
+            return _frame, lines
         return self._enter_next(lines)
+
+    def _adopt_new_card(self, lines):
+        """这一屏若已经是答题页，就当作“App 自己换好了卡”：计一张、直接交回。
+
+        返回是否采纳。`quiz_page` 要求题型标签 + 进度，组结束页（“再来一组”）
+        判不出来，所以不会把“还没换卡”的那一屏误认成新卡。
+        """
+        kind = sm.quiz_page(lines)
+        if kind is None:
+            return False
+        self.cards += 1
+        self._log("超能模式：App 已自己进了下一张卡（%s %s/%s），直接用这一屏。"
+                  % (kind[0], kind[1], kind[2]))
+        return True
 
     def _leave_quiz(self):
         """离开练习页回到「我的任务」页；返回那页的 `(frame, lines)`。

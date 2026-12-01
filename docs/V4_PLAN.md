@@ -1285,6 +1285,44 @@ Spine 只把人送到答题页。
   ③ 判分页的「答案解析」区还没读（S7.4 挂账，等答案校验一起做）；④ 挂上 flow 之后的**真机整轮**
   （含点选项、提交、判分）还没跑，留给下一拍联调。
 
+**S7.7 真机整轮**（`v4-s7-supermode-round`，2026-12-01）：把 `_build/batch_regress.py`
+加 `--supermode`，按产品路径（QML 外壳 → 设备页 `connectTo` → OCR 预热 → `build_session`
+→ `Session.run()`）跑一整轮——验的正是 S7.6 没验的那条缝：**编排与答题的交界**。
+
+- **脚本怎么接**：`make_flow_factory(cfg, rec)` 返回 `(factory, built)`——工厂收 `device`、
+  用 `Spine(device, hooks=rec)` 建 `SupermodeFlow`，与 `AutomationModel._make_flow` 同一条
+  接线；`built` 留住建出来的那一个，报告直接读 `flow.cards / refreshes / max_refresh`：
+  换卡到底有没有发生，只看日志不够硬。`--supermode` 另外做两件事：打开 `params` 副本里的
+  `supermode.enabled`（仓库里默认关着，界面才决定开不开）、自动跳过段 B（`open()` 本身要
+  40s，两轮里几乎只够进答题页；叫停响应 S6b5 已有 0.2s 的证据）。
+- **首轮没过，摸出一条真缺陷**：5 题答完点「完成」→ 日志「本组已结束 → 回仪表盘换一张卡
+  → 按一次返回，离开练习页」→ **没有可继续的任务卡**，`flow.cards=1`。现场取证
+  （`_build/where_live.py`：只截图 + OCR + 打表，不点任何东西）显示手机停在 `判断题 1/5`
+  的**答题页**上——点「完成」之后 **App 自己就跳进了下一张卡的第一题**（组结束页的返回栈
+  下面就是新卡的答题页），我们多按的那一次返回把人送回了同一张新卡，`dashboard.read`
+  自然读不到卡片，整轮被判成“没有可继续的任务卡”。
+- **修法：先看再按，前后各判一次**（`core/flow.py`）：`_turn` 开头先 `spine.look()`，
+  `_adopt_new_card()` 若 `sm.quiz_page(lines)` 命中就 `cards += 1` 并把这一屏直接交回
+  `Session`（不按返回、不挑卡）；`_leave_quiz` 之后再判一次，兜“按返回之后 App 才跳”的
+  时序。`quiz_page` 要题型标签 + 进度，组结束页（「再来一组」）判不出来，所以不会把
+  “还没换卡”的那一屏误认成新卡。
+- **夹具跟着改**（`tests/test_flow.py`）：加 `END_LINES`（“本组答题已完成” + “再来一组”）、
+  `flow_pages_with_end()`（组结束页插在第 5 位，左半亮度 110，避免与既有页撞帧）、
+  `finish_group(device)`（只把 `device.index += 1`，模拟“手机走到组结束页”）。新增
+  `test_adopts_the_card_the_app_jumped_to`：`start=4` 直接站在答题页上，断言 `backs == 0`、
+  `taps == []`、`cards == 1`、日志含“App 已自己进了下一张卡”；两条老用例改从组结束页起跑。
+- 验收：**910 tests OK**（909 + 1）；真机整轮 `--questions 10 --supermode`，09:41:56 起、
+  09:46:35 收（**4m39s**）：`open()` 从桌面起（学习强行 → 信息技术部 → 我的任务 → 重点业务）
+  落 `单选题 1/5`；前 5 题 `question → result` 一路判分 → 点「完成」→ `group_end` → **换卡
+  21s**（日志「App 已自己进了下一张卡（单选题 1/5），直接用这一屏」）→ 后 5 题继续判分；
+  `flow.cards=2`、`refreshes=0/3`、点击 **34 次**、判分 **10 题**（我方 8 对 2 错，第 5 题
+  我方 C / 正确 D、第 7 题我方 A / 正确 C），导出 `screenshots/20261201_094207/`
+  （md 3252 B、xlsx 6507 B）。
+- 仍挂账：① CDP 取题通道还没接进答题链路（`data_source=cdp` 现在只影响提示文案），S7 的
+  “两条通道都能跑”还差 CDP 那半；② `app_name` / `package` 仍无界面入口（手改 `params.json`）；
+  ③ 判分页的「答案解析」区还没读；④ 组结束页上的「再来一组」这颗按钮一直没被点过
+  （`--questions 10` 走的是换卡这条路），要验得跑“一组 5 题答完就收”的形态。
+
 ### S8 断线自愈（功能 6b）
 
 - 状态机加 `PAUSED_OFFLINE / RECONNECTING`，UI 显示"设备离线，正在重连 (n)"
@@ -1739,7 +1777,14 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   交副本；**909 tests OK**；真机从桌面**起跑**：`open` 38.67s 落 `单选题 1/5`、`next_quiz` 16.69s
   换到另一张卡、`refresh` 17.25s、`go_home` 3 次返回；真机摸出两条缺陷（空 `package` 去启动桌面、
   换卡又点回同一张）均已修在根上
-- 之后：S8 断线自愈 → S9 打包发版
+- [x] **S7.7 真机整轮**（2026-12-01，`v4-s7-supermode-round`）：`_build/batch_regress.py`
+  加 `--supermode`（`make_flow_factory` 与产品同一条接线，报告读 `flow.cards/refreshes`）、
+  `_build/where_live.py` 现场取证；`core/flow.py` 改“先看再按、前后各判一次”
+  （`_adopt_new_card`）——真机摸出“点「完成」后 App 自己跳下一张卡”这条缺陷；`tests/test_flow.py`
+  加组结束页夹具与 `test_adopts_the_card_the_app_jumped_to`；**910 tests OK**；真机整轮
+  `--questions 10 --supermode` 4m39s：进卡 2 张、换卡 21s、判分 10 题（8 对 2 错）、
+  点击 34 次、`refreshes=0/3`
+- 之后：S7.8 CDP 取题接入（复跑同一套整轮）→ S8 断线自愈 → S9 打包发版
 
 ### 9.3 挂账不改
 

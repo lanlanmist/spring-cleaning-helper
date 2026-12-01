@@ -50,6 +50,28 @@ def flow_pages():
     ])
 
 
+# 组结束页：只有“本组完成 + 再来一组”，没有题型标签也没有 `1/5`——
+# 这正是 `Session` 判到 `group_end` 时手机上的那一屏。
+END_LINES = [(bx(300, 700, 780, 760), "本组答题已完成"),
+             (bx(380, 1900, 700, 1970), "再来一组")]
+
+
+def flow_pages_with_end():
+    """答题页之后再插一屏组结束页（亮度 110，不能与其它页撞帧）。
+
+    `next_quiz()` 的真实入口是这一屏，不是答题页：拿答题页当起点会把
+    “App 自己换卡”那条路测成“按返回换卡”。
+    """
+    pages = flow_pages()
+    pages.insert(5, make_pages([(110, END_LINES)])[0])
+    return pages
+
+
+def finish_group(device):
+    """模拟“答完一组”：手机从答题页走到组结束页（真机上是点「完成」）。"""
+    device.index += 1
+
+
 def build_flow(pages=None, start=0, config=None):
     """返回 (flow, spine, device)；返回键与点击都推进一页。"""
     pages = pages if pages is not None else flow_pages()
@@ -106,8 +128,9 @@ class OpenTest(unittest.TestCase):
 
 class NextQuizTest(unittest.TestCase):
     def test_leaves_by_back_and_exit_button(self):
-        flow, spine, device = build_flow()
+        flow, spine, device = build_flow(flow_pages_with_end())
         flow.open()
+        finish_group(device)             # 答完一组，手机停在组结束页
         before = len(device.taps)
         frame, lines = flow.next_quiz()
         self.assertIsNotNone(frame)
@@ -118,10 +141,25 @@ class NextQuizTest(unittest.TestCase):
         self.assertEqual(2, flow.cards)
         self.assertIn("本组结束，回仪表盘换一张卡", spine.logs.text())
 
+    def test_adopts_the_card_the_app_jumped_to(self):
+        """点「完成」后 App 自己进了下一张卡：不按返回、不挑卡，直接用这一屏。
+
+        真机取证（S7.7）：组结束页的返回栈下面就是新卡的答题页，多按一次
+        返回会回到同一张新卡，`read` 读不到卡片，整轮被判成“没有任务卡”。
+        """
+        flow, spine, device = build_flow(start=4)   # 已经站在答题页上
+        frame, lines = flow.next_quiz()
+        self.assertIsNotNone(frame)
+        self.assertEqual(0, len(spine.backs), "已在答题页就别再按返回")
+        self.assertEqual([], tap_names(device), "也别再去仪表盘挑卡")
+        self.assertEqual(1, flow.cards)
+        self.assertIn("App 已自己进了下一张卡", spine.logs.text())
+
     def test_does_not_reenter_the_card_just_left(self):
         """换卡要真的换一张：三张卡都 0 次时 `pick` 会一直回同一张。"""
-        flow, _spine, device = build_flow()
+        flow, _spine, device = build_flow(flow_pages_with_end())
         flow.open()
+        finish_group(device)
         flow.next_quiz()
         self.assertEqual("科技法规", tap_names(device)[-1])
 
