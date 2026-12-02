@@ -52,17 +52,22 @@ class AdbService:
                            "AdbWinApi.dll、AdbWinUsbApi.dll 复制到项目 adb/ 目录，"
                            "或将 adb 加入系统 PATH。")
 
-    def _run(self, args, binary=False):
-        """执行 adb 命令，返回 stdout（binary=True 时为 bytes，否则为 str）。"""
+    def _run(self, args, binary=False, timeout=None):
+        """执行 adb 命令，返回 stdout（binary=True 时为 bytes，否则为 str）。
+
+        `timeout` 不给就用全局 `ADB_TIMEOUT`；起跑日志里那些“拿不到就算了”的
+        查询（如读 App 显示名）会传一个更短的，免得拖慢启动。
+        """
         self.ensure_adb()
         cmd = [self.adb_path] + args
+        limit = ADB_TIMEOUT if timeout is None else timeout
         try:
             proc = subprocess.run(
-                cmd, capture_output=True, timeout=ADB_TIMEOUT,
+                cmd, capture_output=True, timeout=limit,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except subprocess.TimeoutExpired:
-            raise AdbError(f"adb 命令超时({ADB_TIMEOUT}s)：{' '.join(args[:3])}...")
+            raise AdbError(f"adb 命令超时({limit}s)：{' '.join(args[:3])}...")
         except OSError as e:
             raise AdbError(f"adb 无法执行：{e}")
 

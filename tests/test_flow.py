@@ -12,6 +12,7 @@
 """
 
 import unittest
+from unittest import mock
 
 from core import supermode as sm
 from core.flow import (DEFAULT_MAX_REFRESH, BACK_KEY, MAX_SKIPS,
@@ -115,6 +116,15 @@ class OpenTest(unittest.TestCase):
         self.assertIn("超能模式：启动 App（%s）" % flow.package,
                       spine.logs.text())
         self.assertIn("按「学习强行 → 信息技术部 → 我的任务」进入答题页",
+                      spine.logs.text())
+
+    def test_logs_the_app_name_when_the_device_gives_it(self):
+        """S14：设备侧读得到名字，就在包名前面把名字也念出来。"""
+        flow, spine, _device = build_flow()
+        with mock.patch("core.flow.appname.label_of",
+                        return_value="某某学习系统"):
+            flow.open()
+        self.assertIn("启动「某某学习系统」（%s）" % flow.package,
                       spine.logs.text())
 
     def test_gives_up_when_task_page_is_missing(self):

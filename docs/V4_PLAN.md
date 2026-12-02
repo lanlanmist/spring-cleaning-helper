@@ -1584,6 +1584,7 @@ Spine 只把人送到答题页。
 | `v4-s12-reroll` | 2026-12-02 | 178 文件（**S12 语义修订**：卡题不再把科目拉黑，改为**重进同一科目**——用户口径「后退一步再进入就是重新随机题目，所以第二次进入即使是相同科目也没问题」，真机取证 `_build/s12_live/_verify_reroll.py`：连着进 4 次 `研发陪练/LINUX` 拿到 4 道完全不同的题；`core/flow.py` 新增 `MAX_SKIPS=3` 与 `skips` 计数，`skip_subject()` 改走 `_restart_queue(prefer=当前科目)`（`token`/预算不动，已答的量不重算），同一科连跳 3 次才记进 `spent` 换别的科目，`next_quiz()` 每答完一组就清零计数（长科目不会被偶发卡题拉黑）；`core/session.py` 日志与说明改为“退出去重进一次换题”；`tests/test_flow.SkipSubjectTest` 由 3 条改 5 条：重进同科、连跳到上限才换科、答完一组清零、未进科目空跳、没得刷收工） | `_snapshots/v4-s12-reroll.zip`（3502.3 KB，sha256 `0bd76589…79b103`） | `v4-s12-reroll` | 验收：**1069 tests OK**（1067+2；仓内镜像 1065 OK + 1 类跳过）；真机 `_build/s12_live/_verify_skip.py`（46HDU19821003257）：LINUX 首屏「开发人员发现应用程序异常退出…」→ 第 1 次重进「ip 命令可替代 ifconfig…」→ 第 2 次重进「Linux 密码策略 /etc/pam.d/common-password…」→ 第 3 次放弃 LINUX 换 JAVA（token 2、预算 66）；前两次重进全程 token=1、预算 8、`spent` 为空 |
 | `v4-s12-reroll-b` | 2026-12-02 | 178 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机脚本 `_build/s12_live/_verify_reroll.py`（重新随机取证）与 `_verify_skip.py`（跳科目全链路）及两份结果 `.txt` 留在 `_build` 不进快照） | `_snapshots/v4-s12-reroll-b.zip`（3503.4 KB，sha256 `7edcb9a8…350cd0`） | `v4-s12-reroll-b` | 同上 |
 | `v4-s13-package-log` | 2026-12-02 | 178 文件（**日志不再念写死的应用名**：用户反馈「打开的 app 是依据包名，但实际应用并不一定真的叫『数智江南』」——起跑那句改成念包名 `超能模式：启动 App（com.jnbank.jnsg），按「…」进入答题页。`；`core/supermode.py` 删掉 `DEFAULT_APP_NAME`，`normalize_config` 不再产出 `app_name`，并把老 `params.json` 里的这个键摘掉（界面上本来就没有“应用名称”输入框，只有步骤链/包名/科目清单三个文本框），受管键由六个变五个；`core/flow.py` 的 `open()` 改念 `self.package`；`tests/test_flow.OpenTest`、`tests/test_supermode.ConfigTest`（新增 `test_legacy_app_name_is_dropped`）、`tests/test_qt_models` 断言跟着改） | `_snapshots/v4-s13-package-log.zip`（3504.0 KB，sha256 `cb167043…8b445d`） | `v4-s13-package-log` | 验收：**1070 tests OK**（1069+1；仓内镜像 1066 OK + 1 类跳过）；真机 `_build/s13_live/_verify_log.py`（46HDU19821003257）：起跑日志「超能模式：启动 App（com.jnbank.jnsg），按「学习强行 → 信息技术部 → 我的任务」进入答题页。」→「超能模式：只刷 [重点业务]、[科技法规]、[研发陪练]…」→ 进 `研发陪练/LINUX`（token 1、预算 8），全程日志里没有「数智江南」，`params.supermode` 键表已无 `app_name` |
+| `v4-s14-app-name` | 2026-12-02 | 180 文件（**日志额外念软件名，同样不写死**：用户要求「额外打印软件名（如果能获取到），但是不要写死」。设备侧没有现成的名字——`dumpsys package` / `pm dump` 只吐 `labelRes=0x7f120086`，于是新增 `core/appname.py`：① `pm dump` 里按 `dataDir` 认领属于本包的 `labelRes`（多条记录按出现次数投票，避开 launcher 的），② `pm path` 取 base.apk，③ 设备自带 `unzip -p` 只抠 `resources.arsc`（2.5MB，不拉上百 MB 的整包），④ 自写的最小资源表解析（全局字符串表 + 包/类型块 + zh-CN 优先）按资源 id 查出字符串；任何一步失败回空串，日志退回只念包名。`core/flow.py` 新增 `app_label()`（结果只算一次），起跑日志改成 `启动「名称」（包名）`；`adb_service._run()` 加 `timeout` 参数（这条链用 8s 短超时，别拖起跑）；新增 `tests/test_appname.py` 12 条（自拼 `resources.arsc` 夹具，不依赖真机）与 `test_flow` 的名字分支 1 条） | `_snapshots/v4-s14-app-name.zip`（3511.5 KB，sha256 `9d49dd8a…3c5bbd`） | `v4-s14-app-name` | 验收：**1083 tests OK**（1070+13）；真机 `_build/s13_live/_verify_log.py`（46HDU19821003257）：设备读名耗时 1.48s，日志「超能模式：启动「数智江南」（com.jnbank.jnsg），按「学习强行 → 信息技术部 → 我的任务」进入答题页。」，落到 `研发陪练/LINUX`（token 1、预算 8）；另按用户要求用 `tools/build.py --no-clean` 打了 onedir 成品供试跑 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -2002,6 +2003,24 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
      它们“清空时的默认值”。
   **1070 tests OK**（1069+1）；真机 `_build/s13_live/_verify_log.py`：起跑日志念
   `App（com.jnbank.jnsg）`，全程无「数智江南」，落到 `研发陪练/LINUX`（token 1、预算 8）
+- [x] **S14 日志额外念软件名（不写死）**（2026-12-02，`v4-s14-app-name`）：用户要求
+  「额外打印软件名（如果能获取到），但是不要写死」。设备侧**没有**现成名字可用：
+  `dumpsys package` / `pm dump` 只给资源 id（`labelRes=0x7f120086`），连
+  `dumpsys activity recents` / `dumpsys window` 里也没有解析后的标签；但这台机器的
+  `/system/bin/unzip` 在，于是走资源表自己解：
+  ① `pm dump <包名>` 里按 `dataDir=/data/user[ _de]/0/<包名>` 认领属于本包的
+     `labelRes`（同一份 dump 里夹着 launcher 的记录，按出现次数投票取多数）；
+  ② `pm path` 拿 base.apk，`exec-out unzip -p <apk> resources.arsc` 只抠 2.5MB 的
+     资源表（整包上百 MB，不拉）；
+  ③ `core/appname.py` 里的最小资源表解析：全局字符串表（UTF-8/UTF-16 池都认）+
+     包块/类型块 + 条目值，**zh-CN 优先、其次 default**，按 id 查出「数智江南」。
+  失败面全部兜住（没 unzip、split apk、表结构变了、超时 8s）→ 回空串，日志退回
+  只念包名，绝不挡起跑。`flow.app_label()` 结果只算一次。
+  **1083 tests OK**（1070+13；新增 `tests/test_appname.py` 12 条用自拼的
+  `resources.arsc` 夹具，不依赖真机）；真机读名 1.48s，日志
+  `超能模式：启动「数智江南」（com.jnbank.jnsg），按「…」进入答题页。`
+  随后按用户要求用 `tools/build.py --no-clean` 出 onedir 成品（`_build/dist/大扫除小助手/`）
+  供其亲手试跑。
 - 之后：S9 打包发版
 
 ### 9.3 挂账不改

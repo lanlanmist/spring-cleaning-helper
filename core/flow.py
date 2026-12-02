@@ -42,6 +42,7 @@ OCR 乱码这类原因会让 AI 始终读不懂，`AI_ANSWER_MAX_MISS` 一到原
   科目进卡时冻结的预算，跑满就换科目，换完清单里所有科目就收工。
 """
 
+from core import appname
 from core import subjects as subject_list
 from core import supermode as sm
 from core.dashboard import Dashboard
@@ -97,6 +98,7 @@ class SupermodeFlow(object):
 
         self.refreshes = 0         # 已用掉的重进次数
         self.cards = 0             # 已进过的答题页张数
+        self._app_label = None     # 设备侧读到的 App 显示名（读不到就是空串）
         self._last_key = ""        # 刚离开的那张卡（不筛选时换卡要避开它）
 
         # 当前科目（S11）：`token` 只在换科目时 +1，Session 的预算基线靠它；
@@ -125,6 +127,13 @@ class SupermodeFlow(object):
     def _log(self, message):
         emit(self.spine.hooks, "on_log", message)
 
+    def app_label(self):
+        """设备上读到的 App 显示名（S14）；读不到回空串，结果只算一次。"""
+        if self._app_label is None:
+            adb = getattr(getattr(self.spine, "device", None), "adb", None)
+            self._app_label = appname.label_of(adb, self.package)
+        return self._app_label
+
     def _log_subjects(self):
         """起跑时把清单念一遍：配错了不用等跑完才发现。"""
         if self.rules:
@@ -140,10 +149,14 @@ class SupermodeFlow(object):
     # ------------------------------------------------------------------
     def open(self):
         """从桌面走进答题页；返回那一屏 `(frame, lines)`，失败 `(None, [])`。"""
-        # 念包名不念应用名（S13）：App 是按包名启动的，换一套环境（不同银行/部门）
-        # 包名跟着换，写死的名字就会念错；下面这句和界面上的“包名”输入框对得上。
-        self._log("超能模式：启动 App（%s），按「%s」进入答题页。"
-                  % (self.package, " → ".join(self.steps)))
+        # 念包名，顺带念设备上读到的显示名（S13/S14）：App 是按包名启动的，名字
+        # 从设备的资源表里查，**不写死**——换个单位装的 App、包名和名字都会跟着变；
+        # 设备不给（没 unzip、还没跑过这个包…）就只念包名。
+        name = self.app_label()
+        self._log("超能模式：启动%s，按「%s」进入答题页。"
+                  % ("「%s」（%s）" % (name, self.package) if name
+                     else " App（%s）" % self.package,
+                     " → ".join(self.steps)))
         self._log_subjects()
         _frame, lines = self.dashboard.open(self.package)
         if not lines:
