@@ -256,7 +256,11 @@ def progress_text(row):
 #
 # 大类名要**被它自己的汇总行确认**才算数：页面标题「我的任务」也是纯标题行，
 # 但下面直接就是卡片；大类名下面紧跟的是「已练习 / 完成率」汇总（见 `cards`）。
-METRIC_WORDS = ("任务目标", "已练习", "超目标", "完成率")
+#
+# 第三列的列名会随进度变：没做完是「距目标」，做多了是「超目标」。两个都认，
+# 「超目标」还兼作达标证据（见 `Card.finished`）——真机 2026-12-02 那屏
+# 「重点业务」就是靠它确认“已经超了 6 题”。
+METRIC_WORDS = ("任务目标", "已练习", "距目标", "超目标", "完成率")
 METRIC_ROW_GAP = 300
 # 大类名与它最后一行子科目之间隔着 6 行子科目（LINUX…SQL），实测 ~1700px；
 # 这个数只用来防“隔了一个章节还挂在前一个大类名下”，不必抠得很紧。
@@ -282,6 +286,8 @@ class Card(object):
     target: Optional[int] = None
     practiced: Optional[int] = None
     rate: Optional[float] = None
+    gap: Optional[int] = None       # 第三列：距目标（没做完）或超目标（做多了）
+    over: bool = False              # 第三列的列名是「超目标」
     items: List[Tuple[object, str]] = field(default_factory=list)
     group: str = ""
 
@@ -291,6 +297,35 @@ class Card(object):
         if self.practiced is None or self.target is None:
             return None
         return max(0, self.target - self.practiced)
+
+    @property
+    def finished(self):
+        """这张卡算不算已经做完（S15）。三条证据任意一条成立就算：
+
+        1. 已练习 ≥ 任务目标——最直接的一条；
+        2. 完成率 ≥ 100%——表头切坏、已练习没读到时用它兜底；
+        3. 第三列写着「超目标」且大于 0——这一列本身就是“做多了”。
+
+        只认一条会把 OCR 的排版差异算成“没做完”，真机 2026-12-02 就是
+        这样把已经 112% 的「重点业务」又刷了一遍。
+        """
+        if self.practiced is not None and self.target is not None \
+                and self.practiced >= self.target:
+            return True
+        if self.rate is not None and self.rate >= 100.0:
+            return True
+        return self.over and bool(self.gap)
+
+    def finish_note(self):
+        """日志用：达标依据。"""
+        if self.target is not None and self.practiced is not None:
+            note = "已练习 %d / 目标 %d" % (self.practiced, self.target)
+            if self.rate is not None:
+                note += "，完成率 %.1f%%" % self.rate
+            return note
+        if self.rate is not None:
+            return "完成率 %.1f%%" % self.rate
+        return "超目标 %d" % self.gap
 
     def label(self):
         """日志用：`研发陪练/LINUX`、`科技法规`。"""
@@ -308,14 +343,33 @@ class Card(object):
 
 
 def _metric_headers(items):
-    """表头行 → `[(中心 x, 列名)]`；命中不足两列就返回空（那是正文不是表头）。"""
+    """表头行 → `[(中心 x, 列名)]`；命中不足两列就返回空（那是正文不是表头）。
+
+    一个框里挤了多个列名时（真机 2026-12-02 把「任务目标．已练习」读成一格，
+    另一格是「超目标．完成率」），按字宽把这格切开、各自估算中心——不切的话
+    每格只能命中第一个词，「已练习」整列凭空消失，下面的数值就会串列（50 被
+    56 盖掉，读成“目标 56 / 已练习 ?”，于是这张已经 112% 的卡又被选去刷）。
+    """
     headers = []
     for box, text in items:
         blob = normalize(text)
+        if not blob:
+            continue
+        hits = []
         for word in METRIC_WORDS:
-            if normalize(word) in blob:
-                headers.append((box_center(box)[0], word))
-                break
+            at = blob.find(word)
+            if at >= 0:
+                hits.append((at, word))
+        if not hits:
+            continue
+        hits.sort()
+        if len(hits) == 1:
+            headers.append((box_center(box)[0], hits[0][1]))
+            continue
+        x0, _y0, x1, _y1 = box_span(box)
+        width = x1 - x0
+        for at, word in hits:
+            headers.append((x0 + width * (at + len(word) / 2.0) / len(blob), word))
     return headers if len(headers) >= 2 else []
 
 
@@ -364,7 +418,7 @@ def _plain_title(items):
     joined = " ".join(parts)
     joined = PROGRESS_RE.split(joined)[0]
     joined = PERCENT_RE.split(joined)[0]
-    for word in ("完成率", "已练习", "任务目标", "超目标") + ACTION_WORDS:
+    for word in ("完成率", "已练习", "任务目标", "距目标", "超目标") + ACTION_WORDS:
         joined = joined.replace(word, " ")
     return joined.strip(" >＞»›·|-_")
 
@@ -376,6 +430,51 @@ def _rate_of(items):
         if hit:
             return float(hit.group(1))
     return None
+
+
+def _read_metrics(card, headers, items):
+    """数值行 → `target` / `practiced` / `gap` / `rate`（S15）。
+
+    先按表头列对位；OCR 把表头并成一格时（真机 2026-12-02：`任务目标．已练习`
+    一格、`超目标．完成率` 一格），「已练习」那一列可能整列丢失，50 和 56 就都
+    落到「任务目标」上（56 把 50 盖掉）。这时按 x 顺序兜底：第一格任务目标、
+    第二格已练习、第三格缺口——这三列在顶级卡上是固定排布。
+
+    完成率不看列名：卡片数值行里出现的百分比就是它（列名读丢的时候尤其要认）。
+    """
+    numbers = []
+    percent = None
+    for box, text in items:
+        blob = normalize(text)
+        hit = PERCENT_RE.search(blob)
+        if hit:
+            if percent is None:
+                percent = float(hit.group(1))
+            continue
+        if INT_RE.match(blob):
+            numbers.append((box_center(box)[0], int(blob)))
+    numbers.sort()
+    columns = set(name for _x, name in headers)
+    for x, value in numbers:
+        column = _nearest_header(headers, x)
+        if column == "任务目标":
+            card.target = value
+        elif column == "已练习":
+            card.practiced = value
+        elif column in ("距目标", "超目标"):
+            card.gap = value
+            card.over = column == "超目标"
+    if len(numbers) >= 2 and card.practiced is None \
+            and ("任务目标" not in columns or "已练习" not in columns):
+        # 表头缺了「任务目标」或「已练习」：两列以上的数字只能按从左到右认。
+        # 两列都在时**不许**这么猜——那种情况多半是「已练习」那格没认出来，
+        # 猜下去就会把「距目标 8」当成本科已练了 8 题。
+        card.target = numbers[0][1]
+        card.practiced = numbers[1][1]
+        if len(numbers) > 2:
+            card.gap = numbers[2][1]
+    if percent is not None and card.rate is None:
+        card.rate = percent
 
 
 def _bare_title(row):
@@ -496,20 +595,7 @@ def cards(lines, row_gap=SAME_ROW_Y, metric_gap=METRIC_ROW_GAP,
             continue
         if not headers or header_y is None or row.y - header_y > metric_gap:
             continue
-        for box, text in row.items:
-            blob = normalize(text)
-            column = _nearest_header(headers, box_center(box)[0])
-            percent = PERCENT_RE.search(blob)
-            if percent:
-                if column == "完成率":
-                    current.rate = float(percent.group(1))
-                continue
-            if not INT_RE.match(blob):
-                continue
-            if column == "任务目标":
-                current.target = int(blob)
-            elif column == "已练习":
-                current.practiced = int(blob)
+        _read_metrics(current, headers, row.items)
     return out
 
 

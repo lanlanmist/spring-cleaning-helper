@@ -330,6 +330,108 @@ class CardsTest(unittest.TestCase):
         self.assertNotIn("研发陪练", [card.title for card in got])
 
 
+class LiveCards20261202Test(unittest.TestCase):
+    """2026-12-02 真机那一屏：「重点业务」的表头被 OCR 并成了两格。
+
+        重点业务            前往答题>
+        任务目标．已练习   超目标．完成率        ← 两格，不是四格
+        50        56        112.00%              ← 超目标那个 6 这次没认出来
+
+    旧实现每格只认第一个指标词，「已练习」整列就消失了：50 和 56 都被对到
+    「任务目标」上、56 把 50 盖掉，日志写成“重点业务 56 / ?”，于是这张已经
+    112% 的卡又被选去刷了一遍（用户 2026-12-02 反馈）。S15 起按字宽把并格的
+    表头切回去，数值行还有“从左到右”的兜底。
+
+    行是 `_build/s14_live/_probe_cards.txt` 里的真机 OCR 原文与中心点（1080×2310），
+    并格的表头按真实宽度 ~300px 建框——切分靠的就是这个宽度。
+    """
+
+    ROWS = [
+        (261, 193, "我的任务", 20),
+        (168, 858, "风险传导", 20),
+        (913, 858, "前往答题>", 20),
+        (369, 982, "任务目标", 20),
+        (530, 982, "已练习", 20),
+        (698, 982, "距目标", 20),
+        (858, 982, "完成率", 20),
+        (314, 1050, "20", 20),
+        (498, 1049, "0", 20),
+        (674, 1050, "20", 20),
+        (882, 1050, "0.00%", 20),
+        (168, 1233, "重点业务", 20),
+        (914, 1232, "前往答题>", 20),
+        (434, 1355, "任务目标．已练习", 300),
+        (773, 1356, "超目标．完成率", 300),
+        (315, 1425, "50", 20),
+        (510, 1424, "56", 20),
+        (908, 1425, "112.00%", 20),
+        (168, 1607, "科技法规", 20),
+        (913, 1606, "前往答题>", 20),
+        (354, 1729, "任务目标", 20),
+        (530, 1730, "已练习", 20),
+        (692, 1730, "超目标", 20),
+        (852, 1730, "完成率", 20),
+        (315, 1799, "50", 20),
+        (510, 1800, "92", 20),
+        (909, 1800, "184.00%", 20),
+    ]
+
+    def lines(self, patch=None):
+        """`patch` 按中心点换掉某几行的 (文本, 宽度)，用来造“表头缺列”的变体。"""
+        patch = patch or {}
+        out = []
+        for cx, cy, text, width in self.ROWS:
+            text, width = patch.get((cx, cy), (text, width))
+            out.append((box(cx - width // 2, cy - 5, cx + width // 2, cy + 5), text))
+        return out
+
+    def test_merged_header_still_reads_both_numbers(self):
+        _risk, light, _rules = sm.cards(self.lines())
+        self.assertEqual((light.target, light.practiced, light.rate),
+                         (50, 56, 112.0))
+        self.assertEqual(light.summary(), "重点业务 50/56 112.0%")
+
+    def test_other_cards_on_the_same_screen_are_untouched(self):
+        risk, _light, rules = sm.cards(self.lines())
+        self.assertEqual((risk.target, risk.practiced, risk.rate,
+                          risk.gap, risk.over), (20, 0, 0.0, 20, False))
+        self.assertEqual((rules.target, rules.practiced, rules.rate),
+                         (50, 92, 184.0))
+
+    def test_over_target_counts_as_finished(self):
+        _risk, light, rules = sm.cards(self.lines())
+        self.assertTrue(light.finished)
+        self.assertEqual(light.finish_note(), "已练习 56 / 目标 50，完成率 112.0%")
+        self.assertTrue(rules.finished)
+
+    def test_missing_practiced_column_falls_back_to_number_order(self):
+        """表头把「已练习」整列读丢时，50/56 按从左到右认——旧实现就死在这一步。"""
+        patch = {(434, 1355): ("任务目标", 20), (773, 1356): ("超目标", 20)}
+        light = sm.cards(self.lines(patch))[1]
+        self.assertEqual((light.target, light.practiced, light.rate),
+                         (50, 56, 112.0))
+
+    def test_missing_number_is_not_guessed_from_the_gap(self):
+        """两列都在、只是「已练习」那格没认出来：不能把「距目标 8」当已练习。"""
+        card = sm.Card(title="X", y=0)
+        headers = [(369.0, "任务目标"), (530.0, "已练习"),
+                   (698.0, "距目标"), (858.0, "完成率")]
+        items = [(box(304, 1045, 324, 1055), "50"),
+                 (box(664, 1045, 684, 1055), "8"),
+                 (box(872, 1045, 892, 1055), "16.00%")]
+        sm._read_metrics(card, headers, items)
+        self.assertEqual((card.target, card.practiced, card.rate, card.gap),
+                         (50, None, 16.0, 8))
+
+    def test_rate_or_over_target_alone_can_prove_finished(self):
+        """三条证据互相兜底：只剩完成率、或只剩「超目标」也能判达标。"""
+        self.assertTrue(sm.Card(title="A", y=1, rate=112.0).finished)
+        self.assertTrue(sm.Card(title="B", y=2, target=50, practiced=48,
+                                gap=2, over=True).finished)
+        self.assertFalse(sm.Card(title="C", y=3, target=50, practiced=48,
+                                 rate=96.0).finished)
+
+
 class GroupCardsTest(unittest.TestCase):
     """S11：2026-12-02 真机那一屏（`screenPNG/2026.12.02-raw`）的卡片层。
 
@@ -390,11 +492,26 @@ class GroupCardsTest(unittest.TestCase):
     ]
 
     def lines(self, practiced=92):
-        """`practiced` 换掉科技法规的已练习数（42 就是“还差 8 题”的形态）。"""
+        """`practiced` 换掉科技法规的已练习数，第三列与完成率跟着它一起变。
+
+        真机上没做完时第三列是「距目标 8」，做多了是「超目标 42」，完成率
+        按 已练习/目标 算。夹具必须三处一起改——只改数字会造出“已练习 42
+        却 184%”这种真机上不存在的组合，而 S15 起达标判定会同时看完成率。
+        """
+        done = int(practiced)
+        gap_word = "超目标" if done >= 50 else "距目标"
+        gap = str(abs(done - 50))
+        rate = "%.2f%%" % (done * 100.0 / 50)
         out = []
         for cx, cy, text in self.ROWS:
             if text == "92":
-                text = str(practiced)
+                text = str(done)
+            elif text == "超目标":
+                text = gap_word
+            elif text == "42":
+                text = gap
+            elif text == "184.00%":
+                text = rate
             out.append((box(cx - 10, cy - 5, cx + 10, cy + 5), text))
         return out
 

@@ -268,14 +268,16 @@ class SupermodeFlow(object):
         key = self._key(card)
         if key in self.spent or key in self.done:
             return False
+        if card.finished:
+            # 达标有三条证据（已练习≥目标 / 完成率≥100% / 超目标>0）：真机上
+            # 表头被 OCR 并格时前两条里的数字可能缺一个，后两条还能兜住。
+            self.done.add(key)
+            self._log("超能模式：「%s」已达标（%s），跳过。"
+                      % (card.label(), card.finish_note()))
+            return False
         if card.target is None:
             self.done.add(key)
             self._log("超能模式：「%s」读不到任务目标，跳过。" % card.label())
-            return False
-        if card.practiced is not None and card.practiced >= card.target:
-            self.done.add(key)
-            self._log("超能模式：「%s」已达标（已练习 %d / 目标 %d），跳过。"
-                      % (card.label(), card.practiced, card.target))
             return False
         return True
 

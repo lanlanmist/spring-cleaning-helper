@@ -19,7 +19,7 @@ from core.flow import (DEFAULT_MAX_REFRESH, BACK_KEY, MAX_SKIPS,
                        SupermodeFlow)
 from tests.test_dashboard import SHELL, PACKAGE, step_page
 from tests.test_spine import build, make_pages
-from tests.test_supermode import CardsTest, GroupCardsTest
+from tests.test_supermode import CardsTest, GroupCardsTest, LiveCards20261202Test
 
 CFG = {"enabled": True, "package": PACKAGE,
        "steps": [{"find": "学习强行"}, {"find": "信息技术部"},
@@ -331,7 +331,21 @@ class SubjectTest(unittest.TestCase):
         flow, spine, _device = build_flow(start=3, config=S11_CFG)
         picked = flow._choose(sm.cards(s11_lines(practiced="92")))
         self.assertEqual("研发陪练/LINUX", picked.label())
-        self.assertIn("「科技法规」已达标（已练习 92 / 目标 50），跳过",
+        # S15：达标日志把三条证据都写出来，省得下回再猜“凭什么叫达标”
+        self.assertIn("「科技法规」已达标（已练习 92 / 目标 50，完成率 184.0%），跳过",
+                      spine.logs.text())
+
+    def test_over_target_card_is_skipped_with_its_evidence(self):
+        """S15：重点业务 50/56（112%）不该再进。
+
+        旧实现把并了格的表头读成“目标 56 / 已练习 ?”，只靠“已练习≥目标”
+        判达标，于是这张超额 6 题的卡又被选去刷了一遍（用户 2026-12-02 反馈）。
+        """
+        flow, spine, _device = build_flow(
+            start=3, config=dict(CFG, subjects="[重点业务]"))
+        found = sm.cards(LiveCards20261202Test().lines())
+        self.assertIsNone(flow._choose(found))
+        self.assertIn("「重点业务」已达标（已练习 56 / 目标 50，完成率 112.0%），跳过",
                       spine.logs.text())
 
     def test_group_without_children_takes_every_subject(self):

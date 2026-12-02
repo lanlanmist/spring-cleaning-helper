@@ -1586,6 +1586,7 @@ Spine 只把人送到答题页。
 | `v4-s13-package-log` | 2026-12-02 | 178 文件（**日志不再念写死的应用名**：用户反馈「打开的 app 是依据包名，但实际应用并不一定真的叫『数智江南』」——起跑那句改成念包名 `超能模式：启动 App（com.jnbank.jnsg），按「…」进入答题页。`；`core/supermode.py` 删掉 `DEFAULT_APP_NAME`，`normalize_config` 不再产出 `app_name`，并把老 `params.json` 里的这个键摘掉（界面上本来就没有“应用名称”输入框，只有步骤链/包名/科目清单三个文本框），受管键由六个变五个；`core/flow.py` 的 `open()` 改念 `self.package`；`tests/test_flow.OpenTest`、`tests/test_supermode.ConfigTest`（新增 `test_legacy_app_name_is_dropped`）、`tests/test_qt_models` 断言跟着改） | `_snapshots/v4-s13-package-log.zip`（3504.0 KB，sha256 `cb167043…8b445d`） | `v4-s13-package-log` | 验收：**1070 tests OK**（1069+1；仓内镜像 1066 OK + 1 类跳过）；真机 `_build/s13_live/_verify_log.py`（46HDU19821003257）：起跑日志「超能模式：启动 App（com.jnbank.jnsg），按「学习强行 → 信息技术部 → 我的任务」进入答题页。」→「超能模式：只刷 [重点业务]、[科技法规]、[研发陪练]…」→ 进 `研发陪练/LINUX`（token 1、预算 8），全程日志里没有「数智江南」，`params.supermode` 键表已无 `app_name` |
 | `v4-s14-app-name` | 2026-12-02 | 180 文件（**日志额外念软件名，同样不写死**：用户要求「额外打印软件名（如果能获取到），但是不要写死」。设备侧没有现成的名字——`dumpsys package` / `pm dump` 只吐 `labelRes=0x7f120086`，于是新增 `core/appname.py`：① `pm dump` 里按 `dataDir` 认领属于本包的 `labelRes`（多条记录按出现次数投票，避开 launcher 的），② `pm path` 取 base.apk，③ 设备自带 `unzip -p` 只抠 `resources.arsc`（2.5MB，不拉上百 MB 的整包），④ 自写的最小资源表解析（全局字符串表 + 包/类型块 + zh-CN 优先）按资源 id 查出字符串；任何一步失败回空串，日志退回只念包名。`core/flow.py` 新增 `app_label()`（结果只算一次），起跑日志改成 `启动「名称」（包名）`；`adb_service._run()` 加 `timeout` 参数（这条链用 8s 短超时，别拖起跑）；新增 `tests/test_appname.py` 12 条（自拼 `resources.arsc` 夹具，不依赖真机）与 `test_flow` 的名字分支 1 条） | `_snapshots/v4-s14-app-name.zip`（3511.5 KB，sha256 `9d49dd8a…3c5bbd`） | `v4-s14-app-name` | 验收：**1083 tests OK**（1070+13）；真机 `_build/s13_live/_verify_log.py`（46HDU19821003257）：设备读名耗时 1.48s，日志「超能模式：启动「数智江南」（com.jnbank.jnsg），按「学习强行 → 信息技术部 → 我的任务」进入答题页。」，落到 `研发陪练/LINUX`（token 1、预算 8）；另按用户要求用 `tools/build.py --no-clean` 打了 onedir 成品供试跑 |
 | `v4-s14-app-name-b` | 2026-12-02 | 180 文件（**补自检 + 成品验证**：`main.py` 的 `--self-check` 加 `_self_check_app_name()`——连上手机就先跑一遍“读 App 名”这条链并打印 `[自检] App 名：数智江南（com.jnbank.jnsg）`，读不到只提示不判失败；冻结版因此能自证资源表解析没被 PyInstaller 漏掉。代码同上行 + 这一段） | `_snapshots/v4-s14-app-name-b.zip`（3513.3 KB，sha256 `8a70d421…5a8df2`） | `v4-s14-app-name-b` | 验收：源码版 **1083 tests OK**；`tools/build.py --no-clean` 两轮均通过（构建 191.4s → 108.2s，目录 **584.0MB**、exe 7.8MB），冻结版 `--self-check` 打印「App 名：数智江南（com.jnbank.jnsg）」并「结果：通过」，QML 载入 +2.1s；成品目录 `_build/dist/大扫除小助手/` |
+| `v4-s15-card-columns` | 2026-12-02 | 180 文件（S15：**超目标的卡不再被当成没做完**——用户反馈「2 次识别都是重点业务识别不出来……我用打包成品运行的，日志是 `重点业务 56 / ?`，所以去刷重点业务了」，而那一屏实际是 `任务目标 50 / 已练习 56 / 超目标 6 / 112.00%`；真机 `_build/s14_live/_probe_cards.py` 把 OCR 行摊开：这张卡表头被并成 `任务目标．已练习`（中心 x=434）与 `超目标．完成率`（x=773）两格，旧 `_metric_headers` 每格只取第一个指标词 → 「已练习」整列消失、50 与 56 都对到「任务目标」、56 盖掉 50。`core/supermode.py`：`METRIC_WORDS` 加「距目标」、`_metric_headers` 一格里命中多个列名时按字宽切框各估中心、新增 `_read_metrics()`（先按列对位，表头确实缺列才按 x 顺序兜底，两列都在时不许猜，免得把「距目标 8」当已练习）、`Card` 加 `gap`/`over`/`finished`/`finish_note()`（达标三条证据：已练习≥目标 / 完成率≥100% / 超目标>0）；`core/flow.py` 的 `_needs` 改用 `card.finished`，达标日志写全依据；`tests/test_supermode.py` 新增 `LiveCards20261202Test` 6 条复刻这一屏、修 `GroupCardsTest.lines()` 夹具（原来只换数字、完成率恒 184%），`tests/test_flow.py` 新增 1 条 + 改 2 条断言；真机脚本 `_build/s15_live/_verify_over_target.py` 与 `_probe_cards.py` 取证留在 `_build` 不进快照；`docs` §9.2 补勾） | `_snapshots/v4-s15-card-columns.zip`（3518.2 KB，sha256 `8c8e0e1d…38b845`） | `v4-s15-card-columns` | 验收：**1096 tests OK**；真机 `_build/s15_live/_verify_over_target.py`：`读到 3 张任务卡：风险传导 20/0 0.0%；重点业务 50/56 112.0%；科技法规 50/92 184.0%` → 两张超标的都「已达标（…，完成率 112.0% / 184.0%），跳过」→ 进 `研发陪练/LINUX`（60/53，预算 8），四项断言全过；另按用户习惯重打 onedir 成品（`tools/build.py --no-clean`，116.7s / 目录 584.0MB，自检与 QML 两关均过） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -2028,6 +2029,31 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   两轮构建均通过（191.4s → 108.2s，目录 584.0MB / exe 7.8MB），QML 载入 +2.1s；
   试跑只需双击 `_build/dist/大扫除小助手/大扫除小助手.exe`，旁挂的 `adb/`、
   `models/rapid/`、`params.json` 都在同级目录里。
+- [x] **S15 超目标的卡不再被当成没做完**（2026-12-02，`v4-s15-card-columns`）：用户反馈
+  「2 次识别都是重点业务识别不出来……我用打包成品运行的，日志是 `重点业务 56 / ?`，
+  所以去刷重点业务了」，而那一屏实际是 `任务目标 50 / 已练习 56 / 超目标 6 / 112.00%`。
+  真机取证（`_build/s14_live/_probe_cards.py`，46HDU19821003257）把 OCR 行摊开：这张卡的
+  表头被并成两格——`任务目标．已练习`（中心 x=434）与 `超目标．完成率`（x=773）。旧
+  `_metric_headers` 每格只取第一个指标词，「已练习」整列就此消失：50 与 56 都被对到
+  「任务目标」上、56 盖掉 50，日志写成“重点业务 56 / ?”，而 `_needs` 见“目标有、已练习空”
+  就当没做完。据此：
+  ① `_metric_headers` 一格里命中多个列名时按字宽把框切开（各词中心按字符占比估算）：
+     50 → 任务目标、56 → 已练习、112% → 完成率；
+  ② 数值行改走 `_read_metrics`：先按列对位；表头仍缺「已练习」时按 x 顺序兜底（第一格
+     任务目标、第二格已练习、第三格缺口）；百分比不再要求列名是「完成率」；
+  ③ `METRIC_WORDS` 补「距目标」（没做完时第三列就是它），新增 `Card.gap/over` 与
+     `Card.finished`——达标三条证据：已练习≥目标 / 完成率≥100% / 超目标>0；`flow._needs`
+     改用它，达标日志把依据写全。旧实现只认第一条。
+  夹具顺手修正：`GroupCardsTest.lines(practiced=…)` 原来只换数字、完成率恒为 184%，
+  会造出“已练习 42 却 184%”这种真机上不存在的组合；现在第三列（距目标/超目标）与完成率
+  跟着 practiced 一起变。
+  **1096 tests OK**（新增 `LiveCards20261202Test` 6 条复刻这一屏、`SubjectTest`
+  1 条“重点业务 56/50 112% 不再被选中”）；真机 `_build/s15_live/_verify_over_target.py`：
+  `读到 3 张任务卡：风险传导 20/0 0.0%；重点业务 50/56 112.0%；科技法规 50/92 184.0%`
+  → 两张超标的都「已达标（…，完成率 112.0% / 184.0%），跳过」→ 进 `研发陪练/LINUX`
+  （60/53，预算 8），结论通过。另按用户习惯重打 onedir 成品（`tools/build.py --no-clean`，
+  116.7s / 目录 584.0MB，自检与 QML 两关均过），双击
+  `_build/dist/大扫除小助手/大扫除小助手.exe` 即可复测。
 - 之后：S9 打包发版
 
 ### 9.3 挂账不改
