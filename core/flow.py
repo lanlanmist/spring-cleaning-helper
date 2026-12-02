@@ -140,8 +140,10 @@ class SupermodeFlow(object):
     # ------------------------------------------------------------------
     def open(self):
         """从桌面走进答题页；返回那一屏 `(frame, lines)`，失败 `(None, [])`。"""
-        self._log("超能模式：启动「%s」，按「%s」进入答题页。"
-                  % (self.config.get("app_name", ""), " → ".join(self.steps)))
+        # 念包名不念应用名（S13）：App 是按包名启动的，换一套环境（不同银行/部门）
+        # 包名跟着换，写死的名字就会念错；下面这句和界面上的“包名”输入框对得上。
+        self._log("超能模式：启动 App（%s），按「%s」进入答题页。"
+                  % (self.package, " → ".join(self.steps)))
         self._log_subjects()
         _frame, lines = self.dashboard.open(self.package)
         if not lines:

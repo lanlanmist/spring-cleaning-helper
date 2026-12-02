@@ -234,7 +234,7 @@ class ParamsModelTest(ModelTestCase):
     # ------------------------------------------------------------------
     def test_supermode_defaults_when_section_is_missing(self):
         model = self.make()
-        # S10：默认就开着超能模式、走 CDP、包名用默认（数智江南）
+        # S10：默认就开着超能模式、走 CDP、包名用默认那个
         self.assertTrue(model.supermodeEnabled)
         self.assertEqual(model.supermodeSteps,
                          ["学习强行", "信息技术部", "我的任务"])
@@ -248,7 +248,7 @@ class ParamsModelTest(ModelTestCase):
 
     def test_supermode_loads_and_keeps_unmanaged_keys(self):
         """`expand_depth` / `max_refresh` 是 S7.6 的键，模型不许抹掉。"""
-        section = {"enabled": True, "app_name": "数智江南",
+        section = {"enabled": True, "app_name": "老文件里的名字",
                    "package": "cn.jn", "data_source": "cdp",
                    "steps": [{"find": "A"}, {"find": "B"}],
                    "expand_depth": 2, "max_refresh": 3}
@@ -263,7 +263,8 @@ class ParamsModelTest(ModelTestCase):
         self.assertEqual(data["expand_depth"], 2)
         self.assertEqual(data["max_refresh"], 3)
         self.assertEqual(data["package"], "cn.jn")
-        self.assertEqual(data["app_name"], "数智江南")
+        # S13：老键随落盘一起清掉，日志不会再念它
+        self.assertNotIn("app_name", data)
 
     def test_supermode_edits_round_trip(self):
         model = self.make()

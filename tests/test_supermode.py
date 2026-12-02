@@ -643,9 +643,10 @@ class ConfigTest(unittest.TestCase):
     def test_missing_section_gets_defaults(self):
         for raw in (None, {}, "nope", []):
             got = sm.normalize_config(raw)
-            # S10：默认就开着超能模式、走 CDP、包名用默认（数智江南）
+            # S10：默认就开着超能模式、走 CDP、包名用默认那个
             self.assertTrue(got["enabled"])
-            self.assertEqual(got["app_name"], "数智江南")
+            # S13：应用名不再是配置项（日志念包名）
+            self.assertNotIn("app_name", got)
             self.assertEqual(got["package"], sm.DEFAULT_PACKAGE)
             self.assertEqual([step["find"] for step in got["steps"]],
                              list(sm.DEFAULT_STEPS))
@@ -704,10 +705,14 @@ class ConfigTest(unittest.TestCase):
         self.assertFalse(sm.normalize_config({"enabled": "no"})["enabled"])
         # 认不出的值回默认（S10 起默认开着）
         self.assertTrue(sm.normalize_config({"enabled": "whatever"})["enabled"])
-        self.assertEqual(sm.normalize_config({"app_name": "  "})["app_name"],
-                         "数智江南")
         self.assertEqual(sm.normalize_config({"package": " cn.x "})["package"],
                          "cn.x")
+
+    def test_legacy_app_name_is_dropped(self):
+        """老 params.json 里的 `app_name`（S13 前写死的应用名）不再往下带。"""
+        got = sm.normalize_config({"app_name": "某个软件名", "package": "cn.x"})
+        self.assertNotIn("app_name", got)
+        self.assertEqual(got["package"], "cn.x")
 
     def test_normalized_config_is_idempotent(self):
         once = sm.normalize_config({"steps": "A、B", "data_source": "cdp"})

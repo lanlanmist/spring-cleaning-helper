@@ -111,7 +111,11 @@ class OpenTest(unittest.TestCase):
         self.assertEqual(tap_names(device),
                          ["学习强行", "信息技术部", "我的任务", "重点业务"])
         self.assertEqual(1, flow.cards)
-        self.assertIn("超能模式：启动「数智江南」", spine.logs.text())
+        # S13：起跑日志念包名（写死的应用名已去掉）
+        self.assertIn("超能模式：启动 App（%s）" % flow.package,
+                      spine.logs.text())
+        self.assertIn("按「学习强行 → 信息技术部 → 我的任务」进入答题页",
+                      spine.logs.text())
 
     def test_gives_up_when_task_page_is_missing(self):
         flow, spine, _device = build_flow(flow_pages()[:2])

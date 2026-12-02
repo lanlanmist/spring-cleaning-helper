@@ -615,13 +615,13 @@ def is_stable(left, right, threshold=STABLE_DISTANCE):
 # ======================================================================
 # 配置段（params.supermode）：界面卡片与 S7.6 编排共用同一份归一化
 # ======================================================================
-# 计划里写死的三步：首页 → 学习强行 → 信息技术部 → 我的任务。前两步是
-# 从这里开始点的，顺序不能省（部门页右侧的「我的任务」是“最近使用”带出来的）。
-DEFAULT_APP_NAME = "数智江南"
 # `package` 没配时编排用这个：留空**不能**退化成“当前前台包名”——从桌面起跑时
 # 前台是 launcher，`launch_app(None)` 会拿 launcher 去 monkey 启动（真机取证：
 # `data="com.huawei.android.launcher"`，命令直接失败），整条链路第一步就断了。
 DEFAULT_PACKAGE = "com.jnbank.jnsg"
+# 默认步骤链：首页 → 学习强行 → 信息技术部 → 我的任务。前两步是从这里开始点的，
+# 顺序不能省（部门页右侧的「我的任务」是“最近使用”带出来的）。界面上这三个词是
+# 用户自己填的（`params.supermode.steps`），清空输入框才回这条默认链。
 DEFAULT_STEPS = ("学习强行", "信息技术部", "我的任务")
 
 # 取题通道：cdp 读 DOM（单题几毫秒），ocr 走经典链路；连不上时一律回退 OCR
@@ -715,17 +715,19 @@ def _step_entries(raw):
 def normalize_config(raw):
     """`params.supermode` 归一化：**管到的键**填全，没管的键原样留着。
 
-    只碰 `enabled` / `app_name` / `package` / `steps` / `data_source` /
-    `subjects` 六个键；`expand_depth`、`max_refresh` 之类留给 S7.6，手改过的
-    值不许被这里抹掉。
+    只碰 `enabled` / `package` / `steps` / `data_source` / `subjects` 五个键；
+    `expand_depth`、`max_refresh` 之类留给 S7.6，手改过的值不许被这里抹掉。
 
-    缺省即“开着、走 CDP、包名用数智江南那个”（S10 按用户要求改的口径）：
+    缺省即“开着、走 CDP、包名用默认那个”（S10 按用户要求改的口径）：
     超能模式是主用法，默认关掉等于每台机器第一次跑都要先去答题页打开一次。
+
+    老文件里的 `app_name`（S13 之前写死的应用名）会被摘掉：日志一律念包名，
+    界面上也没有“应用名称”这一栏，留着只会让换个包跑时念错名字。
     """
     data = dict(raw) if isinstance(raw, dict) else {}
     out = dict(data)
+    out.pop("app_name", None)
     out["enabled"] = _as_flag(data.get("enabled"), True)
-    out["app_name"] = _as_text(data.get("app_name"), DEFAULT_APP_NAME)
     out["package"] = _as_text(data.get("package"), DEFAULT_PACKAGE)
     out["steps"] = _step_entries(data.get("steps"))
     source = str(data.get("data_source") or "").strip().lower()

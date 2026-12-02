@@ -1583,6 +1583,7 @@ Spine 只把人送到答题页。
 | `v4-s12-answer-miss-skip-b` | 2026-12-02 | 178 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机自检 `_build/s12_live/_verify_skip.py` 与结果 `_verify_skip.txt`、临时脚本 `_build/_diff_repo.py` / `_mirror_repo.py` 留在 `_build` 不进快照。另注：`params.json` 是 `.gitignore:15` 忽略的运行时文件，本机那份被旧版 GUI 落盘写丢了 `supermode.subjects`，`normalize_config` 缺省补默认清单、下次落盘自动写回，不影响行为） | `_snapshots/v4-s12-answer-miss-skip-b.zip`（3500.6 KB，sha256 `f83a205b…43fdd3`） | `v4-s12-answer-miss-skip-b` | 同上 |
 | `v4-s12-reroll` | 2026-12-02 | 178 文件（**S12 语义修订**：卡题不再把科目拉黑，改为**重进同一科目**——用户口径「后退一步再进入就是重新随机题目，所以第二次进入即使是相同科目也没问题」，真机取证 `_build/s12_live/_verify_reroll.py`：连着进 4 次 `研发陪练/LINUX` 拿到 4 道完全不同的题；`core/flow.py` 新增 `MAX_SKIPS=3` 与 `skips` 计数，`skip_subject()` 改走 `_restart_queue(prefer=当前科目)`（`token`/预算不动，已答的量不重算），同一科连跳 3 次才记进 `spent` 换别的科目，`next_quiz()` 每答完一组就清零计数（长科目不会被偶发卡题拉黑）；`core/session.py` 日志与说明改为“退出去重进一次换题”；`tests/test_flow.SkipSubjectTest` 由 3 条改 5 条：重进同科、连跳到上限才换科、答完一组清零、未进科目空跳、没得刷收工） | `_snapshots/v4-s12-reroll.zip`（3502.3 KB，sha256 `0bd76589…79b103`） | `v4-s12-reroll` | 验收：**1069 tests OK**（1067+2；仓内镜像 1065 OK + 1 类跳过）；真机 `_build/s12_live/_verify_skip.py`（46HDU19821003257）：LINUX 首屏「开发人员发现应用程序异常退出…」→ 第 1 次重进「ip 命令可替代 ifconfig…」→ 第 2 次重进「Linux 密码策略 /etc/pam.d/common-password…」→ 第 3 次放弃 LINUX 换 JAVA（token 2、预算 66）；前两次重进全程 token=1、预算 8、`spent` 为空 |
 | `v4-s12-reroll-b` | 2026-12-02 | 178 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机脚本 `_build/s12_live/_verify_reroll.py`（重新随机取证）与 `_verify_skip.py`（跳科目全链路）及两份结果 `.txt` 留在 `_build` 不进快照） | `_snapshots/v4-s12-reroll-b.zip`（3503.4 KB，sha256 `7edcb9a8…350cd0`） | `v4-s12-reroll-b` | 同上 |
+| `v4-s13-package-log` | 2026-12-02 | 178 文件（**日志不再念写死的应用名**：用户反馈「打开的 app 是依据包名，但实际应用并不一定真的叫『数智江南』」——起跑那句改成念包名 `超能模式：启动 App（com.jnbank.jnsg），按「…」进入答题页。`；`core/supermode.py` 删掉 `DEFAULT_APP_NAME`，`normalize_config` 不再产出 `app_name`，并把老 `params.json` 里的这个键摘掉（界面上本来就没有“应用名称”输入框，只有步骤链/包名/科目清单三个文本框），受管键由六个变五个；`core/flow.py` 的 `open()` 改念 `self.package`；`tests/test_flow.OpenTest`、`tests/test_supermode.ConfigTest`（新增 `test_legacy_app_name_is_dropped`）、`tests/test_qt_models` 断言跟着改） | `_snapshots/v4-s13-package-log.zip`（3504.0 KB，sha256 `cb167043…8b445d`） | `v4-s13-package-log` | 验收：**1070 tests OK**（1069+1；仓内镜像 1066 OK + 1 类跳过）；真机 `_build/s13_live/_verify_log.py`（46HDU19821003257）：起跑日志「超能模式：启动 App（com.jnbank.jnsg），按「学习强行 → 信息技术部 → 我的任务」进入答题页。」→「超能模式：只刷 [重点业务]、[科技法规]、[研发陪练]…」→ 进 `研发陪练/LINUX`（token 1、预算 8），全程日志里没有「数智江南」，`params.supermode` 键表已无 `app_name` |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1985,6 +1986,22 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   ③ `skipped` 保留为收尾日志；手动上限/经典流程仍直接停机。
   **1069 tests OK**（1067+2）；真机：LINUX 首屏「异常退出查后台进程」→ 重进「ip 替代
   ifconfig」→ 再重进「Linux 密码策略」→ 第 3 次放弃换 JAVA（token 2、预算 66）
+- [x] **S13 日志改念包名**（2026-12-02，`v4-s13-package-log`）：用户反馈「打开的 app 是
+  依据包名，但实际应用并不一定真的叫『数智江南』……日志打印和软件页面，不要出现类似
+  『数智江南』这种写死的」——起跑那句原来念 `params.supermode.app_name`，而这个键：
+  ① 界面上根本没有输入框（`QuizPage.qml` 只有步骤链/包名/科目清单三个文本框），
+  ② 缺省被 `normalize_config` 写成写死的「数智江南」，换个单位/换套 App 就会念错名字。
+  据此：
+  ① `core/flow.py` 的 `open()` 改念包名：`超能模式：启动 App（com.jnbank.jnsg），按
+     「学习强行 → 信息技术部 → 我的任务」进入答题页。`——与下面 `启动 App：monkey -p …`
+     那行、以及界面“包名”输入框是同一个值；
+  ② `core/supermode.py` 删掉 `DEFAULT_APP_NAME`，`normalize_config` 不再产出 `app_name`
+     并 `pop` 掉老文件里的这个键（受管键六个变五个），落盘时自动消失；
+  ③ 路径（步骤链 `steps`）与答题科目（`subjects`）本来就是界面文本框里的值，这次没有
+     改动——起跑日志里那两句正是 `params.json` 里的 `steps` 与 `subjects`，写死的只是
+     它们“清空时的默认值”。
+  **1070 tests OK**（1069+1）；真机 `_build/s13_live/_verify_log.py`：起跑日志念
+  `App（com.jnbank.jnsg）`，全程无「数智江南」，落到 `研发陪练/LINUX`（token 1、预算 8）
 - 之后：S9 打包发版
 
 ### 9.3 挂账不改
