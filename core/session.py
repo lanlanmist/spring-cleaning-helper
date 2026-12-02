@@ -418,7 +418,7 @@ class Session:
         return True
 
     def _supermode_turn(self, reason, refresh=False, subject=False, skip=False):
-        """换一屏答题页：组结束继续本科目、够数换科目、卡题跳科目、认不出重进。
+        """换一屏答题页：组结束继续本科目、够数换科目、卡题重进换题、认不出重进。
 
         拿到新的一屏就排给下一轮，并清空答题现场——新卡的第一题与上一张卡
         的最后一题没有关系，复用 `answer_ctx` 会让它按旧题去点选项。
@@ -461,22 +461,24 @@ class Session:
         return self._supermode_turn("本科目够数，换下一个科目", subject=True)
 
     def _supermode_skip_subject(self):
-        """同一题试够次数仍取不到答案（S12）：回任务列表重新评估各科目。
+        """同一题试够次数仍取不到答案（S12）：退出去，再进来重抽一屏题。
 
         原先到点就 `stop_event`，一道读不懂的题能把整轮拖停（用户 2026-12-02：
         “因为题目本身的问题，AI 没能给出正确答案”）。现在只要在超能模式的
-        自动上限下，就回「我的任务」页重新读卡、按清单挑下一个没刷够的科目；
-        没有别的科目可刷时 `flow` 会交回空屏，这里照常收工。
+        自动上限下，就交给 `flow.skip_subject()`：退回答题列表、**重进同一个
+        科目**——真机取证表明退出再进 App 会重新随机出题，这道读不懂的题通常
+        不会再出现（同一科连跳 `MAX_SKIPS` 次才放弃它、改刷别的科目；没得刷
+        时 `flow` 交回空屏，这里照常收工）。
 
-        经典流程与手动上限（S10“手动值优先”）没有“换科目”这回事——那是用户
-        定的总量，照旧停机。
+        经典流程与手动上限（S10“手动值优先”）没有“换科目/重进”这回事——那是
+        用户定的总量，照旧停机。
         """
         if self.flow is None or getattr(self.cfg, "question_limit_enabled", True):
             self._log(f"同一题连续 {AI_ANSWER_MAX_MISS} 次未读到答案，已自动停止；"
                       "请检查 AI 页面能否正常给出答案。")
             self.stop_event.set()
             return False
-        return self._supermode_turn("本题取不到答案，回列表重新评估各科目",
+        return self._supermode_turn("本题取不到答案，退出去重进一次换题",
                                     skip=True)
 
     # ==================================================================

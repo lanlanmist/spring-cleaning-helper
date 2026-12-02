@@ -1581,6 +1581,7 @@ Spine 只把人送到答题页。
 | `v4-s11-subject-queue-b` | 2026-12-02 | 178 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机只读自检 `_build/s11_live/_verify_cards.py` 与结果 `_verify_cards.txt`、临时比对/打补丁脚本 `_build/_diff_repo.py` / `_diff_detail.py` / `_patch_plan.py` / `_mirror_repo.py` / `_fix_row.py` 留在 `_build` 不进快照） | `_snapshots/v4-s11-subject-queue-b.zip`（3497.3 KB，sha256 `301aabb6…34e51a45`） | `v4-s11-subject-queue-b` | 同上 |
 | `v4-s12-answer-miss-skip` | 2026-12-02 | 178 文件（S12：**一道题读不到答案不再拖停整轮**——`core/session.py` 的 `_note_answer_miss()` 到 `AI_ANSWER_MAX_MISS=3` 只报告，收不收工交给新加的 `_supermode_skip_subject()`（超能自动上限 → `flow.skip_subject()` 回列表重评换科目；手动上限/经典流程照旧停机），`_handle_question()` 的读不到答案分支与 `_supermode_turn(..., skip=True)` 接线；`core/flow.py` 把 `_finish_current` 拆成 `_drop_current(note)`（“够数”与“卡题”共用：跳过的科目同样记进 `spent`，否则回去还是同一道读不懂的题）、新增 `skip_subject()` 与 `_restart_queue()`（按返回 →「退出」弹窗 → 回「我的任务」→ 重新读卡重新评估 → 进下一个没刷够的科目）、`skipped` 列表进收尾日志「卡题跳过：X」；测试 +6：`test_flow.SkipSubjectTest` 3 条 + `test_session_supermode.AnswerMissSkipTest` 3 条，`test_session_flow.AnswerMissTest` 改为“只报告不停机”） | `_snapshots/v4-s12-answer-miss-skip.zip`（3499.4 KB，sha256 `491eb6f3…0c9595`） | `v4-s12-answer-miss-skip` | 验收：**1067 tests OK**（1061+6；仓内镜像 1063 OK + 1 类跳过）；真机 `_build/s12_live/_verify_skip.py`（46HDU19821003257）：进 `研发陪练/LINUX`（预算 8）→ 跳过 → 回列表重评（重点业务 50/54、科技法规 50/92 已达标自动略过）→ 进 `研发陪练/JAVA`（token 2、预算 66），`spent` / `skipped` 均含 LINUX |
 | `v4-s12-answer-miss-skip-b` | 2026-12-02 | 178 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机自检 `_build/s12_live/_verify_skip.py` 与结果 `_verify_skip.txt`、临时脚本 `_build/_diff_repo.py` / `_mirror_repo.py` 留在 `_build` 不进快照。另注：`params.json` 是 `.gitignore:15` 忽略的运行时文件，本机那份被旧版 GUI 落盘写丢了 `supermode.subjects`，`normalize_config` 缺省补默认清单、下次落盘自动写回，不影响行为） | `_snapshots/v4-s12-answer-miss-skip-b.zip`（3500.6 KB，sha256 `f83a205b…43fdd3`） | `v4-s12-answer-miss-skip-b` | 同上 |
+| `v4-s12-reroll` | 2026-12-02 | 178 文件（**S12 语义修订**：卡题不再把科目拉黑，改为**重进同一科目**——用户口径「后退一步再进入就是重新随机题目，所以第二次进入即使是相同科目也没问题」，真机取证 `_build/s12_live/_verify_reroll.py`：连着进 4 次 `研发陪练/LINUX` 拿到 4 道完全不同的题；`core/flow.py` 新增 `MAX_SKIPS=3` 与 `skips` 计数，`skip_subject()` 改走 `_restart_queue(prefer=当前科目)`（`token`/预算不动，已答的量不重算），同一科连跳 3 次才记进 `spent` 换别的科目，`next_quiz()` 每答完一组就清零计数（长科目不会被偶发卡题拉黑）；`core/session.py` 日志与说明改为“退出去重进一次换题”；`tests/test_flow.SkipSubjectTest` 由 3 条改 5 条：重进同科、连跳到上限才换科、答完一组清零、未进科目空跳、没得刷收工） | `_snapshots/v4-s12-reroll.zip`（3502.3 KB，sha256 `0bd76589…79b103`） | `v4-s12-reroll` | 验收：**1069 tests OK**（1067+2；仓内镜像 1065 OK + 1 类跳过）；真机 `_build/s12_live/_verify_skip.py`（46HDU19821003257）：LINUX 首屏「开发人员发现应用程序异常退出…」→ 第 1 次重进「ip 命令可替代 ifconfig…」→ 第 2 次重进「Linux 密码策略 /etc/pam.d/common-password…」→ 第 3 次放弃 LINUX 换 JAVA（token 2、预算 66）；前两次重进全程 token=1、预算 8、`spent` 为空 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1971,6 +1972,18 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   科目可刷时收工。
   **1067 tests OK**（1061+6）；真机 `_build/s12_live/_verify_skip.py`：`研发陪练/LINUX`
   （预算 8）→ 跳过 → 重评后已达标的两科自动略过 → `研发陪练/JAVA`（token 2、预算 66）
+- [x] **S12.1 卡题改为重进同一科目**（2026-12-02，`v4-s12-reroll`）：用户补充「后退一步
+  再进入的原理是这样做就能重新随机题目，所以第二次进入即使是相同的科目也没问题」——
+  上一拍把跳过的科目记进 `spent` 是判断错了：那不是“同一道题再看一遍”，而是**换了一屏
+  题**。真机取证 `_build/s12_live/_verify_reroll.py`（连进 4 次 `研发陪练/LINUX`）拿到 4 道
+  完全不同的题，证实了这一点。据此：
+  ① `skip_subject()` 不再 `spent`，改 `_restart_queue(prefer=当前科目)`——退出练习页、
+     回「我的任务」、重进**同一科**；`token` 与 `budget` 都不变，已答的量不会被重算；
+  ② 防死循环改用 `MAX_SKIPS=3` 的**同科连跳计数**：连跳 3 次（这科到处都读不出）才记进
+     `spent` 换下一个科目；`next_quiz()`（答完一组）即清零，长科目不会被偶发卡题拉黑；
+  ③ `skipped` 保留为收尾日志；手动上限/经典流程仍直接停机。
+  **1069 tests OK**（1067+2）；真机：LINUX 首屏「异常退出查后台进程」→ 重进「ip 替代
+  ifconfig」→ 再重进「Linux 密码策略」→ 第 3 次放弃换 JAVA（token 2、预算 66）
 - 之后：S9 打包发版
 
 ### 9.3 挂账不改

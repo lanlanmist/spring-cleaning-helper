@@ -14,7 +14,8 @@
 import unittest
 
 from core import supermode as sm
-from core.flow import DEFAULT_MAX_REFRESH, BACK_KEY, SupermodeFlow
+from core.flow import (DEFAULT_MAX_REFRESH, BACK_KEY, MAX_SKIPS,
+                       SupermodeFlow)
 from tests.test_dashboard import SHELL, PACKAGE, step_page
 from tests.test_spine import build, make_pages
 from tests.test_supermode import CardsTest, GroupCardsTest
@@ -377,44 +378,73 @@ class DirtyGroupTest(unittest.TestCase):
         self.assertEqual(66, flow.auto_limit(), "60 题上浮 10% = 66")
 
 
-class SkipSubjectTest(unittest.TestCase):
-    """S12：一道题取不到答案，回列表重评，换下一个没刷够的科目。
+def s12_pages(skips=MAX_SKIPS):
+    """列表 → 答题页 →「退出」弹窗 → 列表 → 答题页…（够跳 `skips` 次）。
 
-    判据与“够数换科目”完全一致——跳过的科目同样记进 `spent`，否则回去还是
-    同一道读不懂的题，会在这道题上反复空转。
+    真机上“退出再进”是同一个科目，所以每轮都回到同一张卡；亮度只能用来
+    区分帧，按 10 递增排到 170 就够三次。
+    """
+    pages = [(80, s11_lines()), (90, QUIZ)]
+    level = 100
+    for _ in range(skips):
+        pages += [(level, EXIT_DIALOG), (level + 10, s11_lines()),
+                  (level + 20, QUIZ)]
+        level += 30
+    return flow_pages()[:3] + make_pages(pages)
+
+
+class SkipSubjectTest(unittest.TestCase):
+    """S12：一道题取不到答案，退出再进一次——App 会重新随机出题。
+
+    真机取证（`_build/s12_live/_verify_reroll.py`，2026-12-02）：连着进 4 次
+    `研发陪练/LINUX` 拿到 4 道完全不同的题。所以卡题后**重进同一科目**是正解，
+    不该把它拉黑；只有同一科连跳 `MAX_SKIPS` 次才放弃。
     """
 
-    def test_skipped_subject_hands_over_to_the_next_one(self):
-        flow, spine, device = build_flow(s11_pages(), config=S11_CFG)
+    def test_skipping_reenters_the_same_subject(self):
+        flow, spine, device = build_flow(s12_pages(1), config=S11_CFG)
         flow.open()
         self.assertEqual("科技法规", flow.subject)
         before = len(device.taps)
         frame, _lines = flow.skip_subject()
         self.assertIsNotNone(frame)
-        self.assertEqual("研发陪练/LINUX", flow.subject)
-        self.assertEqual(2, flow.token, "换科目才算新预算")
-        self.assertEqual(66, flow.auto_limit(), "60 题上浮 10% = 66")
-        self.assertEqual({"科技法规"}, flow.spent)
+        self.assertEqual("科技法规", flow.subject, "重进的是同一科")
+        self.assertEqual(1, flow.token, "同一科不换预算基线")
+        self.assertEqual(9, flow.auto_limit(), "预算还是进科目时冻结的 9 题")
+        self.assertEqual(set(), flow.spent, "跳过不等于这一科不能再进")
+        self.assertEqual({"科技法规": 1}, flow.skips)
         self.assertEqual(["科技法规"], flow.skipped)
         self.assertEqual("退出", tap_names(device)[before])
-        self.assertEqual("LINUX", tap_names(device)[-1])
+        self.assertEqual("科技法规", tap_names(device)[-1])
         text = spine.logs.text()
-        self.assertIn("超能模式：「科技法规」有题取不到答案，本次先跳过这个科目。",
-                      text)
+        self.assertIn("超能模式：「科技法规」有题取不到答案，退出去重进一次"
+                      "（App 会重新随机出题，第 1/%d 次）。" % MAX_SKIPS, text)
         self.assertIn("超能模式：回任务列表，按清单重新评估各科目。", text)
-        self.assertIn("「研发陪练/LINUX」任务目标 60 / 已练习 0", text)
 
-    def test_skip_with_everything_else_done_ends_the_run(self):
-        """清单里只剩被跳过的那一科：没别的可刷，收工并说明跳过了谁。"""
-        flow, spine, _device = build_flow(
-            s11_pages(), config=dict(CFG, subjects="[科技法规]"))
+    def test_gives_up_only_after_the_skip_cap(self):
+        """同一科连跳到头：这科到处都读不出，才记进 spent 改刷别的科目。"""
+        flow, spine, _device = build_flow(s12_pages(), config=S11_CFG)
         flow.open()
-        frame, lines = flow.skip_subject()
-        self.assertIsNone(frame)
-        self.assertEqual([], lines)
-        text = spine.logs.text()
-        self.assertIn("超能模式：没有要刷的科目了", text)
-        self.assertIn("卡题跳过：科技法规", text)
+        flow.skip_subject()
+        flow.skip_subject()
+        self.assertEqual("科技法规", flow.subject)
+        self.assertEqual(set(), flow.spent)
+        frame, _lines = flow.skip_subject()
+        self.assertIsNotNone(frame)
+        self.assertEqual("研发陪练/LINUX", flow.subject, "放弃后按清单换下一科")
+        self.assertEqual({"科技法规"}, flow.spent)
+        self.assertEqual(2, flow.token)
+        self.assertEqual(MAX_SKIPS, flow.skips["科技法规"])
+        self.assertIn("超能模式：「科技法规」连续 %d 次取不到答案，"
+                      "本次不再进这个科目。" % MAX_SKIPS, spine.logs.text())
+
+    def test_a_finished_group_clears_the_skip_counter(self):
+        """答完一组＝进度在走：偶发一次卡题不该把长科目攒到被拉黑。"""
+        flow, _spine, _device = build_flow(s11_pages(), config=S11_CFG)
+        flow.open()
+        flow.skips["科技法规"] = MAX_SKIPS - 1
+        flow.next_quiz()
+        self.assertNotIn("科技法规", flow.skips)
 
     def test_skip_before_any_subject_is_harmless(self):
         """还没进科目就被叫去跳过（不该发生，但不能产生「」这样的空名日志）。"""
@@ -422,7 +452,22 @@ class SkipSubjectTest(unittest.TestCase):
         flow.skip_subject()
         self.assertEqual(set(), flow.spent)
         self.assertEqual([], flow.skipped)
+        self.assertEqual({}, flow.skips)
         self.assertNotIn("「」", spine.logs.text())
+
+    def test_no_subject_left_ends_the_run(self):
+        """清单里只剩被放弃的那一科：没别的可刷，收工并说明跳过了谁。"""
+        flow, spine, _device = build_flow(
+            s12_pages(), config=dict(CFG, subjects="[科技法规]"))
+        flow.open()
+        for _ in range(MAX_SKIPS - 1):
+            flow.skip_subject()
+        frame, lines = flow.skip_subject()
+        self.assertIsNone(frame)
+        self.assertEqual([], lines)
+        text = spine.logs.text()
+        self.assertIn("超能模式：没有要刷的科目了", text)
+        self.assertIn("卡题跳过：科技法规", text)
 
 
 if __name__ == "__main__":

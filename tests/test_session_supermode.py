@@ -236,7 +236,13 @@ class SubjectSwitchTest(unittest.TestCase):
 
 
 class AnswerMissSkipTest(unittest.TestCase):
-    """S12：一道题试够次数仍取不到答案，回任务列表重新评估，而不是整轮停。"""
+    """S12：一道题试够次数仍取不到答案，退出重进换题，而不是整轮停。
+
+    退出再进来 App 会重新随机出题（真机取证 `_build/s12_live/_verify_reroll.py`：
+    连进 4 次 `研发陪练/LINUX` 拿到 4 道不同的题），所以这里只要确认“交回了一屏
+    新答题页、没停机”即可，具体重进哪个科目由 `tests/test_flow.SkipSubjectTest`
+    测。
+    """
 
     def build(self, pages=(), **overrides):
         flow = FakeFlow(*pages, limit=9, token=1)
@@ -254,14 +260,14 @@ class AnswerMissSkipTest(unittest.TestCase):
         """连着答不出答案 `times` 次（同一题共用 ctx，miss 自己累加）。"""
         return [session._handle_question(FRAME, QUESTION) for _ in range(times)]
 
-    def test_misses_switch_subject_instead_of_stopping(self):
+    def test_misses_trigger_a_reentry_instead_of_stopping(self):
         session, hooks, flow = self.build([(FRAME, QUESTION)])
         results = self.miss(session)
         self.assertEqual([False] * (AI_ANSWER_MAX_MISS - 1) + [True], results)
         self.assertEqual(["skip_subject"], flow.calls)
         self.assertFalse(session.stop_event.is_set())
         self.assertEqual(QUESTION, session._pending[1], "换到的那一屏排给下一轮")
-        self.assertIn("本题取不到答案，回列表重新评估各科目", hooks.texts())
+        self.assertIn("本题取不到答案，退出去重进一次换题", hooks.texts())
 
     def test_manual_limit_still_stops_on_a_miss(self):
         """手动上限是用户定的总量（S10“手动值优先”）：没有换科目这回事。"""

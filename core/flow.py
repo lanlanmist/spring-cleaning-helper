@@ -29,9 +29,12 @@ S11 的两件事（真机 2026-12-02 取证）：
 
 S12（2026-12-02 用户反馈）：**一道题答不上来不该把整轮拖停**。题目本身残缺、
 OCR 乱码这类原因会让 AI 始终读不懂，`AI_ANSWER_MAX_MISS` 一到原先就是整轮
-收工。现在 `skip_subject()` 把这一科记进 `spent`（与“够数”同等对待——回去
-还是同一道读不懂的题），回任务列表**重新读卡重新评估**，挑清单里下一个没刷
-够的科目接着答；没别的科目可刷才结束。
+收工。现在 `skip_subject()` 退出练习页、回任务列表，**重进同一个科目**——真机
+取证（`_build/s12_live/_verify_reroll.py`，2026-12-02）表明退出再进来 App 会
+**重新随机出题**：连着进 4 次 `研发陪练/LINUX` 拿到 4 道完全不同的题，那道读
+不懂的题通常不会再出现。所以同科目重进是安全的、且预算继续（`token` 不变，已
+答的量不会被重复计算）；只有同一科目连跳 `MAX_SKIPS` 次（说明这科到处都读不
+出）才把它记进 `spent`，本次不再进。
 
 两张预算分别记：
 - `max_refresh`（配置段里手写，默认 3）：同一次运行里允许“重进”几次；
@@ -51,6 +54,9 @@ DEFAULT_MAX_REFRESH = 3        # 与 params.json 里的默认值同口径
 MAX_CARDS = 200
 EXIT_WORD = "退出"             # 练习页按返回后弹窗里的那颗按钮
 BACK_KEY = ["shell", "input", "keyevent", "4"]
+# 同一科目连跳几次才放弃（S12）：每次“退出再进”App 都会重新随机出题，
+# 所以卡一道读不懂的题先重进，重进几次还是读不出才说明这科到处都有问题。
+MAX_SKIPS = 3
 
 
 def _positive(value, default):
@@ -103,6 +109,7 @@ class SupermodeFlow(object):
         self.done = set()          # 本次确认过“不用刷”的科目（已达标/读不到目标）
         self.visited = []          # 本次刷过的科目（收尾日志）
         self.skipped = []          # 本次因“题取不到答案”跳过的科目（收尾日志）
+        self.skips = {}            # 每个科目连跳了几次（到 MAX_SKIPS 才放弃）
         self.target = None
         self.practiced = None
         self.quiz_total = None     # 答题页自己写的 `1/5` 里的 5（兜底用）
@@ -144,6 +151,9 @@ class SupermodeFlow(object):
 
     def next_quiz(self):
         """本组结束、本科目还有余量：留在本科目接着答下一组。"""
+        # 这一组答完了＝进度在走，卡题计数清零（免得长科目被几次偶发卡题拉黑）
+        if self.subject_key:
+            self.skips.pop(self.subject_key, None)
         return self._turn("本组结束", prefer=self.subject_key)
 
     def next_subject(self):
@@ -153,20 +163,41 @@ class SupermodeFlow(object):
         return self._restart_queue()
 
     def skip_subject(self):
-        """本科目卡在一道取不到答案的题上（S12）：本次先不碰它，回列表重评。
+        """本科目卡在一道取不到答案的题上（S12）：退出去，再进来一次。
 
-        题目本身残缺/乱码时 AI 始终读不懂，同一科目再进去还是那道题。所以把
-        这一科记进 `spent`（与“够数”同等对待），回「我的任务」页重新读卡、
-        按清单挑下一个没刷够的科目。
+        真机取证（2026-12-02，`_build/s12_live/_verify_reroll.py`）：退出答题页
+        再进来，App 会**重新随机出题**——连着进 4 次 `研发陪练/LINUX` 拿到 4 道
+        完全不同的题。所以同科目重进是安全的，那道读不懂的题通常不会再出现。
+        据此：
+
+        - 默认**重进同一科目**（`prefer`）：预算照旧冻结（`token` 不变），已经
+          答掉的量不会被重复计算；
+        - 同一科目连跳 `MAX_SKIPS` 次（这科到处都读不出）才记进 `spent`，本次
+          不再进——回去也只是白跑一趟；
+        - `skipped` 只用来写收尾日志。
         """
-        self._drop_current("「%s」有题取不到答案，本次先跳过这个科目。"
-                           % self.subject)
-        if self.subject:
-            self.skipped.append(self.subject)
-        return self._restart_queue()
+        key = self.subject_key
+        if key:
+            if self.subject not in self.skipped:
+                self.skipped.append(self.subject)
+            times = self.skips.get(key, 0) + 1
+            self.skips[key] = times
+            if times >= MAX_SKIPS:
+                self.spent.add(key)
+                key = None
+                self._log("超能模式：「%s」连续 %d 次取不到答案，"
+                          "本次不再进这个科目。" % (self.subject, times))
+            else:
+                self._log("超能模式：「%s」有题取不到答案，退出去重进一次"
+                          "（App 会重新随机出题，第 %d/%d 次）。"
+                          % (self.subject, times, MAX_SKIPS))
+        return self._restart_queue(key)
 
-    def _restart_queue(self):
-        """回「我的任务」页，按清单**重新评估**每张卡；返回新答题页那一屏。"""
+    def _restart_queue(self, prefer=None):
+        """回「我的任务」页，按清单**重新评估**每张卡；返回新答题页那一屏。
+
+        `prefer` 是“优先重进这一科”（卡题重进用）；不给就按清单顺序挑下一个。
+        """
         if self.cards >= self.max_cards:
             self._log("超能模式：本次已进过 %d 张卡，不再换科目。" % self.cards)
             return None, []
@@ -174,7 +205,7 @@ class SupermodeFlow(object):
         _frame, lines = self._leave_quiz()
         if not lines:
             return None, []
-        return self._enter_next(lines)
+        return self._enter_next(lines, prefer)
 
     def refresh(self):
         """页面认不出/取题失败：重进一次；次数用完就交给人看。"""
