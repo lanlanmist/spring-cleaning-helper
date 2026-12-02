@@ -417,8 +417,8 @@ class Session:
         self._pending = (frame, lines)
         return True
 
-    def _supermode_turn(self, reason, refresh=False, subject=False):
-        """换一屏答题页：组结束继续本科目、够数换科目、认不出则重进一次。
+    def _supermode_turn(self, reason, refresh=False, subject=False, skip=False):
+        """换一屏答题页：组结束继续本科目、够数换科目、卡题跳科目、认不出重进。
 
         拿到新的一屏就排给下一轮，并清空答题现场——新卡的第一题与上一张卡
         的最后一题没有关系，复用 `answer_ctx` 会让它按旧题去点选项。
@@ -426,6 +426,8 @@ class Session:
         self._log("超能模式：" + reason + "。")
         if refresh:
             frame, lines = self.flow.refresh()
+        elif skip:
+            frame, lines = self.flow.skip_subject()
         elif subject:
             frame, lines = self.flow.next_subject()
         else:
@@ -457,6 +459,25 @@ class Session:
             self.stop_event.set()
             return False
         return self._supermode_turn("本科目够数，换下一个科目", subject=True)
+
+    def _supermode_skip_subject(self):
+        """同一题试够次数仍取不到答案（S12）：回任务列表重新评估各科目。
+
+        原先到点就 `stop_event`，一道读不懂的题能把整轮拖停（用户 2026-12-02：
+        “因为题目本身的问题，AI 没能给出正确答案”）。现在只要在超能模式的
+        自动上限下，就回「我的任务」页重新读卡、按清单挑下一个没刷够的科目；
+        没有别的科目可刷时 `flow` 会交回空屏，这里照常收工。
+
+        经典流程与手动上限（S10“手动值优先”）没有“换科目”这回事——那是用户
+        定的总量，照旧停机。
+        """
+        if self.flow is None or getattr(self.cfg, "question_limit_enabled", True):
+            self._log(f"同一题连续 {AI_ANSWER_MAX_MISS} 次未读到答案，已自动停止；"
+                      "请检查 AI 页面能否正常给出答案。")
+            self.stop_event.set()
+            return False
+        return self._supermode_turn("本题取不到答案，回列表重新评估各科目",
+                                    skip=True)
 
     # ==================================================================
     # 各状态分支
@@ -569,7 +590,9 @@ class Session:
             answer = _clean_answer(self.answerer(ai_text, option_pos,
                                                  ctx["miss"]))
             if not answer:
-                self._note_answer_miss(ctx)
+                if self._note_answer_miss(ctx):
+                    # 试够次数仍没有答案：别为一道题整轮停机（S12）
+                    return self._supermode_skip_subject()
                 return False
             self._log(f"解析后答案：{answer}")
             ctx["answer"] = answer
@@ -823,17 +846,16 @@ class Session:
                               "疑似选项行距解析出错，本题可能只点中一行。")
 
     def _note_answer_miss(self, ctx):
-        """记一次“这道题读不到答案”，返回 True 表示已决定停止自动化。
+        """记一次“这道题读不到答案”，返回 True 表示同一题已经试够次数了。
 
         真机 11-25：AI 只回了一个裸字母 C，整页 OCR 连漏四轮，而每轮都会
-        把同一道题再发一遍，对话越堆越长、越难认出答案。连续几次仍读不到
-        就停手交给人看，比无声空转更省时间（每次重发还要再等一轮 AI）。
+        把同一道题再发一遍，对话越堆越长、越难认出答案。所以同一题重发
+        `AI_ANSWER_MAX_MISS` 次仍没有答案就别再磨——**到这里只报告**，
+        收不收工由调用方决定（S12：超能模式下回列表换科目，见
+        `_supermode_skip_subject()`；经典流程与手动上限仍直接停）。
         """
         ctx["miss"] = ctx.get("miss", 0) + 1
         if ctx["miss"] >= AI_ANSWER_MAX_MISS:
-            self._log(f"同一题连续 {ctx['miss']} 次未读到答案，已自动停止；"
-                      "请检查 AI 页面能否正常给出答案。")
-            self.stop_event.set()
             return True
         self._log(f"未读取到有效答案，本轮跳过（同一题第 {ctx['miss']} 次），"
                   "下一轮将换问法重发。")

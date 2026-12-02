@@ -15,6 +15,7 @@ import unittest
 
 import numpy as np
 
+from config import AI_ANSWER_MAX_MISS
 from core.session import Session
 from tests.fakes import FakeAdb, FakeClock, RecordingHooks
 from tests.test_session_fsm import run_config
@@ -32,10 +33,11 @@ UNKNOWN = [line(900, "一屏认不出的字")]
 
 
 class FakeFlow:
-    """编排替身：`open / next_quiz / next_subject / refresh` 依次吐预设的那几屏。
+    """编排替身：`open / next_quiz / next_subject / skip_subject / refresh` 依次吐预设的几屏。
 
     `auto_limit / token / subject` 是 S11 的三样：Session 的预算基线跟着
-    `token` 走（换科目才 +1），够数时改问 `next_subject()`。
+    `token` 走（换科目才 +1），够数时改问 `next_subject()`，题答不上来时
+    改问 `skip_subject()`（S12）。
     """
 
     def __init__(self, *pages, limit=0, token=1, subject="科技法规"):
@@ -60,6 +62,9 @@ class FakeFlow:
 
     def next_subject(self):
         return self._take("next_subject")
+
+    def skip_subject(self):
+        return self._take("skip_subject")
 
     def refresh(self):
         return self._take("refresh")
@@ -228,6 +233,52 @@ class SubjectSwitchTest(unittest.TestCase):
         self.assertEqual([], flow.calls, "不该去换科目")
         self.assertTrue(session.stop_event.is_set())
         self.assertIn("已到手动上限", hooks.texts())
+
+
+class AnswerMissSkipTest(unittest.TestCase):
+    """S12：一道题试够次数仍取不到答案，回任务列表重新评估，而不是整轮停。"""
+
+    def build(self, pages=(), **overrides):
+        flow = FakeFlow(*pages, limit=9, token=1)
+        overrides.setdefault("question_limit_enabled", False)
+        overrides.setdefault("answerer", lambda q, o, miss=0: "")
+        session, hooks, _adb = make(flow=flow, **overrides)
+        # 题目解析不是这里的被测对象（`tests/test_parse_page.py` 管它）
+        session._parse_page = lambda frame, lines: (
+            "题干", {"A": {"text": "选项甲", "pos": (100.0, 510.0)},
+                     "B": {"text": "选项乙", "pos": (100.0, 570.0)}})
+        return session, hooks, flow
+
+    @staticmethod
+    def miss(session, times=AI_ANSWER_MAX_MISS):
+        """连着答不出答案 `times` 次（同一题共用 ctx，miss 自己累加）。"""
+        return [session._handle_question(FRAME, QUESTION) for _ in range(times)]
+
+    def test_misses_switch_subject_instead_of_stopping(self):
+        session, hooks, flow = self.build([(FRAME, QUESTION)])
+        results = self.miss(session)
+        self.assertEqual([False] * (AI_ANSWER_MAX_MISS - 1) + [True], results)
+        self.assertEqual(["skip_subject"], flow.calls)
+        self.assertFalse(session.stop_event.is_set())
+        self.assertEqual(QUESTION, session._pending[1], "换到的那一屏排给下一轮")
+        self.assertIn("本题取不到答案，回列表重新评估各科目", hooks.texts())
+
+    def test_manual_limit_still_stops_on_a_miss(self):
+        """手动上限是用户定的总量（S10“手动值优先”）：没有换科目这回事。"""
+        session, hooks, flow = self.build([(FRAME, QUESTION)],
+                                          question_limit_enabled=True)
+        self.miss(session)
+        self.assertEqual([], flow.calls)
+        self.assertTrue(session.stop_event.is_set())
+        self.assertIn("已自动停止", hooks.texts())
+
+    def test_no_subject_left_ends_the_run(self):
+        """skip_subject 交回空屏（清单里没有别的科目没刷够）：照常收工。"""
+        session, hooks, flow = self.build()
+        self.miss(session)
+        self.assertEqual(["skip_subject"], flow.calls)
+        self.assertTrue(session.stop_event.is_set())
+        self.assertIn("没有可继续的任务卡", hooks.texts())
 
 
 class PendingTest(unittest.TestCase):

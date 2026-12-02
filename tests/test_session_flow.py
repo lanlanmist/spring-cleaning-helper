@@ -191,7 +191,11 @@ class LongQuestionClickTest(unittest.TestCase):
 
 
 class AnswerMissTest(unittest.TestCase):
-    """同一题连续读不到答案就早停（从 test_ai_bridge.py 迁入）。"""
+    """同一题连续读不到答案就不再重发（从 test_ai_bridge.py 迁入）。
+
+    S12 起这里只负责计数与报告：收工还是换科目由调用方决定
+    （`tests/test_session_supermode.AnswerMissSkipTest` 测接线那半边）。
+    """
 
     def test_first_misses_keep_going(self):
         session, hooks, _adb, _clock = make_session()
@@ -202,12 +206,12 @@ class AnswerMissTest(unittest.TestCase):
             self.assertIn(f"第 {i} 次", hooks.logs[-1])
         self.assertIn("换问法", hooks.logs[-1])
 
-    def test_limit_stops_automation(self):
-        session, hooks, _adb, _clock = make_session()
+    def test_limit_only_reports_and_leaves_the_stop_to_the_caller(self):
+        session, _hooks, _adb, _clock = make_session()
         ctx = {"key": "k", "miss": AI_ANSWER_MAX_MISS - 1}
         self.assertTrue(session._note_answer_miss(ctx))
-        self.assertTrue(session.stop_event.is_set())
-        self.assertIn("已自动停止", hooks.logs[-1])
+        self.assertFalse(session.stop_event.is_set(),
+                         "S12：到次数只报告，不再自作主张停机")
 
 
 class ShotCallbackTest(unittest.TestCase):

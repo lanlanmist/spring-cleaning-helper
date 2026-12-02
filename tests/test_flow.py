@@ -377,5 +377,53 @@ class DirtyGroupTest(unittest.TestCase):
         self.assertEqual(66, flow.auto_limit(), "60 题上浮 10% = 66")
 
 
+class SkipSubjectTest(unittest.TestCase):
+    """S12：一道题取不到答案，回列表重评，换下一个没刷够的科目。
+
+    判据与“够数换科目”完全一致——跳过的科目同样记进 `spent`，否则回去还是
+    同一道读不懂的题，会在这道题上反复空转。
+    """
+
+    def test_skipped_subject_hands_over_to_the_next_one(self):
+        flow, spine, device = build_flow(s11_pages(), config=S11_CFG)
+        flow.open()
+        self.assertEqual("科技法规", flow.subject)
+        before = len(device.taps)
+        frame, _lines = flow.skip_subject()
+        self.assertIsNotNone(frame)
+        self.assertEqual("研发陪练/LINUX", flow.subject)
+        self.assertEqual(2, flow.token, "换科目才算新预算")
+        self.assertEqual(66, flow.auto_limit(), "60 题上浮 10% = 66")
+        self.assertEqual({"科技法规"}, flow.spent)
+        self.assertEqual(["科技法规"], flow.skipped)
+        self.assertEqual("退出", tap_names(device)[before])
+        self.assertEqual("LINUX", tap_names(device)[-1])
+        text = spine.logs.text()
+        self.assertIn("超能模式：「科技法规」有题取不到答案，本次先跳过这个科目。",
+                      text)
+        self.assertIn("超能模式：回任务列表，按清单重新评估各科目。", text)
+        self.assertIn("「研发陪练/LINUX」任务目标 60 / 已练习 0", text)
+
+    def test_skip_with_everything_else_done_ends_the_run(self):
+        """清单里只剩被跳过的那一科：没别的可刷，收工并说明跳过了谁。"""
+        flow, spine, _device = build_flow(
+            s11_pages(), config=dict(CFG, subjects="[科技法规]"))
+        flow.open()
+        frame, lines = flow.skip_subject()
+        self.assertIsNone(frame)
+        self.assertEqual([], lines)
+        text = spine.logs.text()
+        self.assertIn("超能模式：没有要刷的科目了", text)
+        self.assertIn("卡题跳过：科技法规", text)
+
+    def test_skip_before_any_subject_is_harmless(self):
+        """还没进科目就被叫去跳过（不该发生，但不能产生「」这样的空名日志）。"""
+        flow, spine, _device = build_flow(start=3, config=S11_CFG)
+        flow.skip_subject()
+        self.assertEqual(set(), flow.spent)
+        self.assertEqual([], flow.skipped)
+        self.assertNotIn("「」", spine.logs.text())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8,10 +8,11 @@
   答题页）；
 - `core.dashboard.Dashboard`：走到「我的任务」页、读卡、翻屏找卡、点「前往答题」；
 - `core.subjects`：用户写的刷题清单（`[重点业务][研发陪练](LINUX|JAVA|SQL)`）；
-- **本模块**：把上面几块按运行期节奏串起来，只暴露四个动作给 `Session`：
+- **本模块**：把上面几块按运行期节奏串起来，只暴露五个动作给 `Session`：
   `open()`（从桌面走进答题页）、`next_quiz()`（本组结束，本科目接着答）、
-  `next_subject()`（本科目够数了，换下一个科目）、`refresh()`（页面认不出时
-  重进，**有次数上限**）。
+  `next_subject()`（本科目够数了，换下一个科目）、`skip_subject()`（本科目卡在
+  一道取不到答案的题上，本次先不碰它）、`refresh()`（页面认不出时重进，**有
+  次数上限**）。
 
 答题仍然归 `Session`：本模块只把手机送到答题页，交回一屏 `(frame, lines)`，
 不解析题目、不点选项。
@@ -25,6 +26,12 @@ S11 的两件事（真机 2026-12-02 取证）：
    跟着 token 走）。
 2. **刷完一个科目不结束**：回任务列表，找清单里下一个没刷够的科目；已达标
    （已练习 ≥ 任务目标）的直接跳过，全都够数才结束。
+
+S12（2026-12-02 用户反馈）：**一道题答不上来不该把整轮拖停**。题目本身残缺、
+OCR 乱码这类原因会让 AI 始终读不懂，`AI_ANSWER_MAX_MISS` 一到原先就是整轮
+收工。现在 `skip_subject()` 把这一科记进 `spent`（与“够数”同等对待——回去
+还是同一道读不懂的题），回任务列表**重新读卡重新评估**，挑清单里下一个没刷
+够的科目接着答；没别的科目可刷才结束。
 
 两张预算分别记：
 - `max_refresh`（配置段里手写，默认 3）：同一次运行里允许“重进”几次；
@@ -95,6 +102,7 @@ class SupermodeFlow(object):
         self.spent = set()         # 本次刷够的科目
         self.done = set()          # 本次确认过“不用刷”的科目（已达标/读不到目标）
         self.visited = []          # 本次刷过的科目（收尾日志）
+        self.skipped = []          # 本次因“题取不到答案”跳过的科目（收尾日志）
         self.target = None
         self.practiced = None
         self.quiz_total = None     # 答题页自己写的 `1/5` 里的 5（兜底用）
@@ -121,7 +129,7 @@ class SupermodeFlow(object):
             self._log("超能模式：科目清单为空，这一轮按“已练习最少”挑卡。")
 
     # ------------------------------------------------------------------
-    # 四个动作
+    # 五个动作
     # ------------------------------------------------------------------
     def open(self):
         """从桌面走进答题页；返回那一屏 `(frame, lines)`，失败 `(None, [])`。"""
@@ -140,10 +148,29 @@ class SupermodeFlow(object):
 
     def next_subject(self):
         """本科目够数了：回任务列表，找清单里下一个没刷够的科目。"""
-        self._finish_current()
+        self._drop_current("「%s」本科目够数了（本次上限 %d 题）。"
+                           % (self.subject, self.budget))
+        return self._restart_queue()
+
+    def skip_subject(self):
+        """本科目卡在一道取不到答案的题上（S12）：本次先不碰它，回列表重评。
+
+        题目本身残缺/乱码时 AI 始终读不懂，同一科目再进去还是那道题。所以把
+        这一科记进 `spent`（与“够数”同等对待），回「我的任务」页重新读卡、
+        按清单挑下一个没刷够的科目。
+        """
+        self._drop_current("「%s」有题取不到答案，本次先跳过这个科目。"
+                           % self.subject)
+        if self.subject:
+            self.skipped.append(self.subject)
+        return self._restart_queue()
+
+    def _restart_queue(self):
+        """回「我的任务」页，按清单**重新评估**每张卡；返回新答题页那一屏。"""
         if self.cards >= self.max_cards:
             self._log("超能模式：本次已进过 %d 张卡，不再换科目。" % self.cards)
             return None, []
+        self._log("超能模式：回任务列表，按清单重新评估各科目。")
         _frame, lines = self._leave_quiz()
         if not lines:
             return None, []
@@ -163,13 +190,12 @@ class SupermodeFlow(object):
     # ------------------------------------------------------------------
     # 内部：科目与预算
     # ------------------------------------------------------------------
-    def _finish_current(self):
-        """当前科目算作“刷够了”，本次不再回头刷它。"""
+    def _drop_current(self, done_note):
+        """当前科目本次不再进；`done_note` 说明原因（够数 / 卡题）。"""
         if not self.subject_key:
             return
         self.spent.add(self.subject_key)
-        self._log("超能模式：「%s」本科目够数了（本次上限 %d 题）。"
-                  % (self.subject, self.budget))
+        self._log("超能模式：" + done_note)
 
     def _begin(self, card):
         """进入一个科目：换科目才算新预算（同一科目换组不重算）。"""
@@ -331,9 +357,13 @@ class SupermodeFlow(object):
         card, _frame, lines = self.dashboard.locate(
             lambda cards: self._choose(cards, prefer))
         if card is None:
-            done = "、".join(self.visited)
+            notes = []
+            if self.visited:
+                notes.append("本次刷过：%s" % "、".join(self.visited))
+            if self.skipped:
+                notes.append("卡题跳过：%s" % "、".join(self.skipped))
             self._log("超能模式：没有要刷的科目了%s，本次运行结束。"
-                      % ("（本次刷过：%s）" % done if done else ""))
+                      % ("（%s）" % "；".join(notes) if notes else ""))
             return None, []
         self.cards += 1
         self._begin(card)
