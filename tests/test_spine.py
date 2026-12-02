@@ -389,6 +389,33 @@ class GoHomeTest(unittest.TestCase):
         self.assertIn("仍未看到首页特征词", spine.logs.text())
 
 
+class ScrollPageTest(unittest.TestCase):
+    """S11：`scroll_page()` 就是“滚一屏 + 等它就绪”，找卡时靠它翻列表。"""
+
+    PAGES = [(10, [(box(0, 0, 10, 10), "第一屏")]),
+             (200, [(box(0, 0, 10, 10), "第二屏")])]
+
+    def test_scrolls_down_and_returns_the_new_screen(self):
+        pages = make_pages(self.PAGES)
+        spine, device = build(pages)
+        frame, lines = spine.scroll_page()
+        self.assertIsNotNone(frame)
+        self.assertEqual(["down"], device.scrolls)
+        self.assertEqual(pages[1]["lines"], lines)
+
+    def test_scrolls_up_when_asked(self):
+        pages = make_pages(self.PAGES)
+        spine, device = build(pages, start=1)
+        _frame, lines = spine.scroll_page(down=False)
+        self.assertEqual(["up"], device.scrolls)
+        self.assertEqual(pages[0]["lines"], lines)
+
+    def test_failed_capture_returns_empty(self):
+        spine, device = build(make_pages(self.PAGES))
+        device.fail_caps = True
+        self.assertEqual((None, []), spine.scroll_page())
+
+
 class DashboardReadTest(unittest.TestCase):
     """走到仪表盘后，`look()` 的结果直接能喂给 `dashboard_rows`。"""
 

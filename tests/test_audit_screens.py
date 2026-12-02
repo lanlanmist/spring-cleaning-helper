@@ -94,6 +94,18 @@ class OtherStatesTest(unittest.TestCase):
 
 
 class CollectShotsTest(unittest.TestCase):
+    """这几条读的是本机 `screenshots/` 里的真机批次（不进 git、不进快照）。
+
+    素材不在时整类跳过——否则从仓里克隆出来跑 `unittest discover` 就是三条红，
+    与代码对不对无关。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        for rel in ("screenshots/20261125_175902", "screenshots/20261125_174408"):
+            if not audit._png_in(os.path.join(ROOT, rel)):
+                raise unittest.SkipTest("本机缺真机批次：%s" % rel)
+
     def test_explicit_dir_found(self):
         shots = audit.collect_shots(["screenshots/20261125_175902"])
         self.assertTrue(shots)

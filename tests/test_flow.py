@@ -17,12 +17,15 @@ from core import supermode as sm
 from core.flow import DEFAULT_MAX_REFRESH, BACK_KEY, SupermodeFlow
 from tests.test_dashboard import SHELL, PACKAGE, step_page
 from tests.test_spine import build, make_pages
-from tests.test_supermode import CardsTest
+from tests.test_supermode import CardsTest, GroupCardsTest
 
 CFG = {"enabled": True, "package": PACKAGE,
        "steps": [{"find": "学习强行"}, {"find": "信息技术部"},
                  {"find": "我的任务"}],
-       "max_refresh": 2}
+       "max_refresh": 2,
+       # 老用例走“不筛选”那条路（S11 的空清单 = 已练习最少）；按清单挑科目
+       # 由 `SubjectTest` 另测，两边互不干扰
+       "subjects": ""}
 
 
 def bx(x0, y0, x1, y1):
@@ -153,7 +156,7 @@ class NextQuizTest(unittest.TestCase):
         self.assertEqual(0, len(spine.backs), "已在答题页就别再按返回")
         self.assertEqual([], tap_names(device), "也别再去仪表盘挑卡")
         self.assertEqual(1, flow.cards)
-        self.assertIn("App 已自己进了下一张卡", spine.logs.text())
+        self.assertIn("App 已自己进了下一组", spine.logs.text())
 
     def test_does_not_reenter_the_card_just_left(self):
         """换卡要真的换一张：三张卡都 0 次时 `pick` 会一直回同一张。"""
@@ -190,7 +193,7 @@ class NextQuizTest(unittest.TestCase):
 class RefreshTest(unittest.TestCase):
     def test_refresh_is_capped_by_config(self):
         flow, spine, _device = build_flow(start=3)
-        flow._turn = lambda reason: (None, [])
+        flow._turn = lambda reason, prefer=None: (None, [])
         self.assertEqual(2, flow.max_refresh)
         for _ in range(2):
             flow.refresh()
@@ -230,6 +233,148 @@ class ConfigTest(unittest.TestCase):
         flow, _spine, _device = build_flow(start=3, config={})
         self.assertEqual(("学习强行", "信息技术部", "我的任务"), flow.steps)
         self.assertEqual(sm.DEFAULT_PACKAGE, flow.package)
+
+
+# ======================================================================
+# S11：科目清单 + 按科目冻结的预算（2026-12-02 真机取证）
+# ======================================================================
+# 那一屏的形状见 `tests.test_supermode.GroupCardsTest`：科技法规 42/50（没达标）
+# +「研发陪练」大类下的单行式子科目（`LINUX  0 / 60 题  ...  前往答题>`）。
+
+# 清单：只刷科技法规，研发陪练里只刷 LINUX / JAVA（VUE 不碰）
+S11_CFG = dict(CFG, subjects="[科技法规][研发陪练](LINUX|JAVA)")
+QUIZ = [(bx(300, 340, 460, 392), "1单选题"),
+        (bx(900, 340, 1020, 392), "1/5")]
+EXIT_DIALOG = [(bx(360, 1260, 470, 1310), "取消"),
+               (bx(600, 1260, 720, 1310), "退出")]
+
+
+def s11_lines(practiced=42):
+    return GroupCardsTest().lines(practiced)
+
+
+def s11_pages():
+    """首页 → 三步 → 我的任务（S11 卡）→ 答题页 → 退出弹窗 → 列表 → 答题页。"""
+    return flow_pages()[:3] + make_pages([
+        (80, s11_lines()),
+        (100, QUIZ),
+        (120, EXIT_DIALOG),
+        (140, s11_lines()),
+        (160, QUIZ),
+    ])
+
+
+class SubjectTest(unittest.TestCase):
+    """按清单挑科目、预算进科目时冻结、够数换下一个。"""
+
+    def test_budget_is_frozen_when_entering_the_subject(self):
+        """科技法规 50/42：未答 8 题上浮 10% = 9 题——不是整科 50 也不是 55。"""
+        flow, spine, device = build_flow(s11_pages(), config=S11_CFG)
+        frame, _lines = flow.open()
+        self.assertIsNotNone(frame)
+        self.assertEqual("科技法规", tap_names(device)[-1])
+        self.assertEqual(1, flow.token)
+        self.assertEqual(9, flow.auto_limit())
+        self.assertIn("「科技法规」任务目标 50 / 已练习 42，本次最多答 9 题",
+                      spine.logs.text())
+
+    def test_same_subject_next_group_keeps_the_budget(self):
+        """App 自己进了下一组：卡数 +1，但 token 与预算都不动（S11 的核心）。"""
+        flow, _spine, _device = build_flow(s11_pages(), config=S11_CFG)
+        flow.open()
+        flow.next_quiz()
+        self.assertEqual(1, flow.token)
+        self.assertEqual(9, flow.auto_limit())
+        self.assertEqual(2, flow.cards)
+
+    def test_next_subject_goes_back_and_takes_the_next_one(self):
+        """科技法规够了：返回列表，进「研发陪练」下的 LINUX。"""
+        flow, spine, device = build_flow(s11_pages(), config=S11_CFG)
+        flow.open()
+        before = len(device.taps)
+        frame, _lines = flow.next_subject()
+        self.assertIsNotNone(frame)
+        self.assertEqual("研发陪练/LINUX", flow.subject)
+        self.assertEqual(2, flow.token)
+        self.assertEqual(66, flow.auto_limit(), "60 题上浮 10% = 66")
+        self.assertEqual({"科技法规"}, flow.spent)
+        self.assertEqual("退出", tap_names(device)[before])
+        self.assertEqual("LINUX", tap_names(device)[-1])
+        self.assertIn("「研发陪练/LINUX」任务目标 60 / 已练习 0", spine.logs.text())
+
+    def test_choice_follows_the_list_and_skips_finished(self):
+        flow, _spine, _device = build_flow(start=3, config=S11_CFG)
+        found = sm.cards(s11_lines(practiced=42))
+        self.assertEqual("科技法规", flow._choose(found).label())
+        flow.spent.add("科技法规")
+        self.assertEqual("研发陪练/LINUX", flow._choose(found).label())
+        flow.spent.add("研发陪练/LINUX")
+        self.assertEqual("研发陪练/JAVA", flow._choose(found).label(),
+                         "VUE 不在清单里，不该被挑中")
+
+    def test_subject_already_on_target_is_skipped(self):
+        flow, spine, _device = build_flow(start=3, config=S11_CFG)
+        picked = flow._choose(sm.cards(s11_lines(practiced="92")))
+        self.assertEqual("研发陪练/LINUX", picked.label())
+        self.assertIn("「科技法规」已达标（已练习 92 / 目标 50），跳过",
+                      spine.logs.text())
+
+    def test_group_without_children_takes_every_subject(self):
+        flow, _spine, _device = build_flow(
+            start=3, config=dict(CFG, subjects="[研发陪练]"))
+        self.assertEqual("研发陪练/LINUX",
+                         flow._choose(sm.cards(s11_lines())).label())
+
+    def test_list_is_announced_at_start(self):
+        flow, spine, _device = build_flow(start=3, config=S11_CFG)
+        flow._log_subjects()
+        self.assertIn("超能模式：只刷 [科技法规]、[研发陪练](LINUX|JAVA)。",
+                      spine.logs.text())
+
+    def test_unknown_subject_ends_with_a_summary(self):
+        flow, spine, _device = build_flow(
+            s11_pages(), config=dict(CFG, subjects="[不存在的科目]"))
+        frame, lines = flow.open()
+        self.assertIsNone(frame)
+        self.assertEqual([], lines)
+        self.assertIn("没有要刷的科目了", spine.logs.text())
+
+
+class DirtyGroupTest(unittest.TestCase):
+    """真机取证：同一张卡在不同屏读到的大类名不一样，去重键必须稳定。
+
+    滚到「研发陪练」那一屏时，OCR 曾把大类名切成半个词（读到过 `?/LINUX`），
+    下次再读又变成干净的 `研发陪练/LINUX`。要是拿脏名字当去重键，同一张卡
+    会被当成两张、预算重算一遍——S11 要根治的“刷超”就回来了。
+    """
+
+    @staticmethod
+    def _rows(min_y=1075, group="研发陪练"):
+        return [(cx, cy, group if text == "研发陪练" else text)
+                for cx, cy, text in GroupCardsTest.ROWS if cy >= min_y]
+
+    def _lines(self, min_y=1075, group="研发陪练"):
+        return [(bx(cx - 10, cy - 5, cx + 10, cy + 5), text)
+                for cx, cy, text in self._rows(min_y, group)]
+
+    def test_card_without_any_group_is_named_after_the_list(self):
+        """大类名整行没读到时，子科目照样按清单归位。"""
+        flow, _spine, _device = build_flow(start=3, config=S11_CFG)
+        card = flow._choose(sm.cards(self._lines()))
+        self.assertEqual("研发陪练/LINUX", card.label())
+
+    def test_dirty_group_still_matches_by_name(self):
+        """大类名被切成一个字（真机的 `?/LINUX`）：名字对就算是这一科。"""
+        flow, _spine, _device = build_flow(start=3, config=S11_CFG)
+        card = flow._choose(sm.cards(self._lines(min_y=700, group="研")))
+        self.assertEqual("研发陪练/LINUX", card.label())
+
+    def test_same_card_under_two_readings_keeps_one_budget(self):
+        flow, _spine, _device = build_flow(start=3, config=S11_CFG)
+        flow._begin(flow._choose(sm.cards(self._lines(min_y=700, group="研"))))
+        flow._begin(flow._choose(sm.cards(s11_lines(practiced=92))))
+        self.assertEqual(1, flow.token, "同一张卡不能算两次预算")
+        self.assertEqual(66, flow.auto_limit(), "60 题上浮 10% = 66")
 
 
 if __name__ == "__main__":

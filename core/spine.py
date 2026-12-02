@@ -204,6 +204,20 @@ class Spine:
             self._sleep(SCROLL_SETTLE_S)
         return ok
 
+    def scroll_page(self, down=True, frame=None):
+        """滚一屏并等它就绪，返回新的 `(frame, lines)`；滚动失败 `(None, [])`。
+
+        列表页下钻要“找卡”时会用到：当前屏没有目标就往下翻一屏再认一次。
+        与 `tap_text` 里的滚动同源，只是把“翻完再认”这一步交给调用方。
+        """
+        if frame is None:
+            frame, _lines = self.look()
+        if frame is None:
+            return None, []
+        if not self._scroll(frame, down=down):
+            return None, []
+        return self.wait_page()
+
     # ------------------------------------------------------------------
     # 找词并点
     # ------------------------------------------------------------------

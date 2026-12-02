@@ -48,6 +48,9 @@ ColumnLayout {
         if (!packageField.activeFocus
                 && packageField.text !== Params.supermodePackage)
             packageField.text = Params.supermodePackage;
+        if (!subjectsField.activeFocus
+                && subjectsField.text !== Params.supermodeSubjects)
+            subjectsField.text = Params.supermodeSubjects;
     }
 
     /// 上限卡片回填：开关与滑条都只拉值，写回在 onToggled / onMoved 里。
@@ -292,7 +295,7 @@ ColumnLayout {
     // ---------- 答题数量上限（S10：从设置页搬过来） ----------
     // 它影响的是“这一次跑几题”，跟启动按钮同页更好找。
     // 开关与超能模式联动（`ParamsModel._set_sm_enabled`）：
-    // - 开超能 → 自动关掉，题数按识别到的“已答/未答”算（未答 + 10%）；
+    // - 开超能 → 自动关掉，题数按各科目的“任务目标 / 已练习”算（未答 + 10%）；
     //   也可以再手动打开，同时打开时以这里的数字为准（core/session.py）
     // - 关超能 → 自动打开并置灰，不能再关
     Card {
@@ -332,7 +335,7 @@ ColumnLayout {
             // 没开超能模式时这一项必须开着：置灰，不能关；开着超能时反而可以手动打开
             enabled: Params.supermodeEnabled
             description: Params.supermodeEnabled
-                         ? "超能模式开着时按识别到的已答/未答自动算；手动打开则以这里的数字为准"
+                         ? "超能模式开着时按各科目的任务目标/已练习自动算；手动打开则以这里的数字为准"
                          : "未启用超能模式：上限固定开着，不能再关"
             onToggled: function (on) { Params.questionLimitEnabled = on }
         }
@@ -348,6 +351,90 @@ ColumnLayout {
             suffix: " 题"
             enabled: Params.questionLimitEnabled
             onMoved: Params.questionLimit = Math.round(value)
+        }
+    }
+
+    // ---------- 刷题科目（S11） ----------
+    // 超能模式按这一行字排队：方括号是顶级科目卡，紧跟的圆括号写该大类里
+    // **只要刷**的几个子科目（`[研发陪练](LINUX|JAVA|SQL)`）；不写括号 = 整类
+    // 都算；留空 = 不筛选，退回“已练习最少”的老规则。
+    Card {
+        objectName: "quizSubjectsCard"
+        Layout.fillWidth: true
+        spacing: 10
+
+        RowLayout {
+            width: parent.width
+            spacing: 10
+
+            Text {
+                text: "刷题科目"
+                color: Theme.text
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+                font.bold: true
+            }
+
+            Item { Layout.fillWidth: true }
+
+            StatusPill {
+                objectName: "quizSubjectsPill"
+                text: Params.supermodeSubjects.length > 0 ? "按清单排查"
+                                                         : "不筛选"
+                tone: Params.supermodeSubjects.length > 0 ? "ok" : "idle"
+            }
+        }
+
+        RowLayout {
+            width: parent.width
+            spacing: 10
+
+            TextField {
+                id: subjectsField
+                objectName: "quizSubjectsField"
+                Layout.fillWidth: true
+                enabled: !Automation.running
+
+                color: Theme.text
+                placeholderText: Params.supermodeSubjectsDefault
+                placeholderTextColor: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+                selectByMouse: true
+                leftPadding: 8
+                rightPadding: 8
+                background: Rectangle {
+                    radius: Theme.radiusSmall
+                    color: "transparent"
+                    border.width: 1
+                    border.color: subjectsField.activeFocus
+                                  ? Theme.accent : Theme.fieldBorder
+                }
+
+                onTextChanged: {
+                    if (text !== Params.supermodeSubjects)
+                        Params.supermodeSubjects = text;
+                }
+            }
+
+            PrimaryButton {
+                objectName: "quizSubjectsDefault"
+                text: "恢复默认"
+                secondary: true
+                enabled: !Automation.running
+                onClicked: Params.supermodeSubjects =
+                           Params.supermodeSubjectsDefault
+            }
+        }
+
+        Text {
+            objectName: "quizSubjectsHint"
+            width: parent.width
+            text: "方括号写顶级科目，紧跟的圆括号写这类里要刷的子科目（竖线/顿号分隔）；不写括号 = 整类都算。留空则不筛选，按已练习最少挑卡。"
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+            wrapMode: Text.WordWrap
         }
     }
 

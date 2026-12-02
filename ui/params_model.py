@@ -31,6 +31,7 @@ from config import (APP_VERSION, DEFAULT_AI_WAIT_MS, DEFAULT_CLICK_RESPONSE_MS,
                     DEFAULT_QUESTION_LIMIT, DEFAULT_RECONNECT_TIMEOUT_MIN,
                     DEFAULT_SCROLL_SETTLE_MS,
                     DEFAULT_SCRCPY_OPTIONS, DEFAULT_STEP_MS, SCRCPY_OPTIONS)
+from core import subjects as subject_list
 from core import supermode as sm
 from ui import settings, theme
 
@@ -479,6 +480,24 @@ class ParamsModel(QObject):
 
     supermodeStepCount = Property(int, _get_sm_step_count,
                                   notify=supermodeChanged)
+
+    def _get_sm_subjects(self):
+        """刷题清单（S11）：用户写的那一行字，空串 = 不筛选。"""
+        return self._supermode.get("subjects") or ""
+
+    def _set_sm_subjects(self, value):
+        # 显式空串要保留（= 不筛选）：normalize_config 只在“缺键”时才补默认
+        self._set_supermode(subjects="" if value is None else str(value).strip())
+
+    supermodeSubjects = Property(str, _get_sm_subjects, _set_sm_subjects,
+                                 notify=supermodeChanged)
+
+    def _get_sm_subjects_default(self):
+        """界面「恢复默认」用的那串字。"""
+        return subject_list.DEFAULT_TEXT
+
+    supermodeSubjectsDefault = Property(str, _get_sm_subjects_default,
+                                        constant=True)
 
     def _get_sm_use_cdp(self):
         return self._supermode.get("data_source") == "cdp"

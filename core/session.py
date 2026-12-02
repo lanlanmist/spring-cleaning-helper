@@ -35,6 +35,12 @@ S7.6 起多一样可选的 `flow`：超能模式的编排（`core/flow.py`）。
 - `STATE_UNKNOWN` 且挂了 flow：算一次 `flow.refresh()`（有次数上限），
   换到新的一屏就继续答题，换不到就停手。
 
+S11 起“到上限”不再等于“收工”：自动上限是**按科目**算的，到点先
+`flow.next_subject()` 换下一个没刷够的科目，只有清单里全够数（编排交回
+`(None, [])`）才停。预算基线跟着编排的 `token` 走——同一科目里答完一组
+回列表重进，`token` 不变，基线也就不会重置（真机 2026-12-02 就是在这里
+把 50 题刷成了 59 题）。
+
 S7.8 起再多一样可选的 `cdp`：直接读 WebView 的 DOM 取题干与选项
 （`core/cdp.py`）。它只替换“题目从哪来”这一小段——判态、提交、判分、点击
 仍走 OCR 那套。CDP 只能更快，不能成为唯一通道：没开调试、端口打不通、
@@ -243,7 +249,9 @@ class Session:
                         self._log(f"连续 {failures} 轮失败，自动停止。")
                         break
                 if self._limit_reached():
-                    break
+                    # S11：本科目够数只换科目，不结束整轮
+                    if not self._supermode_next_subject():
+                        break
                 if max_rounds and rounds >= max_rounds:
                     break
                 if self._wait(IDLE_S):
@@ -280,6 +288,9 @@ class Session:
 
         if state == STATE_GROUP_END:
             if self.flow is not None:
+                # 组结束正好卡在上限上：直接换科目，省一次“多答一组”
+                if self._limit_reached():
+                    return self._supermode_next_subject()
                 return self._supermode_turn("本组已结束")
             self._log(f"检测到组结束页面，点击“{GROUP_END_BTN}”。")
             self.pending_record = None
@@ -406,15 +417,19 @@ class Session:
         self._pending = (frame, lines)
         return True
 
-    def _supermode_turn(self, reason, refresh=False):
-        """换一张卡：组结束继续下一张，认不出则算一次重进（有上限）。
+    def _supermode_turn(self, reason, refresh=False, subject=False):
+        """换一屏答题页：组结束继续本科目、够数换科目、认不出则重进一次。
 
         拿到新的一屏就排给下一轮，并清空答题现场——新卡的第一题与上一张卡
         的最后一题没有关系，复用 `answer_ctx` 会让它按旧题去点选项。
         """
         self._log("超能模式：" + reason + "。")
-        frame, lines = (self.flow.refresh() if refresh
-                        else self.flow.next_quiz())
+        if refresh:
+            frame, lines = self.flow.refresh()
+        elif subject:
+            frame, lines = self.flow.next_subject()
+        else:
+            frame, lines = self.flow.next_quiz()
         if frame is None:
             if getattr(self.device, "offline", False):
                 # 掉线（S8）：不是“没卡了”，等设备回来再由下一轮换卡
@@ -427,6 +442,21 @@ class Session:
         self.pending_record = None
         self.state = None       # 新的一页：让下一轮把“页面状态”重新打一遍
         return True
+
+    def _supermode_next_subject(self):
+        """本科目够数了（S11）：回任务列表换下一个没刷够的科目。
+
+        没挂编排时返回 False——手动上限/经典流程照老样子停。超能模式下手动
+        上限又被人为打开时也一样：那是用户定的总量（S10“手动值优先”），
+        到点该收工，不该借“换科目”再刷下去。
+        """
+        if self.flow is None:
+            return False
+        if getattr(self.cfg, "question_limit_enabled", True):
+            self._log("超能模式：已到手动上限，本次运行结束。")
+            self.stop_event.set()
+            return False
+        return self._supermode_turn("本科目够数，换下一个科目", subject=True)
 
     # ==================================================================
     # 各状态分支
@@ -1075,7 +1105,12 @@ class Session:
         return self.cfg.click_response_ms / 1000.0
 
     def _limit_now(self):
-        """`(上限, 换卡标记)`。手动上限全程累计（标记恒 0）；超能自动上限按卡重算。"""
+        """`(上限, 科目标记)`。
+
+        手动上限全程累计（标记恒 0）；超能模式的自动上限**按科目**算（S11），
+        标记用编排的 `token`：同一科目里答完一组、回列表重进同一张卡，token
+        不变，基线也就不会重置（2026-12-02 真机把 50 题刷成 59 题就是这里）。
+        """
         manual = int(getattr(self.cfg, "question_limit", 0) or 0)
         if getattr(self.cfg, "question_limit_enabled", True):
             return manual, 0
@@ -1085,7 +1120,7 @@ class Session:
         if not auto:
             # 识别还没到位：先按手动值守一道，别放着无限跑
             return manual, 0
-        return auto, int(getattr(self.flow, "cards", 0))
+        return auto, int(getattr(self.flow, "token", 0) or 0)
 
     def _limit_reached(self):
         """到上限了没；到点记一行原因并返回 True。"""
@@ -1093,17 +1128,21 @@ class Session:
         if not limit:
             return False
         if mark and (mark, limit) != self._limit_mark:
-            # 换了一张卡：上限与基线一起换。累计已答直接比新上限的话，
-            # 第二张卡一进去就“已超额”，等于只答第一张
+            # 换了科目：上限与基线一起换。累计已答直接比新上限的话，
+            # 第二个科目一进去就“已超额”，等于只答第一个
             self._limit_mark = (mark, limit)
             self._limit_base = self.stats["answered"]
-            self._log(f"超能模式：本卡自动上限 {limit} 题"
+            self._log(f"超能模式：「{self._subject_name()}」本次上限 {limit} 题"
                       f"（从第 {self._limit_base + 1} 题起算）。")
         if self.stats["answered"] - self._limit_base >= limit:
             self._log(f"已完成 {self.stats['answered']} 题，"
-                      "达到上限，自动停止。")
+                      f"达到「{self._subject_name()}」本次上限 {limit} 题。")
             return True
         return False
+
+    def _subject_name(self):
+        """日志用：当前科目名；没有编排时是手动上限。"""
+        return getattr(self.flow, "subject", "") or "手动"
 
     def _tap(self, pos, name):
         """点一下并等点击响应延时；返回 True 表示点成功且未被打断。"""

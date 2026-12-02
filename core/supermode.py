@@ -33,13 +33,15 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
 from config import SAME_ROW_Y
+from core import subjects
 
 # 仪表盘行右侧的动作按钮。OCR 偶尔把“前往答题”读成“前往 答题”，
 # 归一化（去空白）后仍能命中，所以这里只列词，不列带空格的写法。
 ACTION_WORDS = ("前往答题", "去答题", "继续答题", "开始答题")
 
-# 进度 “3/10”；斜杠可能是全角，两侧可能带空格
-PROGRESS_RE = re.compile(r"(\d+)\s*[/／⁄]\s*(\d+)")
+# 进度 “3/10”；斜杠可能是全角，两侧可能带空格。真机还见过 `0./60题`
+# （OCR 在数字后面多点了一个点），所以允许数字与斜杠之间夹一个点。
+PROGRESS_RE = re.compile(r"(\d+)\s*[.。·]?\s*[/／⁄]\s*(\d+)")
 
 # `dhash` 的边长与稳定阈值：64 位里差 6 位以内算“没动”
 DHASH_SIZE = 8
@@ -235,7 +237,7 @@ def progress_text(row):
 # ======================================================================
 # 任务卡片（真机「我的任务」页的形状）
 # ======================================================================
-# 这一页**不是** `3/10` 那种进度，而是一张卡三行：
+# 顶级科目是一张卡三行：
 #   风险传导  前往答题>            ← 标题行（带按钮）
 #   任务目标 已练习 超目标 完成率    ← 表头行
 #   20      22     (空)  110.00%  ← 数值行（空格是 OCR 没读到的）
@@ -243,8 +245,22 @@ def progress_text(row):
 # 归到最近的那一列。`METRIC_ROW_GAP` 是护栏：下一张卡的数值行如果离上一张
 # 的表头太远，宁可丢掉也不能算进上一张（实机上「研发陪练」的 332 就差点
 # 被算到「科技法规」头上）。
+#
+# 大类的子科目是另一副样子（2026-12-02 真机 `screenPNG/2026.12.02-raw`）：
+#   研发陪练                        ← 大类名（纯标题行，没有按钮）
+#   已练习 完成率 / 0  0.00%        ← 这一类的汇总（不是子科目的）
+#   LINUX              前往答题>    ← 子科目标题行（按钮在这一行）
+#   0 / 60 题  完成率 0.00%         ← 子科目的进度在**下一行**
+# 所以“带按钮但自己没有进度”的行先按卡片建出来，紧跟的下一行若带 `a / b 题`
+# 就补上任务目标与已练习，并把上面最近的大类名记进 `group`。
+#
+# 大类名要**被它自己的汇总行确认**才算数：页面标题「我的任务」也是纯标题行，
+# 但下面直接就是卡片；大类名下面紧跟的是「已练习 / 完成率」汇总（见 `cards`）。
 METRIC_WORDS = ("任务目标", "已练习", "超目标", "完成率")
 METRIC_ROW_GAP = 300
+# 大类名与它最后一行子科目之间隔着 6 行子科目（LINUX…SQL），实测 ~1700px；
+# 这个数只用来防“隔了一个章节还挂在前一个大类名下”，不必抠得很紧。
+GROUP_GAP = 2200
 PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 INT_RE = re.compile(r"^\d+$")
 
@@ -254,7 +270,11 @@ DEFAULT_SKIP_WORDS = ("风险传导",)
 
 @dataclass
 class Card(object):
-    """仪表盘上的一张任务卡。"""
+    """仪表盘上的一张任务卡。
+
+    `group` 是子科目所属的大类名（「研发陪练」下那个 LINUX 就是 `group="研发陪练"`）；
+    顶级科目卡为空。刷题清单靠它区分“大类的某个子科目”。
+    """
 
     title: str
     y: float
@@ -263,6 +283,7 @@ class Card(object):
     practiced: Optional[int] = None
     rate: Optional[float] = None
     items: List[Tuple[object, str]] = field(default_factory=list)
+    group: str = ""
 
     @property
     def headroom(self):
@@ -271,9 +292,13 @@ class Card(object):
             return None
         return max(0, self.target - self.practiced)
 
+    def label(self):
+        """日志用：`研发陪练/LINUX`、`科技法规`。"""
+        return "%s/%s" % (self.group, self.title) if self.group else self.title
+
     def summary(self):
         """日志用：`重点业务 50/65 130.0%`。"""
-        parts = [self.title]
+        parts = [self.label()]
         if self.target is not None or self.practiced is not None:
             parts.append("%s/%s" % (self.target if self.target is not None else "?",
                                     self.practiced if self.practiced is not None else "?"))
@@ -298,36 +323,176 @@ def _nearest_header(headers, x):
     return min(headers, key=lambda item: abs(item[0] - x))[1]
 
 
+def _summary_row(row):
+    """这一行像不像「已练习 / 完成率」这种汇总表头。
+
+    跟 `_metric_headers` 的分工：那个要按列对位读数字，必须看到两个以上的
+    **框**；这里只回答“这一行是大类的汇总吗”，所以 OCR 把两格并成一个框
+    （真机读到过 `已练习完成率`）也算。
+    """
+    hits = [word for word in METRIC_WORDS if word in normalize(row.text)]
+    return len(hits) >= 2
+
+
 def _card_title(row):
-    """标题行去掉按钮文字与末尾箭头。"""
+    """标题行去掉按钮文字与末尾的箭头/冒号。
+
+    真机「SQL」被 OCR 读成 `SQL:`（子科目行末尾常有冒号），不剥掉就匹配不上
+    清单里的 `SQL`。
+    """
     title = row.text
     for word in ACTION_WORDS:
         title = title.replace(word, "")
-    return title.rstrip(">＞»› ").strip()
+    return title.rstrip(">＞»›:：.。·|-_ ").strip()
 
 
-def cards(lines, row_gap=SAME_ROW_Y, metric_gap=METRIC_ROW_GAP):
-    """把一屏 OCR 聚成任务卡；从上到下返回。"""
+def _plain_title(items):
+    """子科目行的标题：取动作按钮之前的那几格，去掉进度、百分比与表头词。
+
+    真机上这一行的右半截是 `0 / 60 题  完成率 0.00%  前往答题>`，左半截才是
+    科目名（`LINUX`）；也有 OCR 把两者并进同一个框的情况，所以按“进度正则
+    之前的文字”截断，比按格子取更稳。
+    """
+    parts = []
+    for _box, text in items:
+        blob = normalize(text)
+        if not blob:
+            continue
+        if any(normalize(word) in blob for word in ACTION_WORDS):
+            break
+        parts.append(fold(text))
+    joined = " ".join(parts)
+    joined = PROGRESS_RE.split(joined)[0]
+    joined = PERCENT_RE.split(joined)[0]
+    for word in ("完成率", "已练习", "任务目标", "超目标") + ACTION_WORDS:
+        joined = joined.replace(word, " ")
+    return joined.strip(" >＞»›·|-_")
+
+
+def _rate_of(items):
+    """行内百分比（`完成率 0.00%` → 0.0）；没有返回 None。"""
+    for _box, text in items:
+        hit = PERCENT_RE.search(fold(text))
+        if hit:
+            return float(hit.group(1))
+    return None
+
+
+def _bare_title(row):
+    """这一行是不是“纯标题”（没有按钮、没有进度、不是表头/数值行）。
+
+    回到 `""` 表示不是。实机「研发陪练」就是这样一行，它下面紧跟“已练习 /
+    完成率”表头与数值，再下面才是 LINUX / PYTHON 这些子科目行。
+
+    注意页面标题（「我的任务」）同样满足这些条件；是不是大类名由调用方按
+    “下一行是不是汇总表头”再判一次。
+    """
+    if row.action is not None:
+        return ""
+    if PROGRESS_RE.search(fold(row.text)):
+        return ""
+    if _metric_headers(row.items):
+        return ""
+    if PERCENT_RE.search(fold(row.text)):
+        return ""
+    if INT_RE.match(normalize(row.text)):
+        return ""
+    return _plain_title(row.items)
+
+
+def _group_of(group, group_y, y, group_gap):
+    """这一行归哪个大类：`""` 表示不是大类的子科目。
+
+    `group_y=None` 表示大类名是**上一屏**认到的（列表滚动后标题已经翻出去），
+    这种继承来的整屏都算它下面。
+    """
+    if not group:
+        return ""
+    if group_y is None:
+        return group
+    return group if y - group_y <= group_gap else ""
+
+
+def cards(lines, row_gap=SAME_ROW_Y, metric_gap=METRIC_ROW_GAP,
+          group_gap=GROUP_GAP, inherit_group=""):
+    """把一屏 OCR 聚成任务卡；从上到下返回。
+
+    两类卡都收：
+
+    - 顶级科目卡：标题+按钮 / 表头 / 数值三行，数值按表头列对位；
+    - 大类的子科目：标题+按钮一行、`0 / 60 题  完成率 0.00%` 一行，前一行
+      建卡、后一行补数字，并带上所属大类名（`group`）。
+
+    `inherit_group` 给“翻了一屏之后大类标题已经看不见”的场合：调用方把上一屏
+    认到的大类名传进来，这一屏的子科目就都算它的。
+    """
     out = []
     current = None
     headers = []
     header_y = None
+    group = inherit_group    # 最近一个**确认过**的大类名
+    group_y = None
+    pending = None           # 刚读到的纯标题行，等下一行决定它是不是大类名
     for row in dashboard_rows(lines, row_gap):
+        bare = _bare_title(row)
+        if bare:
+            # 纯标题行有两种：大类名（「研发陪练」）与页面标题（「我的任务」）。
+            # 区别在下一行——大类名紧跟一格「已练习 / 完成率」汇总，页面标题
+            # 下面直接就是卡片。先记下，等下一行再定，别把页面标题当大类。
+            pending = (bare, row.y)
+            continue
+        found = _metric_headers(row.items)
+        if pending is not None:
+            if found or _summary_row(row):
+                group, group_y = pending          # 大类名被自己的汇总行确认
+                pending = None
+            elif row.action is not None:
+                pending = None                    # 页面标题：下面是卡片
         if row.action is not None:
+            progress = PROGRESS_RE.search(fold(row.text))
+            if progress and not found:
+                # 进度与按钮挤在同一行（真机还没见过，留一道兜底）
+                current = Card(title=_plain_title(row.items), y=row.y,
+                               action=row.action,
+                               target=int(progress.group(2)),
+                               practiced=int(progress.group(1)),
+                               rate=_rate_of(row.items),
+                               items=list(row.items),
+                               group=_group_of(group, group_y, row.y,
+                                               group_gap))
+                headers, header_y = [], None
+                out.append(current)
+                continue
+            # 标题行带按钮：顶级科目卡，或大类的子科目（数字在下一行）
             current = Card(title=_card_title(row), y=row.y, action=row.action,
-                           items=list(row.items))
+                           items=list(row.items),
+                           group=_group_of(group, group_y, row.y, group_gap))
             headers, header_y = [], None
             out.append(current)
             continue
         if current is None:
             continue
-        found = _metric_headers(row.items)
         if found:
-            if header_y is not None and row.y - header_y > metric_gap:
-                # 离上一张卡的表头太远：这是下一张卡的表头，而那张卡在屏上
-                # 没有按钮（实机「研发陪练」就是这样），认不出它，宁可丢。
+            if current.target is not None \
+                    or (header_y is not None
+                        and row.y - header_y > metric_gap):
+                # 这张卡的数已经读到了，或者离上一张的表头太远：都是**下一个
+                # 区块**的表头（实机「研发陪练」的汇总就紧跟在其后），它上面
+                # 那行没有按钮，认不出它，宁可丢也不能把上一张的数盖掉。
+                headers, header_y = [], None
                 continue
             headers, header_y = found, row.y
+            # 带三行指标的才是顶级卡；大类汇总那两行不算，别把子科目顶掉
+            current.group = ""
+            continue
+        progress = PROGRESS_RE.search(fold(row.text))
+        if progress and current.target is None \
+                and row.y - current.y <= metric_gap:
+            # 子科目的进度行：`0 / 60 题  完成率 0.00%`
+            current.target = int(progress.group(2))
+            current.practiced = int(progress.group(1))
+            current.rate = _rate_of(row.items)
+            headers, header_y = [], None
             continue
         if not headers or header_y is None or row.y - header_y > metric_gap:
             continue
@@ -550,8 +715,9 @@ def _step_entries(raw):
 def normalize_config(raw):
     """`params.supermode` 归一化：**管到的键**填全，没管的键原样留着。
 
-    只碰 `enabled` / `app_name` / `package` / `steps` / `data_source` 五个键；
-    `expand_depth`、`max_refresh` 之类留给 S7.6，手改过的值不许被这里抹掉。
+    只碰 `enabled` / `app_name` / `package` / `steps` / `data_source` /
+    `subjects` 六个键；`expand_depth`、`max_refresh` 之类留给 S7.6，手改过的
+    值不许被这里抹掉。
 
     缺省即“开着、走 CDP、包名用数智江南那个”（S10 按用户要求改的口径）：
     超能模式是主用法，默认关掉等于每台机器第一次跑都要先去答题页打开一次。
@@ -564,7 +730,21 @@ def normalize_config(raw):
     out["steps"] = _step_entries(data.get("steps"))
     source = str(data.get("data_source") or "").strip().lower()
     out["data_source"] = source if source in DATA_SOURCES else DEFAULT_SOURCE
+    out["subjects"] = _subjects_text(data.get("subjects"))
     return out
+
+
+def _subjects_text(value):
+    """刷题科目清单（S11）：缺省用默认清单，**显式空串保留**（= 不筛选）。
+
+    与 `_as_text` 的区别就在这里：科目清单清空是用户的合法选择（回到老规则：
+    挑已练习最少的卡），不该被默认值顶回来。
+    """
+    if value is None:
+        return subjects.DEFAULT_TEXT
+    if not isinstance(value, str):
+        return subjects.DEFAULT_TEXT
+    return value.strip()
 
 
 def auto_limit(target, practiced):

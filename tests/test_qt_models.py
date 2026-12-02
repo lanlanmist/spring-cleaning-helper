@@ -283,6 +283,25 @@ class ParamsModelTest(ModelTestCase):
         self.assertEqual(model.supermodeSteps,
                          ["学习强行", "信息技术部", "我的任务"])
 
+    def test_subject_list_defaults_and_round_trips(self):
+        """S11：刷题清单缺省填用户给的那一串，手写的空串照原样存（= 不筛选）。"""
+        model = self.make()
+        self.assertEqual(model.supermodeSubjects,
+                         "[重点业务][科技法规][研发陪练](LINUX|JAVA|SQL)")
+        self.assertEqual(model.supermodeSubjects,
+                         model.supermodeSubjectsDefault)
+
+        model.supermodeSubjects = "[科技法规]"
+        self.assertEqual(model.supermodeSubjects, "[科技法规]")
+        model.flush()
+        self.assertEqual(_read(self.path)["supermode"]["subjects"],
+                         "[科技法规]")
+
+        model.supermodeSubjects = ""
+        model.flush()
+        self.assertEqual(_read(self.path)["supermode"]["subjects"], "",
+                         "空串 = 不筛选，不能被归一化改回默认")
+
     def test_supermode_signal_fires_once_per_real_change(self):
         model = self.make()
         seen = []

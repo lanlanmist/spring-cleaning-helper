@@ -1577,6 +1577,7 @@ Spine 只把人送到答题页。
 | `v4-s7-cdp-quiz-b` | 2026-12-01 | 170 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机整轮脚本 `_build/batch_regress.py --data-source cdp`、现场取证 `_build/doubao_gap_diag.py` / `doubao_node_diag.py` 与结果 `batch_regress_s78{,c,d,e}.txt` 留在 `_build` 不进快照） | `_snapshots/v4-s7-cdp-quiz-b.zip`（3433.9 KB，sha256 `5e0a00d0…fe945ab1`） | `v4-s7-cdp-quiz-b` | 同上 |
 | `v4-s8-reconnect` | 2026-12-01 | 173 文件（S8：**断线自愈**——新增 `core/reconnect.py` 150 行（`looks_offline` 认六种 adb 口吻、`Reconnector` 2s 轮询 / 15s `adb reconnect` / 超时放弃，时钟与等待全注入、`on_attempt` 进度回调）+ `tests/test_reconnect.py` 12 条 + `tests/test_session_reconnect.py` 13 条；`core/device.py` 加 `offline`（只认掉线，锁超时/解码失败不置位）；`adb_service.py` 加 `reconnect()`（先 `reconnect offline` 再按 serial 重连）；`core/session.py` 加 `reconnector` 注入与 `_handle_device_lost` / `_rebuild_channel` / `_note_reconnect` / `_wait_minutes`，超能模式两处空屏先判掉线；`config.py` 三常量、`app_state.RunConfig.reconnect_timeout_min`、`params.json` 同键；`ui/params_model.py` 加 `reconnectTimeout`、`ui/automation_model.py` 加两个状态文案与「正在重连 (n)」、`SettingsPage.qml` 加「断线自愈」卡；`tests/test_device.py` +4、`test_automation` +3、`test_qt_pages` 滑条 5→6；`docs` §4 补 S8 段、§9.2 补勾） | `_snapshots/v4-s8-reconnect.zip`（3452.5 KB，sha256 `c7f27543…ceaa5c08`） | `v4-s8-reconnect` | 验收：**966 tests OK**（933+33）；真机**规格那条验收手段失效**——`adb kill-server` 之后客户端自己拉起 daemon（`_build/adb_kill_probe.py` 8 轮全 `rc=0`、只是慢到 5.7s，stderr 只有 `* daemon started successfully`），两次整轮 6 题 0 行断线痕迹、无 `paused_offline`；改用 `adb usb` 重启设备端 adbd（`_build/adb_usb_probe.py` 3 轮：设备真的消失 0.5~0.75s、`error: closed` / `device 'XXX' not found`），`batch_regress.py` 加 `--bounce-usb` / `--bounce-for`；真机整轮 `--questions 6 --supermode --bounce-usb 90 --bounce-for 12` 3m21s：重启 adbd 19 次（15 次设备已不在）、三次掉线全被接住（`paused_offline → reconnecting` ×3，每轮等 4~5s 恢复后“重新截一屏继续当前题”）、判分 **6/6**、进卡 2 张、点击 22 次、导出 `screenshots/20261201_134755/`（md 1574 B + xlsx 6030 B） |
 | `v4-s8-reconnect-b` | 2026-12-01 | 173 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机取证脚本 `_build/adb_kill_probe.py` / `_build/adb_usb_probe.py`、整轮脚本 `_build/batch_regress.py --bounce-usb` 与结果 `batch_s8_reconnect{,2,3}.txt` 留在 `_build` 不进快照） | `_snapshots/v4-s8-reconnect-b.zip`（3453.4 KB，sha256 `34376605…64e81c6`） | `v4-s8-reconnect-b` | 同上 |
+| `v4-s11-subject-queue` | 2026-12-02 | 178 文件（S11：**按清单排队刷科目 / 预算不再被重进重置**——新增 `core/subjects.py`（`Rule` + `parse_rules`：`[重点业务][科技法规][研发陪练](LINUX|JAVA|SQL)`，方括号顶级科目、紧跟圆括号只认那几个子科目、不写括号=整类、留空=不筛选；`norm()` NFKC 折叠）+ `tests/test_subjects.py`；`core/flow.py` 加清单排队（`_choose` 按清单顺序、`_canonical` 把子科目归到清单写的大类，OCR 切碎的大类名不会再触发预算重算）、`budget` 进科目时冻结、`token` 只在换科目时 +1、`MAX_CARDS` 12→200（只当安全阀）；`core/session.py` 上限按 `(auto, flow.token)` 双基线判，够数先 `_supermode_next_subject()` 回列表换下一个未达标科目（手动上限优先时收工）；`core/supermode.py` 认 `0./60题` / `SQL:` / 并成一框的「已练习完成率」，纯标题行须被下一行汇总表头确认（页面标题「我的任务」不再当大类名）；`core/dashboard.py` 加 `locate()`（边翻边认、找不到滚回原位、`MAX_SCREENS=4`）+ `read(lines, group)` 跨屏继承大类名；`ui/params_model.py` 加 `supermodeSubjects` / `supermodeSubjectsDefault`、`QuizPage.qml` 加「刷题科目」卡、`params.json` 加 `supermode.subjects`；`tests/test_audit_screens.py` 素材依赖用例改整类跳过；测试 +58） | `_snapshots/v4-s11-subject-queue.zip`（3495.1 KB，sha256 `8451d0ae…cfb5b9`） | `v4-s11-subject-queue` | 验收：**1061 tests OK**（1003+58；仓内镜像 1057 OK + 1 类跳过）；真机只读 `_build/s11_live/_verify_cards.py --locate`（46HDU19821003257 / PCT_AL10，1080×2310）：顶屏 3 卡读对（风险传导 20/20、重点业务 **50/54**、科技法规 **50/92 184.0%**），两张已达标跳过 → 下翻一屏 6 个子科目全带 `研发陪练/` → 挑中 `研发陪练/LINUX`、预算 **66**（60 题上浮 10%）；59 题的根因是「每答完一组回列表重进同一张卡 → 上限基线被重置 → 靠旧 `MAX_CARDS=12` 拦下」，已冻结预算修在根上 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -1933,6 +1934,27 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   `_build/s10_browser_min.png`、`_build/s10_page_{device,quiz,settings}.png`。
   验收脚本踩过一个坑：`bind_models()` 的返回值不留引用，`setContextProperty` 的模型
   会被 GC，QML 里一切属性读成 `undefined`（截图全空）——脚本已改，产品侧无此问题
+- [x] **S11 按清单排队刷科目**（2026-12-02，`v4-s11-subject-queue`）：对照
+  `screenPNG/2026.12.02-raw` 里 59 题的那张试用图逐条查：
+  ① **刷超**（50 题刷了 59 题）：根因不是 1.1 倍算错，而是**每答完一组就回列表重进同一张
+  卡**——Session 的上限基线 `_limit_mark` 是 `(cards, limit)`，重进后两半都变，基线跟着
+  重置，上限永远碰不到；最后是旧 `MAX_CARDS=12`（12 组 × 5 题 ≈ 59）拦下的。改成进科目
+  时**冻结预算**（`flow.budget`）、`token` 只在换科目时 +1、Session 按 `(auto, token)` 双
+  基线判上限，`MAX_CARDS` 12→200 只当安全阀（五个科目全刷约 60 张卡，留 3 倍余量）；
+  ② **刷完一科就停**：`_limit_reached()` 不再直接 `break`，先 `_supermode_next_subject()`
+  回任务列表按清单找下一个未达标科目；「组结束正好卡在上限」这条路也走同一分支；S10 的
+  “手动上限优先”被人为打开时不换科目，记“已到手动上限”后收工；
+  ③ **大类只要特定组合**：新增 `core/subjects.py` 与答题页「刷题科目」文本框，默认
+  `[重点业务][科技法规][研发陪练](LINUX|JAVA|SQL)`——方括号是顶级卡，紧跟的圆括号只认
+  那几个子科目，不写括号 = 整类，留空 = 不筛选（退回“已练习最少”）；子项**只按子科目名**
+  认（真机大类名会被 OCR 切成 `?/LINUX`），`_canonical` 再把卡归到清单写的大类，同一张卡
+  两种读法共用一份预算；
+  ④ **真机 OCR 噪声**：`0./60题`（数字后多点）、`SQL:`（带冒号）、`已练习完成率`（两列并成
+  一个框）、页面标题「我的任务」也会被当成纯标题行——前三个分别放宽正则、剥尾部符号、加
+  `_summary_row`，第四个改成“纯标题行必须被下一行的汇总表头确认”；
+  `Dashboard.locate()` 边翻边认（点击坐标只对当前屏有效），找不到滚回原位，最多 4 屏；
+  **1061 tests OK**（1003+58）；真机只读验收：顶屏跳过两张已达标科目、下翻一屏 6 个子科目
+  全带 `研发陪练/`、挑中 `研发陪练/LINUX` 预算 **66**
 - 之后：S9 打包发版
 
 ### 9.3 挂账不改

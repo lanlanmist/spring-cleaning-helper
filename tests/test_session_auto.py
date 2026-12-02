@@ -3,9 +3,9 @@
 
 - `delay_auto=True` 时四个延时滑条不生效，改吃 `config.AUTO_*` 下限；
   提交窗口反向放宽到 `AUTO_SUBMIT_WAIT_S`（出现就点，早返回不慢）。
-- `question_limit_enabled=False` 时上限由编排按“已答 / 未答”算：换卡要重设
-  基线（累计已答直接比新上限的话，第二张卡一进去就“已超额”）；算不出来
-  就退回手动值。
+- `question_limit_enabled=False` 时上限由编排按“任务目标 / 已练习”算：换**科目**
+  要重设基线（累计已答直接比新上限的话，第二个科目一进去就“已超额”），同一
+  科目里换组则不重设（S11）；算不出来就退回手动值。
 """
 
 import unittest
@@ -21,11 +21,12 @@ FRAME = np.zeros((1000, 600, 3), dtype=np.uint8)
 
 
 class FakeFlow:
-    """只提供 `auto_limit()` 与 `cards`（Session 只看这两个）。"""
+    """只提供 `auto_limit()` 与 `token` / `subject`（Session 只看这三样）。"""
 
-    def __init__(self, limit=0, cards=1):
+    def __init__(self, limit=0, token=1, subject="科技法规"):
         self.limit = limit
-        self.cards = cards
+        self.token = token
+        self.subject = subject
         self.calls = 0
 
     def auto_limit(self):
@@ -75,8 +76,8 @@ class LimitTest(unittest.TestCase):
         self.assertEqual((4, 0), session._limit_now())
         self.assertEqual(0, flow.calls, "开关开着就不该去问编排")
 
-    def test_supermode_limit_comes_with_the_card_mark(self):
-        session, _hooks = make(flow=FakeFlow(limit=7, cards=3),
+    def test_supermode_limit_comes_with_the_subject_mark(self):
+        session, _hooks = make(flow=FakeFlow(limit=7, token=3),
                                question_limit=4, question_limit_enabled=False)
         self.assertEqual((7, 3), session._limit_now())
 
@@ -94,24 +95,36 @@ class LimitTest(unittest.TestCase):
     def test_reached_after_the_limit(self):
         session, hooks = make(flow=FakeFlow(limit=2), question_limit_enabled=False)
         self.assertFalse(session._limit_reached())     # 起跑：基线 0，一题没答
-        self.assertIn("本卡自动上限 2 题", hooks.texts())
+        self.assertIn("「科技法规」本次上限 2 题", hooks.texts())
         session.stats["answered"] = 1
         self.assertFalse(session._limit_reached())
         session.stats["answered"] = 2
         self.assertTrue(session._limit_reached())
-        self.assertIn("达到上限，自动停止", hooks.texts())
+        self.assertIn("达到「科技法规」本次上限 2 题", hooks.texts())
 
-    def test_new_card_restarts_the_baseline(self):
-        flow = FakeFlow(limit=2, cards=1)
+    def test_new_subject_restarts_the_baseline(self):
+        flow = FakeFlow(limit=2, token=1)
         session, hooks = make(flow=flow, question_limit_enabled=False)
-        self.assertFalse(session._limit_reached())    # 第一张卡：基线 0
+        self.assertFalse(session._limit_reached())    # 第一个科目：基线 0
         session.stats["answered"] = 2
-        self.assertTrue(session._limit_reached())     # 第一张卡答满 2 题
-        flow.cards = 2                                # 换卡：上限重新按新卡算
+        self.assertTrue(session._limit_reached())     # 第一个科目答满 2 题
+        flow.token = 2                                # 换科目：上限重新按新科目算
+        flow.subject = "重点业务"
         self.assertFalse(session._limit_reached())
         self.assertIn("从第 3 题起算", hooks.texts())
         session.stats["answered"] = 4
         self.assertTrue(session._limit_reached())
+
+    def test_same_subject_keeps_the_baseline(self):
+        """同一科目答完一组回列表重进：token 不变，预算不重算（S11）。"""
+        flow = FakeFlow(limit=19, token=1)
+        session, _hooks = make(flow=flow, question_limit_enabled=False)
+        self.assertFalse(session._limit_reached())
+        session.stats["answered"] = 18
+        self.assertFalse(session._limit_reached())
+        session.stats["answered"] = 19
+        self.assertTrue(session._limit_reached(),
+                        "同科目第 19 题就该到上限，不能再重设基线")
 
     def test_zero_limit_means_run_forever(self):
         session, _hooks = make(flow=FakeFlow(limit=0), question_limit=0,

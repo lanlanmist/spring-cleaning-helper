@@ -142,6 +142,45 @@ class EnterTest(unittest.TestCase):
         self.assertIn("不像答题页", "\n".join(spine.logs.lines))
 
 
+class LocateTest(unittest.TestCase):
+    """S11：找卡要能翻屏——坐标只对当前这一屏有效，认到哪屏就在哪屏点。"""
+
+    def cards_changed(self):
+        return CardsTest().lines()
+
+    def test_finds_the_card_on_the_next_screen(self):
+        pages = make_pages([(20, [(bx(40, 40, 200, 80), "前一屏")]),
+                            (200, self.cards_changed())])
+        spine, device = build(pages, steps_shell=SHELL)
+        card, frame, lines = Dashboard(spine).locate(
+            lambda found: next((c for c in found if c.title == "科技法规"),
+                               None))
+        self.assertIsNotNone(card)
+        self.assertIsNotNone(frame)
+        self.assertEqual(device.scrolls, ["down"])
+        self.assertEqual(card.action, (913.0, 1606.0),
+                         "坐标要取自它所在的那一屏")
+
+    def test_scrolls_back_when_nothing_matches(self):
+        pages = make_pages([(20, self.cards_changed()),
+                            (200, [(bx(40, 40, 200, 80), "后一屏")])])
+        spine, device = build(pages, steps_shell=SHELL)
+        card, _frame, _lines = Dashboard(spine).locate(lambda found: None,
+                                                       screens=1)
+        self.assertIsNone(card)
+        self.assertEqual(device.scrolls, ["down", "up"],
+                         "没找到就把列表滚回原位，下次进来还从同一处看")
+        self.assertIn("列表翻到底也没找到要刷的卡", "\n".join(spine.logs.lines))
+
+    def test_screenshot_failure_is_reported(self):
+        spine, device = build(home_pages(), steps_shell=SHELL)
+        device.fail_caps = True
+        card, frame, lines = Dashboard(spine).locate(lambda found: None)
+        self.assertIsNone(card)
+        self.assertIsNone(frame)
+        self.assertEqual(lines, [])
+
+
 class ChooseTest(unittest.TestCase):
     def test_full_chain_lands_on_quiz_page(self):
         spine, device = build(home_pages(), on_tap=step_page, steps_shell=SHELL)

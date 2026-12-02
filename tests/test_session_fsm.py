@@ -159,7 +159,7 @@ class FiveQuestionRunTest(unittest.TestCase):
             clock=self.clock.now, waiter=self.clock.advance)
         session._wait_and_submit = lambda timeout_s: True
         self.assertEqual(2, session.run(max_rounds=len(self.steps)))
-        self.assertIn("达到上限，自动停止", self.hooks.texts())
+        self.assertIn("达到「手动」本次上限 2 题", self.hooks.texts())
 
 
 class GuardTest(unittest.TestCase):

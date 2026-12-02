@@ -330,6 +330,241 @@ class CardsTest(unittest.TestCase):
         self.assertNotIn("研发陪练", [card.title for card in got])
 
 
+class GroupCardsTest(unittest.TestCase):
+    """S11：2026-12-02 真机那一屏（`screenPNG/2026.12.02-raw`）的卡片层。
+
+        科技法规            前往答题>
+        任务目标 已练习 超目标 完成率
+        50      92     42    184.00%
+        研发陪练                          ← 大类名（没有按钮）
+        已练习 完成率                      ← 这一类的汇总
+        0      0.00%
+        LINUX               前往答题>      ← 子科目标题行（按钮在这一行）
+        0 / 60 题  完成率 0.00%           ← 子科目的进度在**下一行**
+        PYTHON … VUE … HTML … JAVA … SQL …
+
+    子科目要能拿到 `group="研发陪练"` 与 `target=60` / `practiced=0`，而且
+    「研发陪练」的汇总不能盖掉「科技法规」的 92。
+    """
+
+    ROWS = [
+        (168, 340, "科技法规"),
+        (913, 340, "前往答题>"),
+        (356, 460, "任务目标"),
+        (528, 460, "已练习"),
+        (694, 460, "超目标"),
+        (852, 460, "完成率"),
+        (315, 523, "50"),
+        (511, 523, "92"),
+        (694, 523, "42"),
+        (908, 523, "184.00%"),
+        (168, 700, "研发陪练"),
+        (331, 840, "已练习"),
+        (523, 840, "完成率"),
+        (331, 910, "0"),
+        (555, 910, "0.00%"),
+        (168, 1075, "LINUX"),
+        (913, 1075, "前往答题>"),
+        (150, 1140, "0 / 60 题"),
+        (700, 1140, "完成率 0.00%"),
+        (168, 1295, "PYTHON"),
+        (913, 1295, "前往答题>"),
+        (150, 1360, "0 / 100 题"),
+        (700, 1360, "完成率 0.00%"),
+        (168, 1515, "VUE"),
+        (913, 1515, "前往答题>"),
+        (150, 1580, "0 / 100 题"),
+        (700, 1580, "完成率 0.00%"),
+        (168, 1735, "HTML"),
+        (913, 1735, "前往答题>"),
+        (150, 1800, "0 / 100 题"),
+        (700, 1800, "完成率 0.00%"),
+        (168, 1955, "JAVA"),
+        (913, 1955, "前往答题>"),
+        (150, 2020, "0 / 60 题"),
+        (700, 2020, "完成率 0.00%"),
+        (168, 2175, "SQL"),
+        (913, 2175, "前往答题>"),
+        (150, 2240, "0 / 80 题"),
+        (700, 2240, "完成率 0.00%"),
+    ]
+
+    def lines(self, practiced=92):
+        """`practiced` 换掉科技法规的已练习数（42 就是“还差 8 题”的形态）。"""
+        out = []
+        for cx, cy, text in self.ROWS:
+            if text == "92":
+                text = str(practiced)
+            out.append((box(cx - 10, cy - 5, cx + 10, cy + 5), text))
+        return out
+
+    def cards(self, practiced=92):
+        return sm.cards(self.lines(practiced))
+
+    def test_top_level_card_keeps_its_metrics(self):
+        tech = self.cards()[0]
+        self.assertEqual((tech.title, tech.group), ("科技法规", ""))
+        self.assertEqual((tech.target, tech.practiced, tech.rate),
+                         (50, 92, 184.0))
+
+    def test_group_summary_does_not_overwrite_the_top_card(self):
+        """大类自己的 `0 / 0.00%` 汇总不能盖掉前面那张卡的 92。"""
+        tech = self.cards()[0]
+        self.assertEqual((tech.target, tech.practiced), (50, 92))
+
+    def test_subject_rows_carry_their_group_and_numbers(self):
+        linux, python, _vue, _html, java, sql = self.cards()[1:]
+        self.assertEqual(linux.label(), "研发陪练/LINUX")
+        self.assertEqual((linux.target, linux.practiced, linux.rate),
+                         (60, 0, 0.0))
+        self.assertEqual((python.target, java.target, sql.target),
+                         (100, 60, 80))
+        self.assertEqual([card.group for card in self.cards()[1:]],
+                         ["研发陪练"] * 6)
+
+    def test_group_title_is_not_a_card(self):
+        self.assertNotIn("研发陪练", [card.title for card in self.cards()])
+
+    def test_subject_rows_are_clickable(self):
+        for card in self.cards()[1:]:
+            self.assertIsNotNone(card.action, card.title)
+
+    def test_group_can_be_inherited_from_the_previous_screen(self):
+        """滚过一屏后大类标题看不见了：调用方把大类名传进来照样认得。"""
+        rows = [row for row in self.ROWS if row[1] >= 1075]   # 只剩子科目
+        lines = [(box(cx - 10, cy - 5, cx + 10, cy + 5), text)
+                 for cx, cy, text in rows]
+        cards = sm.cards(lines, inherit_group="研发陪练")
+        self.assertEqual([card.label() for card in cards][:2],
+                         ["研发陪练/LINUX", "研发陪练/PYTHON"])
+
+
+class LiveScrollTest(unittest.TestCase):
+    """真机取证（2026-12-02，滚到「研发陪练」那一屏的**原始** OCR 行）。
+
+    这一屏有三个坑，都是真机上真实出现的：
+
+    - 页面标题「我的任务」也是纯标题行，不能当大类名；
+    - `SQL` 被读成 `SQL:`（带冒号）；
+    - `0./60题丨完成率0.00%`：数字与斜杠之间多了一个点，进度与「完成率」
+      挤在同一格。
+
+    行坐标是左上角（真机 dump 原样），高度按 30px 给足以聚行。
+    """
+
+    ROWS = [
+        (141, 42, "10:58"),
+        (573, 40, "% M 7 川 1004"),
+        (155, 163, "我的任务"),
+        (68, 269, "研发陪练"),
+        (279, 421, "已练习"),
+        (438, 418, "完成率"),
+        (282, 488, "0"),
+        (443, 484, "0.00%"),
+        (65, 640, "LINUX"),
+        (825, 644, "前往答题>"),
+        (66, 721, "0/60题丨完成率0.00%"),
+        (66, 873, "PYTHON"),
+        (823, 873, "前往答题>"),
+        (66, 954, "0/100题：完成率0.00%"),
+        (63, 1103, "VUE"),
+        (824, 1106, "前往答题>"),
+        (69, 1188, "0/100题.！完成率0.00%"),
+        (65, 1335, "HTML"),
+        (824, 1333, "前往答题>"),
+        (68, 1417, "0/100题完成率0.00%"),
+        (64, 1566, "JAVA"),
+        (824, 1566, "前往答题>"),
+        (66, 1646, "0 /60题丨完成率0.00%"),
+        (63, 1794, "SQL:"),
+        (822, 1797, "前往答题>"),
+        (66, 1880, "0./60题丨完成率0.00%"),
+    ]
+
+    def lines(self):
+        return [(box(x, y, x + 120, y + 30), text) for x, y, text in self.ROWS]
+
+    def test_page_title_is_not_a_group(self):
+        """「我的任务」下面直接是卡片/大类，没有汇总行，不能当大类。"""
+        groups = {card.group for card in sm.cards(self.lines())}
+        self.assertEqual({"研发陪练"}, groups)
+
+    def test_six_subjects_with_their_targets(self):
+        got = [(card.title, card.target, card.practiced)
+               for card in sm.cards(self.lines())]
+        self.assertEqual(got, [("LINUX", 60, 0), ("PYTHON", 100, 0),
+                               ("VUE", 100, 0), ("HTML", 100, 0),
+                               ("JAVA", 60, 0), ("SQL", 60, 0)])
+
+    def test_trailing_colon_is_stripped(self):
+        sql = sm.cards(self.lines())[-1]
+        self.assertEqual("SQL", sql.title)
+        self.assertEqual("研发陪练/SQL", sql.label())
+
+    def test_noise_rows_do_not_become_cards(self):
+        titles = [card.title for card in sm.cards(self.lines())]
+        self.assertNotIn("10:58", titles)
+        self.assertNotIn("我的任务", titles)
+
+
+class LiveMergedHeaderTest(unittest.TestCase):
+    """真机取证（2026-12-02 同一屏，往上滚一点点）：误差更大的一次。
+
+    - 「已练习」「完成率」被 OCR 并成**一个**框 `已练习完成率`；
+    - 顶上还多出两行噪声（`7么`、`104.UV /0`）夹在页面标题与大类名之间；
+    - `前往答题` 有时不带箭头，进度行里还夹着 `！`、`丨`、多余的点。
+
+    大类名不能被这些噪声打掉：子科目得照样挂到「研发陪练」名下。
+    """
+
+    ROWS = [
+        (138, 41, "11:02"),
+        (571, 40, "* %@ 川 004"),
+        (155, 163, "我的任务"),
+        (478, 253, "7么"),
+        (809, 249, "104.UV /0"),
+        (66, 412, "研发陪练"),
+        (280, 562, "已练习完成率"),
+        (282, 633, "0"),
+        (442, 629, "0.00%"),
+        (65, 786, "LINUX"),
+        (824, 788, "前往答题"),
+        (68, 866, "0./60题！完成率0.00%"),
+        (68, 1016, "PYTHON"),
+        (824, 1018, "前往答题>"),
+        (68, 1098, "0./100题：丨完成率0.00%"),
+        (63, 1246, "VUE"),
+        (823, 1248, "前往答题>"),
+        (68, 1330, "0/100题.丨完成率0.00%"),
+        (65, 1480, "HTML"),
+        (822, 1478, "前往答题>"),
+        (66, 1561, "0/100题.完成率0.00%"),
+        (65, 1710, "JAVA"),
+        (824, 1709, "前往答题·>"),
+        (66, 1792, "0/60题完成率0.00%"),
+        (64, 1941, "SQL"),
+        (825, 1941, "前往答题>"),
+        (65, 2022, "0/ 60题丨完成率0.00%"),
+    ]
+
+    def lines(self):
+        return [(box(x, y, x + 120, y + 30), text) for x, y, text in self.ROWS]
+
+    def test_group_survives_a_merged_header(self):
+        groups = {card.group for card in sm.cards(self.lines())}
+        self.assertEqual({"研发陪练"}, groups)
+
+    def test_noise_between_title_and_group_is_ignored(self):
+        titles = [card.title for card in sm.cards(self.lines())]
+        self.assertEqual(titles, ["LINUX", "PYTHON", "VUE", "HTML",
+                                  "JAVA", "SQL"])
+
+    def test_progress_noise_still_parses(self):
+        got = [(card.title, card.target) for card in sm.cards(self.lines())]
+        self.assertIn(("LINUX", 60), got)
+        self.assertIn(("SQL", 60), got)
+
+
 class QuizPageTest(unittest.TestCase):
     """交接判据：点完「前往答题」要先确认站在答题页上。
 
@@ -415,6 +650,16 @@ class ConfigTest(unittest.TestCase):
             self.assertEqual([step["find"] for step in got["steps"]],
                              list(sm.DEFAULT_STEPS))
             self.assertEqual(got["data_source"], "cdp")
+            # S11：刷题清单缺省就填用户给的那一串
+            self.assertEqual(got["subjects"], sm.subjects.DEFAULT_TEXT)
+
+    def test_empty_subject_list_is_kept(self):
+        """显式空串 = 不筛选，不能被归一化改回默认清单。"""
+        self.assertEqual(sm.normalize_config({"subjects": ""})["subjects"], "")
+        self.assertEqual(sm.normalize_config({"subjects": None})["subjects"],
+                         sm.subjects.DEFAULT_TEXT)
+        self.assertEqual(sm.normalize_config({"subjects": 42})["subjects"],
+                         sm.subjects.DEFAULT_TEXT)
 
     def test_unmanaged_keys_survive(self):
         """`expand_depth` / `max_refresh` 留给 S7.6，这里不许抹掉。"""

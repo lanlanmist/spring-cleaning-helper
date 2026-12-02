@@ -13,6 +13,9 @@
 这一页的读法见 `core.supermode.cards`：一张卡三行（标题+按钮 / 表头 / 数值），
 不是 `3/10` 那种进度。挑卡规则见 `pick_lightest`：已练习数最少的那张，跳过
 简答题（实机「风险传导」是简答题，进去没有选项可点）。
+
+S11 起多了 `locate()`：找卡要能“翻屏找”——大类（研发陪练）下面的子科目常在
+第二屏，而点击坐标只对**当前这一屏**有效，所以边翻边认、认到就在那一屏点。
 """
 
 from core import supermode as sm
@@ -22,6 +25,10 @@ from core.hooks import emit
 # “最近使用”里的「我的任务」也能进，但那不是这个部门的任务列表。
 # 默认值住在 `core.supermode`（配置段归一化也用同一份），这里只取个短名。
 TASK_STEPS = sm.DEFAULT_STEPS
+
+# 「我的任务」一屏放不下全部任务（科技法规 + 研发陪练 + 六个子科目 ≈ 两屏），
+# 找卡时最多往下翻几屏。翻太多等于把整页扫一遍，慢且容易被中途的弹窗打断。
+MAX_SCREENS = 4
 
 
 class Dashboard(object):
@@ -55,9 +62,13 @@ class Dashboard(object):
             self._log("到了「我的任务」页却截不到图。")
         return frame, lines
 
-    def read(self, lines):
-        """一屏 OCR 行 → 任务卡列表。"""
-        found = sm.cards(lines)
+    def read(self, lines, group=""):
+        """一屏 OCR 行 → 任务卡列表。
+
+        `group` 是**上一屏**认到的大类名：滚过一屏之后「研发陪练」这行标题
+        已经翻出屏幕，下面那些子科目还得算在它名下。
+        """
+        found = sm.cards(lines, inherit_group=group)
         self._log("读到 %d 张任务卡：%s"
                   % (len(found), "；".join(card.summary() for card in found) or "无"))
         return found
@@ -77,7 +88,7 @@ class Dashboard(object):
             self._log("这张卡没有「前往答题」按钮，点不了。")
             return None, []
         self._log("点击「%s」的「前往答题」：(%.0f, %.0f)"
-                  % (card.title, card.action[0], card.action[1]))
+                  % (card.label(), card.action[0], card.action[1]))
         if not self.spine.device.tap(card.action, card.title):
             self._log("点击没有成功。")
             return None, []
@@ -91,6 +102,42 @@ class Dashboard(object):
                          kind[1] if kind[1] is not None else "?",
                          kind[2] if kind[2] is not None else "?"))
         return frame, lines
+
+    def locate(self, chooser, screens=MAX_SCREENS):
+        """在当前屏找一张卡（`chooser(cards) -> card|None`），找不到就往下翻。
+
+        为什么不能“先读全列表再点”：`card.action` 是**这一屏的坐标**，滚过之后
+        就失效了。所以边翻边认，认到哪一屏就在那一屏点。都没找到就把列表滚回
+        原位（按 `screens` 次下滚就上滚同样次数），下次进来还从同一处看。
+
+        返回 `(card 或 None, frame, lines)`；截图失败 `(None, None, [])`。
+        """
+        frame, lines = self.spine.wait_page()
+        if frame is None:
+            return None, None, []
+        downs = 0
+        group = ""              # 上一屏认到的大类名（跨屏继承给子科目）
+        while True:
+            found = self.read(lines, group)
+            remembered = next((card.group for card in found if card.group), "")
+            if remembered:
+                group = remembered
+            card = chooser(found)
+            if card is not None:
+                return card, frame, lines
+            if downs >= screens:
+                break
+            frame, lines = self.spine.scroll_page(down=True, frame=frame)
+            if frame is None:
+                return None, None, []
+            downs += 1
+        self._log("列表翻到底也没找到要刷的卡（翻了 %d 屏）。" % downs)
+        for _ in range(downs):
+            _frame, _lines = self.spine.scroll_page(down=False, frame=frame)
+            if _frame is None:
+                break
+            frame = _frame
+        return None, frame, lines
 
     # ------------------------------------------------------------------
     def choose(self, package=None):

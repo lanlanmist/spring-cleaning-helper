@@ -1,31 +1,47 @@
 # -*- coding: utf-8 -*-
-"""超能模式的编排（V4 S7.6）：把 S7.2~S7.4 的三块拼成 `Session` 能调的三个动作。
+"""超能模式的编排（V4 S7.6，S11 改成“按科目清单排队”）。
 
 分工到这一步才齐：
 
-- `core.spine.Spine`：怎么走到某一页（启动、找词、点、等稳定）；
-- `core.supermode`：这一页上有什么（词在哪、卡片怎么读、这页是不是答题页）；
-- `core.dashboard.Dashboard`：走到「我的任务」页、读卡、挑一张、点「前往答题」；
-- **本模块**：把上面三块按运行期节奏串起来，只暴露三个动作给 `Session`：
-  `open()`（从桌面走进答题页）、`next_quiz()`（本组结束换一张卡）、
-  `refresh()`（页面认不出/取题失败时重进，**有次数上限**）。
+- `core.spine.Spine`：怎么走到某一页（启动、找词、点、等稳定、翻屏）；
+- `core.supermode`：这一页上有什么（词在哪、卡片/子科目怎么读、这页是不是
+  答题页）；
+- `core.dashboard.Dashboard`：走到「我的任务」页、读卡、翻屏找卡、点「前往答题」；
+- `core.subjects`：用户写的刷题清单（`[重点业务][研发陪练](LINUX|JAVA|SQL)`）；
+- **本模块**：把上面几块按运行期节奏串起来，只暴露四个动作给 `Session`：
+  `open()`（从桌面走进答题页）、`next_quiz()`（本组结束，本科目接着答）、
+  `next_subject()`（本科目够数了，换下一个科目）、`refresh()`（页面认不出时
+  重进，**有次数上限**）。
 
 答题仍然归 `Session`：本模块只把手机送到答题页，交回一屏 `(frame, lines)`，
 不解析题目、不点选项。
 
-两条预算分别记：
-- `max_refresh`（配置段里手写，默认 3）：同一次运行里允许“重进”几次。
-  断题是偶发，重进太多次说明链路本身坏了，停手交给人看更省时间；
-- `MAX_CARDS`：整轮允许进几张卡。换卡不限次会在一张永远「未完成」的卡上
-  绕圈——真机上「已练习 0 次」的卡点进去没有题时就是这个形态。
+S11 的两件事（真机 2026-12-02 取证）：
+
+1. **预算按科目冻结，不再按“进卡”重算**。原先每答完一组（App 一组 5 题）就
+   回列表重新点同一张卡，每次点击都会重设一次预算基线，结果 59 题都没碰到
+   上限——最后是 `MAX_CARDS` 把它拦下的。现在上限在**进科目时**算一次，
+   同一科目的每一组共用它，`token` 只在真的换了科目时才 +1（Session 的基线
+   跟着 token 走）。
+2. **刷完一个科目不结束**：回任务列表，找清单里下一个没刷够的科目；已达标
+   （已练习 ≥ 任务目标）的直接跳过，全都够数才结束。
+
+两张预算分别记：
+- `max_refresh`（配置段里手写，默认 3）：同一次运行里允许“重进”几次；
+- `MAX_CARDS`：整轮最多进几张卡，只是防死循环的安全阀。真正的上限是每个
+  科目进卡时冻结的预算，跑满就换科目，换完清单里所有科目就收工。
 """
 
+from core import subjects as subject_list
 from core import supermode as sm
 from core.dashboard import Dashboard
 from core.hooks import emit
 
 DEFAULT_MAX_REFRESH = 3        # 与 params.json 里的默认值同口径
-MAX_CARDS = 12                 # 一次运行最多进几张卡（防在坏卡上绕圈）
+# 一次运行最多进几张卡：这是**安全阀**，不是业务上限（业务上限是每科目预算）。
+# 真机一组 5 题，一个科目刷 88 题就要进 18 张；清单里五个科目全刷 ≈ 60 张，
+# 所以留 3 倍余量，正常跑不会碰到它。
+MAX_CARDS = 200
 EXIT_WORD = "退出"             # 练习页按返回后弹窗里的那颗按钮
 BACK_KEY = ["shell", "input", "keyevent", "4"]
 
@@ -39,8 +55,13 @@ def _positive(value, default):
     return number if number > 0 else default
 
 
+def _num(value):
+    """日志用：读不到的数字显示 `?`。"""
+    return "?" if value is None else value
+
+
 class SupermodeFlow(object):
-    """启动 → 步骤链 → 挑卡 → 进答题页；组结束换卡、断题重进。"""
+    """启动 → 步骤链 → 按清单挑科目 → 进答题页；够数换科目、断题重进。"""
 
     def __init__(self, spine, config, dashboard=None):
         self.spine = spine
@@ -56,41 +77,57 @@ class SupermodeFlow(object):
         self.max_cards = MAX_CARDS
         self.dashboard = (dashboard if dashboard is not None
                           else Dashboard(spine, steps=self.steps))
+        # 刷题清单（S11）：空清单 = 不筛选，退回“已练习最少”的老规则
+        raw = self.config.get("subjects")
+        self.subjects_text = raw if isinstance(raw, str) else subject_list.DEFAULT_TEXT
+        self.rules = subject_list.parse(self.subjects_text)
+
         self.refreshes = 0         # 已用掉的重进次数
         self.cards = 0             # 已进过的答题页张数
-        self._last_card = None     # 刚离开的那张卡（换卡时排除，见 `_pick`）
-        # 自动上限（S10）：进卡时读到的“任务目标 / 已练习”，交给 Session 算
-        # “本次最多答几题”。读不到就留 None，Session 那边退回手动值。
+        self._last_key = ""        # 刚离开的那张卡（不筛选时换卡要避开它）
+
+        # 当前科目（S11）：`token` 只在换科目时 +1，Session 的预算基线靠它；
+        # `budget` 是这一科目本次最多答几题（进科目那一刻冻结）。
+        self.token = 0
+        self.subject = ""
+        self.subject_key = ""
+        self.budget = 0
+        self.spent = set()         # 本次刷够的科目
+        self.done = set()          # 本次确认过“不用刷”的科目（已达标/读不到目标）
+        self.visited = []          # 本次刷过的科目（收尾日志）
         self.target = None
         self.practiced = None
         self.quiz_total = None     # 答题页自己写的 `1/5` 里的 5（兜底用）
 
     # ------------------------------------------------------------------
-    # 自动上限（S10）
+    # 自动上限（S10 / S11）
     # ------------------------------------------------------------------
     def auto_limit(self):
-        """超能模式下的答题数量上限；还读不到数字时返回 0。
-
-        优先用卡上的“任务目标 - 已练习”（未答），读不到再退回答题页自己的
-        `1/5` 里的总数（刚进来的这一组）。两者都认不出就返回 0，由 Session
-        决定退回手动上限还是不限——这里不猜。
-        """
-        count = sm.auto_limit(self.target, self.practiced)
-        if count:
-            return count
-        return sm.auto_limit(self.quiz_total, 0)
+        """当前科目本次最多答几题；还没有科目时返回 0。"""
+        return self.budget or 0
 
     # ------------------------------------------------------------------
     def _log(self, message):
         emit(self.spine.hooks, "on_log", message)
 
+    def _log_subjects(self):
+        """起跑时把清单念一遍：配错了不用等跑完才发现。"""
+        if self.rules:
+            self._log("超能模式：只刷 %s。" % subject_list.summary(self.rules))
+        elif self.subjects_text:
+            self._log("超能模式：科目清单认不出（%s），这一轮不筛选。"
+                      % self.subjects_text)
+        else:
+            self._log("超能模式：科目清单为空，这一轮按“已练习最少”挑卡。")
+
     # ------------------------------------------------------------------
-    # 三个动作
+    # 四个动作
     # ------------------------------------------------------------------
     def open(self):
         """从桌面走进答题页；返回那一屏 `(frame, lines)`，失败 `(None, [])`。"""
         self._log("超能模式：启动「%s」，按「%s」进入答题页。"
                   % (self.config.get("app_name", ""), " → ".join(self.steps)))
+        self._log_subjects()
         _frame, lines = self.dashboard.open(self.package)
         if not lines:
             self._log("超能模式：没走到「我的任务」页，放弃本次运行。")
@@ -98,8 +135,19 @@ class SupermodeFlow(object):
         return self._enter_next(lines)
 
     def next_quiz(self):
-        """本组结束：退出当前练习，挑下一张卡。"""
-        return self._turn("本组结束")
+        """本组结束、本科目还有余量：留在本科目接着答下一组。"""
+        return self._turn("本组结束", prefer=self.subject_key)
+
+    def next_subject(self):
+        """本科目够数了：回任务列表，找清单里下一个没刷够的科目。"""
+        self._finish_current()
+        if self.cards >= self.max_cards:
+            self._log("超能模式：本次已进过 %d 张卡，不再换科目。" % self.cards)
+            return None, []
+        _frame, lines = self._leave_quiz()
+        if not lines:
+            return None, []
+        return self._enter_next(lines)
 
     def refresh(self):
         """页面认不出/取题失败：重进一次；次数用完就交给人看。"""
@@ -110,19 +158,113 @@ class SupermodeFlow(object):
         self.refreshes += 1
         self._log("超能模式：第 %d/%d 次重进取题。"
                   % (self.refreshes, self.max_refresh))
-        return self._turn("重新取题")
+        return self._turn("重新取题", prefer=self.subject_key)
 
     # ------------------------------------------------------------------
-    # 内部
+    # 内部：科目与预算
     # ------------------------------------------------------------------
-    def _turn(self, reason):
-        """换一张卡：离开当前练习 → 回仪表盘 → 读卡 → 挑卡 → 点进答题页。
+    def _finish_current(self):
+        """当前科目算作“刷够了”，本次不再回头刷它。"""
+        if not self.subject_key:
+            return
+        self.spent.add(self.subject_key)
+        self._log("超能模式：「%s」本科目够数了（本次上限 %d 题）。"
+                  % (self.subject, self.budget))
 
-        **先看再按**（S7.7 真机取证）：点「完成」之后 App 会**自己**跳到下一张卡
-        的第一题（组结束页的返回栈下面就是新卡的答题页）。这时既不能按返回、
-        也不能去仪表盘挑卡——按一次返回只是回到同一张新卡，`read` 读不到卡片，
-        整轮就被判成“没有可继续的任务卡”。所以先看一眼：这一屏已经是答题页，
-        就直接采纳它。
+    def _begin(self, card):
+        """进入一个科目：换科目才算新预算（同一科目换组不重算）。"""
+        key = self._key(card)
+        if key != self.subject_key:
+            self.subject_key = key
+            self.subject = card.label()
+            self.token += 1
+            self.budget = sm.auto_limit(card.target, card.practiced)
+            self.visited.append(self.subject)
+            if self.budget:
+                self._log("超能模式：「%s」任务目标 %s / 已练习 %s，"
+                          "本次最多答 %d 题。"
+                          % (self.subject, _num(card.target),
+                             _num(card.practiced), self.budget))
+            else:
+                self._log("超能模式：「%s」读不到任务目标，进卡后按本组题数补算。"
+                          % self.subject)
+        self.target, self.practiced = card.target, card.practiced
+        self._last_key = key
+
+    def _needs(self, card):
+        """这张卡还要不要刷：已达标/读不到目标就跳过（跳过一次记一次日志）。"""
+        key = self._key(card)
+        if key in self.spent or key in self.done:
+            return False
+        if card.target is None:
+            self.done.add(key)
+            self._log("超能模式：「%s」读不到任务目标，跳过。" % card.label())
+            return False
+        if card.practiced is not None and card.practiced >= card.target:
+            self.done.add(key)
+            self._log("超能模式：「%s」已达标（已练习 %d / 目标 %d），跳过。"
+                      % (card.label(), card.practiced, card.target))
+            return False
+        return True
+
+    @staticmethod
+    def _key(card):
+        return ("%s/%s" % (card.group, card.title)) if card.group else card.title
+
+    @staticmethod
+    def _canonical(card, rule):
+        """按清单把卡的大类名归位：子科目归到清单写的大类，顶级卡不带大类。
+
+        OCR 会把大类名切碎（真机读到过 `?/LINUX`、页面标题「我的任务」也可能
+        被当成大类名）。拿这个脏名字做去重键，同一张卡下次读到干净的
+        「研发陪练/LINUX」就成了另一张卡，预算会被重算一遍——这正是 S11 要
+        根治的“刷超”。
+        """
+        if subject_list.norm(card.title) == subject_list.norm(rule.name):
+            card.group = ""
+        else:
+            card.group = rule.name
+        return card
+
+    def _choose(self, cards, prefer=None):
+        """按清单顺序挑第一张要刷的卡；`prefer` 给的科目优先（本科目继续）。"""
+        pool = [card for card in cards if card.action is not None]
+        if not self.rules:
+            return self._legacy_pick(pool)
+        if prefer:
+            for card in pool:
+                if self._key(card) == prefer and self._needs(card):
+                    return card
+        for rule in self.rules:
+            for card in pool:
+                if not rule.matches(card.title, card.group):
+                    continue
+                self._canonical(card, rule)
+                if self._needs(card):
+                    return card
+        return None
+
+    def _legacy_pick(self, pool):
+        """清单为空时的老规则：已练习最少的卡，跳过刚离开的那张。
+
+        这一档**不按目标筛**（与 S10 一致）：清单空 = 用户不筛选，那就照老样子
+        把“练得最少”的那张推上来；预算仍由 `auto_limit` 卡着，不会无限刷。
+        """
+        fresh = [card for card in pool
+                 if self._key(card) != self._last_key
+                 and self._key(card) not in self.spent]
+        return self.dashboard.pick(fresh or pool)
+
+    # ------------------------------------------------------------------
+    # 内部：导航
+    # ------------------------------------------------------------------
+    def _turn(self, reason, prefer=None):
+        """换一屏答题页：先看再按，认不出就去列表挑卡。
+
+        **先看再按**（S7.7 真机取证）：点「完成」之后 App 会**自己**跳到下一组
+        的第一题。这时既不能按返回、也不能去仪表盘挑卡——按一次返回只是回到
+        同一张卡，`read` 读不到卡片，整轮就被判成“没有可继续的任务卡”。所以
+        先看一眼：这一屏已经是答题页，就直接采纳它（预算不重算，还是这个科目）。
         """
         if self.cards >= self.max_cards:
             self._log("超能模式：本次已进过 %d 张卡，不再换卡。" % self.cards)
@@ -137,24 +279,25 @@ class SupermodeFlow(object):
         if self._adopt_new_card(lines):
             # 按返回之后 App 才跳的新卡：同一屏，不再去挑卡
             return _frame, lines
-        return self._enter_next(lines)
+        return self._enter_next(lines, prefer=prefer)
 
     def _adopt_new_card(self, lines):
-        """这一屏若已经是答题页，就当作“App 自己换好了卡”：计一张、直接交回。
+        """这一屏若已经是答题页，就当作“App 自己换好了组”：计一张、直接交回。
 
-        返回是否采纳。`quiz_page` 要求题型标签 + 进度，组结束页（“再来一组”）
+        返回是否采纳。`quiz_page` 要求题型标签 + 进度，组结束页（“本组答完”）
         判不出来，所以不会把“还没换卡”的那一屏误认成新卡。
+
+        **不动预算**：这一屏多半还是同一个科目的下一组（S11）；真的跳到别的
+        科目也只有几题，科目级预算照样把它兜住。
         """
         kind = sm.quiz_page(lines)
         if kind is None:
             return False
         self.cards += 1
-        # 这一屏是 App 自己跳过来的新卡：卡上的“目标/已练习”没读到，得把
-        # 上一张卡的数字清掉，否则自动上限会拿旧卡算本次题数
-        self.target, self.practiced = None, None
         self.quiz_total = kind[2]
-        self._log("超能模式：App 已自己进了下一张卡（%s %s/%s），直接用这一屏。"
-                  % (kind[0], kind[1], kind[2]))
+        self._log("超能模式：App 已自己进了下一组（%s %s/%s）%s继续。"
+                  % (kind[0], kind[1], kind[2],
+                     "，科目「%s」" % self.subject if self.subject else ""))
         return True
 
     def _leave_quiz(self):
@@ -183,15 +326,17 @@ class SupermodeFlow(object):
         self.spine.wait_stable()
         return self.spine.wait_page()
 
-    def _enter_next(self, lines):
-        """当前在「我的任务」页：挑一张卡点进去，返回答题页那一屏。"""
-        card = self._pick(self.dashboard.read(lines))
+    def _enter_next(self, lines, prefer=None):
+        """当前在「我的任务」页：按清单挑一个科目点进去，返回答题页那一屏。"""
+        card, _frame, lines = self.dashboard.locate(
+            lambda cards: self._choose(cards, prefer))
         if card is None:
+            done = "、".join(self.visited)
+            self._log("超能模式：没有要刷的科目了%s，本次运行结束。"
+                      % ("（本次刷过：%s）" % done if done else ""))
             return None, []
         self.cards += 1
-        self._last_card = card.title
-        # 自动上限用这两个数：本次该答的 = 任务目标 - 已练习（再上浮 10%）
-        self.target, self.practiced = card.target, card.practiced
+        self._begin(card)
         frame, lines = self.dashboard.enter(card)
         if not lines:
             return None, []
@@ -200,15 +345,10 @@ class SupermodeFlow(object):
             self._log("超能模式：点进去的这一屏不是答题页，先停在这里。")
             return None, []
         self.quiz_total = kind[2]
+        if not self.budget:
+            # 卡上没读到任务目标：退回答题页自己的 `1/5`，至少别放着不限
+            self.budget = sm.auto_limit(self.quiz_total, 0)
+            if self.budget:
+                self._log("超能模式：「%s」按本组 %s 题算上限 %d 题。"
+                          % (self.subject, self.quiz_total, self.budget))
         return frame, lines
-
-    def _pick(self, cards):
-        """挑卡时跳过刚离开的那一张。
-
-        `Dashboard.pick` 只按“已练习最少”排序，三张卡都「已练习 0 次」时它
-        每次都回同一张——真机取证：`next_quiz()` 之后又点回「重点业务」，
-        等于没换卡，白按一次返回。全都轮过一遍之后才允许重复，防绕圈的事
-        交给 `MAX_CARDS`。
-        """
-        fresh = [card for card in cards if card.title != self._last_card]
-        return self.dashboard.pick(fresh or cards)

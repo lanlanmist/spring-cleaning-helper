@@ -323,6 +323,29 @@ class FourPagesTest(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(area.property("text"), "只回数字")
 
+    def test_quiz_subjects_field_two_way(self):
+        """S11：刷题清单文本框 —— 默认值回填、敲键写回、模型改动再回填。"""
+        page = self.open_page("quiz")
+        field = page.findChild(QObject, "quizSubjectsField")
+        self.assertIsNotNone(field, "QuizPage 应有 objectName=quizSubjectsField")
+        self.assertIsNotNone(page.findChild(QObject, "quizSubjectsDefault"),
+                             "应有一颗「恢复默认」按钮")
+        params = self.models.params
+        self.addCleanup(setattr, params, "supermodeSubjects",
+                        params.supermodeSubjectsDefault)
+        self.assertEqual(field.property("text"), params.supermodeSubjects)
+
+        # 控件 → 模型（QML 的 onTextChanged 写回）
+        field.setProperty("text", "[科技法规]")
+        self.app.processEvents()
+        self.assertEqual(params.supermodeSubjects, "[科技法规]")
+
+        # 模型 → 控件（supermodeChanged → pullSupermode）
+        params.supermodeSubjects = params.supermodeSubjectsDefault
+        self.app.processEvents()
+        self.assertEqual(field.property("text"),
+                         params.supermodeSubjectsDefault)
+
     def test_quiz_run_buttons_are_wired(self):
         """S5.5：启动 / 停止 / 一键标定 / 四个单点按钮全部接在 Automation 上。"""
         self.set_ai_mode("window")          # 标定按钮只属于外部窗口那条

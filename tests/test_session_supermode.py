@@ -32,11 +32,21 @@ UNKNOWN = [line(900, "一屏认不出的字")]
 
 
 class FakeFlow:
-    """编排替身：`open / next_quiz / refresh` 依次吐预设的那几屏。"""
+    """编排替身：`open / next_quiz / next_subject / refresh` 依次吐预设的那几屏。
 
-    def __init__(self, *pages):
+    `auto_limit / token / subject` 是 S11 的三样：Session 的预算基线跟着
+    `token` 走（换科目才 +1），够数时改问 `next_subject()`。
+    """
+
+    def __init__(self, *pages, limit=0, token=1, subject="科技法规"):
         self.queue = list(pages)
         self.calls = []
+        self.limit = limit
+        self.token = token
+        self.subject = subject
+
+    def auto_limit(self):
+        return self.limit
 
     def _take(self, name):
         self.calls.append(name)
@@ -48,16 +58,19 @@ class FakeFlow:
     def next_quiz(self):
         return self._take("next")
 
+    def next_subject(self):
+        return self._take("next_subject")
+
     def refresh(self):
         return self._take("refresh")
 
 
-def make(flow=None, frames=None, answerer=None):
+def make(flow=None, frames=None, answerer=None, **overrides):
     hooks = RecordingHooks()
     clock = FakeClock()
     adb = FakeAdb(frames if frames is not None else [FRAME])
     session = Session(
-        adb, run_config(), hooks,
+        adb, run_config(**overrides), hooks,
         ocr=lambda frame: [],
         answerer=answerer,
         clock=clock.now, waiter=clock.advance, flow=flow)
@@ -160,6 +173,61 @@ class TurnTest(unittest.TestCase):
         self.assertTrue(session.run_once())
         self.assertEqual([(100, 110)], adb.taps)
         self.assertIn("点击“再来一组”", hooks.texts())
+
+
+class SubjectSwitchTest(unittest.TestCase):
+    """S11：本科目够数只换科目，不结束整轮（真机 2026-12-02 的第二个问题）。"""
+
+    def test_reaching_the_budget_switches_to_the_next_subject(self):
+        flow = FakeFlow((FRAME, QUESTION), limit=1, token=1)
+        session, hooks, _adb = make(flow=flow, question_limit_enabled=False)
+        self.assertFalse(session._limit_reached())     # 建立基线（第 1 题起算）
+        session.stats["answered"] = 1
+        self.assertTrue(session._limit_reached())
+        self.assertIn("达到「科技法规」本次上限 1 题", hooks.texts())
+        self.assertTrue(session._supermode_next_subject())
+        self.assertEqual(["next_subject"], flow.calls)
+        self.assertEqual(QUESTION, session._pending[1])
+        self.assertFalse(session.stop_event.is_set())
+
+    def test_group_end_on_the_budget_takes_the_next_subject(self):
+        """组结束正好卡在上限：不再问 next_quiz，直接换科目。"""
+        flow = FakeFlow((FRAME, QUESTION), limit=1, token=1)
+        session, _hooks, _adb = make(flow=flow, question_limit_enabled=False)
+        self.assertFalse(session._limit_reached())
+        session.stats["answered"] = 1
+        session._pending = (FRAME, GROUP_END)
+        self.assertTrue(session.run_once())
+        self.assertEqual(["next_subject"], flow.calls)
+        self.assertEqual(QUESTION, session._pending[1])
+
+    def test_no_subject_left_ends_the_run(self):
+        flow = FakeFlow(limit=1, token=1)        # next_subject 交回 (None, [])
+        session, hooks, _adb = make(flow=flow, question_limit_enabled=False)
+        self.assertFalse(session._limit_reached())
+        session.stats["answered"] = 1
+        self.assertFalse(session._supermode_next_subject())
+        self.assertTrue(session.stop_event.is_set())
+        self.assertIn("没有可继续的任务卡", hooks.texts())
+
+    def test_without_a_flow_the_limit_still_stops(self):
+        """手动上限/经典流程没有“换科目”这回事，照老样子停。"""
+        session, _hooks, _adb = make(flow=None, question_limit=2)
+        session.stats["answered"] = 2
+        self.assertTrue(session._limit_reached())
+        self.assertFalse(session._supermode_next_subject())
+
+    def test_manual_limit_on_top_of_supermode_ends_the_run(self):
+        """超能模式里又打开了手动上限：那是用户定的总量，到点收工不换科目。"""
+        flow = FakeFlow((FRAME, QUESTION), limit=9, token=1)
+        session, hooks, _adb = make(flow=flow, question_limit=2,
+                                    question_limit_enabled=True)
+        session.stats["answered"] = 2
+        self.assertTrue(session._limit_reached())
+        self.assertFalse(session._supermode_next_subject())
+        self.assertEqual([], flow.calls, "不该去换科目")
+        self.assertTrue(session.stop_event.is_set())
+        self.assertIn("已到手动上限", hooks.texts())
 
 
 class PendingTest(unittest.TestCase):
