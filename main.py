@@ -36,6 +36,29 @@ def _prepare_console():
             pass
 
 
+def _self_check_app_name(adb):
+    """S14：读一遍 App 的显示名，顺带验证“资源表那条链”在冻结环境里也通。
+
+    读不到不算失败（日志会退回只念包名）；包名取 `params.json` 里配的那个，
+    没有就回 `sm.DEFAULT_PACKAGE`——与起跑日志同一条口径。
+    """
+    import io
+    import json
+
+    import config
+    from core import appname
+    from core import supermode as sm
+
+    package = sm.DEFAULT_PACKAGE
+    try:
+        with io.open(config.PARAMS_FILE, encoding="utf-8") as handle:
+            section = (json.load(handle) or {}).get("supermode") or {}
+        package = sm.normalize_config(section)["package"]
+    except Exception:                           # noqa: BLE001 —— 没参数文件就用默认包名
+        pass
+    return package, appname.label_of(adb, package)
+
+
 def self_check():
     """打包版环境自检（无界面）：adb / OCR 模型 / 内置浏览器三项。
 
@@ -59,6 +82,11 @@ def self_check():
         print("[自检] adb：%s（%s）" % (first, adb.adb_path))
         print("[自检] 设备：%d 台在线%s" % (
             len(devices), "（%s）" % devices[0][1] if devices else "，接上手机再跑一次"))
+        if devices:
+            adb.serial = devices[0][0]
+            package, name = _self_check_app_name(adb)
+            print("[自检] App 名：%s（%s）"
+                  % (name or "读不到，日志只念包名", package))
     except Exception as e:                       # noqa: BLE001 —— 自检就是要报
         problems.append("adb：%s" % e)
 

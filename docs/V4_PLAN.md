@@ -1585,6 +1585,7 @@ Spine 只把人送到答题页。
 | `v4-s12-reroll-b` | 2026-12-02 | 178 文件（**只补台账行**：正式行回填上一个快照的大小与 sha；代码同上行；真机脚本 `_build/s12_live/_verify_reroll.py`（重新随机取证）与 `_verify_skip.py`（跳科目全链路）及两份结果 `.txt` 留在 `_build` 不进快照） | `_snapshots/v4-s12-reroll-b.zip`（3503.4 KB，sha256 `7edcb9a8…350cd0`） | `v4-s12-reroll-b` | 同上 |
 | `v4-s13-package-log` | 2026-12-02 | 178 文件（**日志不再念写死的应用名**：用户反馈「打开的 app 是依据包名，但实际应用并不一定真的叫『数智江南』」——起跑那句改成念包名 `超能模式：启动 App（com.jnbank.jnsg），按「…」进入答题页。`；`core/supermode.py` 删掉 `DEFAULT_APP_NAME`，`normalize_config` 不再产出 `app_name`，并把老 `params.json` 里的这个键摘掉（界面上本来就没有“应用名称”输入框，只有步骤链/包名/科目清单三个文本框），受管键由六个变五个；`core/flow.py` 的 `open()` 改念 `self.package`；`tests/test_flow.OpenTest`、`tests/test_supermode.ConfigTest`（新增 `test_legacy_app_name_is_dropped`）、`tests/test_qt_models` 断言跟着改） | `_snapshots/v4-s13-package-log.zip`（3504.0 KB，sha256 `cb167043…8b445d`） | `v4-s13-package-log` | 验收：**1070 tests OK**（1069+1；仓内镜像 1066 OK + 1 类跳过）；真机 `_build/s13_live/_verify_log.py`（46HDU19821003257）：起跑日志「超能模式：启动 App（com.jnbank.jnsg），按「学习强行 → 信息技术部 → 我的任务」进入答题页。」→「超能模式：只刷 [重点业务]、[科技法规]、[研发陪练]…」→ 进 `研发陪练/LINUX`（token 1、预算 8），全程日志里没有「数智江南」，`params.supermode` 键表已无 `app_name` |
 | `v4-s14-app-name` | 2026-12-02 | 180 文件（**日志额外念软件名，同样不写死**：用户要求「额外打印软件名（如果能获取到），但是不要写死」。设备侧没有现成的名字——`dumpsys package` / `pm dump` 只吐 `labelRes=0x7f120086`，于是新增 `core/appname.py`：① `pm dump` 里按 `dataDir` 认领属于本包的 `labelRes`（多条记录按出现次数投票，避开 launcher 的），② `pm path` 取 base.apk，③ 设备自带 `unzip -p` 只抠 `resources.arsc`（2.5MB，不拉上百 MB 的整包），④ 自写的最小资源表解析（全局字符串表 + 包/类型块 + zh-CN 优先）按资源 id 查出字符串；任何一步失败回空串，日志退回只念包名。`core/flow.py` 新增 `app_label()`（结果只算一次），起跑日志改成 `启动「名称」（包名）`；`adb_service._run()` 加 `timeout` 参数（这条链用 8s 短超时，别拖起跑）；新增 `tests/test_appname.py` 12 条（自拼 `resources.arsc` 夹具，不依赖真机）与 `test_flow` 的名字分支 1 条） | `_snapshots/v4-s14-app-name.zip`（3511.5 KB，sha256 `9d49dd8a…3c5bbd`） | `v4-s14-app-name` | 验收：**1083 tests OK**（1070+13）；真机 `_build/s13_live/_verify_log.py`（46HDU19821003257）：设备读名耗时 1.48s，日志「超能模式：启动「数智江南」（com.jnbank.jnsg），按「学习强行 → 信息技术部 → 我的任务」进入答题页。」，落到 `研发陪练/LINUX`（token 1、预算 8）；另按用户要求用 `tools/build.py --no-clean` 打了 onedir 成品供试跑 |
+| `v4-s14-app-name-b` | 2026-12-02 | 180 文件（**补自检 + 成品验证**：`main.py` 的 `--self-check` 加 `_self_check_app_name()`——连上手机就先跑一遍“读 App 名”这条链并打印 `[自检] App 名：数智江南（com.jnbank.jnsg）`，读不到只提示不判失败；冻结版因此能自证资源表解析没被 PyInstaller 漏掉。代码同上行 + 这一段） | `_snapshots/v4-s14-app-name-b.zip`（3513.3 KB，sha256 `8a70d421…5a8df2`） | `v4-s14-app-name-b` | 验收：源码版 **1083 tests OK**；`tools/build.py --no-clean` 两轮均通过（构建 191.4s → 108.2s，目录 **584.0MB**、exe 7.8MB），冻结版 `--self-check` 打印「App 名：数智江南（com.jnbank.jnsg）」并「结果：通过」，QML 载入 +2.1s；成品目录 `_build/dist/大扫除小助手/` |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -2021,6 +2022,12 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   `超能模式：启动「数智江南」（com.jnbank.jnsg），按「…」进入答题页。`
   随后按用户要求用 `tools/build.py --no-clean` 出 onedir 成品（`_build/dist/大扫除小助手/`）
   供其亲手试跑。
+  成品自证：`main.py --self-check` 加 `_self_check_app_name()`（连上手机先跑一遍这
+  条链，打印 `[自检] App 名：数智江南（com.jnbank.jnsg）`，读不到只提示、不判失败），
+  冻结版因此能证明 `core/appname.py` 与它的资源表解析确实被打进包里，不靠“应该能行”。
+  两轮构建均通过（191.4s → 108.2s，目录 584.0MB / exe 7.8MB），QML 载入 +2.1s；
+  试跑只需双击 `_build/dist/大扫除小助手/大扫除小助手.exe`，旁挂的 `adb/`、
+  `models/rapid/`、`params.json` 都在同级目录里。
 - 之后：S9 打包发版
 
 ### 9.3 挂账不改
