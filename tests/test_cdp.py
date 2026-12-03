@@ -47,13 +47,14 @@ class Hooks(object):
 
 
 class FakeAdb(object):
-    """只认 /proc/net/unix 与 forward 的假 adb；其余命令一律当测试写错。"""
+    """只认 /proc/net/unix、/proc/<pid>/cmdline 与 forward 的假 adb；其余命令一律当测试写错。"""
 
     def __init__(self, unix_text=UNIX_TEXT, fail_forward=False,
-                 fail_remove=False):
+                 fail_remove=False, procs=None):
         self.unix_text = unix_text
         self.fail_forward = fail_forward
         self.fail_remove = fail_remove
+        self.procs = dict(procs or {})
         self.calls = []
 
     def _device_args(self):
@@ -64,6 +65,11 @@ class FakeAdb(object):
         joined = " ".join(args)
         if "cat /proc/net/unix" in joined:
             return self.unix_text
+        if "cmdline" in joined:
+            pid = joined.split("/proc/")[1].split("/")[0]
+            if pid not in self.procs:
+                raise AdbError("cat: /proc/%s/cmdline: Permission denied" % pid)
+            return self.procs[pid] + "\x00"
         if "--remove" in joined:
             if self.fail_remove:
                 raise AdbError("no such forward")
@@ -118,7 +124,8 @@ def pages_for(port):
     ]
 
 
-def build(want=None, payloads=None, ws_errors=None, port=None, **adb_kwargs):
+def build(want=None, payloads=None, ws_errors=None, port=None, package=None,
+          **adb_kwargs):
     """装一只假 adb + 假 http + 假 ws，返回 `(cdp, adb, 建过的 ws, logs)`。"""
     logs = Logs()
     adb = FakeAdb(**adb_kwargs)
@@ -136,7 +143,8 @@ def build(want=None, payloads=None, ws_errors=None, port=None, **adb_kwargs):
         return ws
 
     cdp = cdp_mod.Cdp(adb=adb, hooks=Hooks(logs), want=want, port=port,
-                      http=http, ws_factory=ws_factory, clock=lambda: 0.0)
+                      package=package, http=http, ws_factory=ws_factory,
+                      clock=lambda: 0.0)
     return cdp, adb, made, logs
 
 
@@ -269,6 +277,65 @@ class CloseTest(unittest.TestCase):
             cdp.open()
         self.assertTrue(made[0].closed)
         self.assertEqual(len(remove_calls(adb)), 1)
+
+
+class ProcessNameTest(unittest.TestCase):
+    """`/proc/<pid>/cmdline` 的输出 → 进程名。"""
+
+    def test_nul_padded_package(self):
+        self.assertEqual(cdp_mod.process_name("com.jnbank.jnsg\x00\x00"), "com.jnbank.jnsg")
+
+    def test_argv_with_arguments(self):
+        self.assertEqual(cdp_mod.process_name("com.foo --flag=1\x00"), "com.foo")
+
+    def test_empty_reads_as_empty(self):
+        self.assertEqual(cdp_mod.process_name(""), "")
+        self.assertEqual(cdp_mod.process_name(None), "")
+
+
+class PackageSocketTest(unittest.TestCase):
+    """手机上不止一个 WebView 调试口时，按包名认领 pid（S17，2026-12-03 真机）。"""
+
+    # 真机那一屏：目标 App 在前，NGA 客户端在后（旧逻辑取最后一个就选错了）
+    PROCS = {"31634": "com.jnbank.jnsg", "41200": "gov.pianzong.androidnga"}
+
+    def test_picks_the_target_app_not_the_last_socket(self):
+        cdp, adb, _made, _logs = build(package="com.jnbank.jnsg", procs=self.PROCS)
+        cdp.open()
+        self.assertEqual(cdp.pid, "31634")
+        targets = [c for c in adb.forwards() if "--remove" not in c]
+        self.assertIn("localabstract:webview_devtools_remote_31634", targets[0])
+
+    def test_newest_socket_wins_within_the_same_app(self):
+        text = (UNIX_TEXT
+                + "00000000: 00000002 00000000 00010000 0001 01 12347 "
+                  "@webview_devtools_remote_50001\n")
+        cdp, _adb, _made, _logs = build(
+            package="com.jnbank.jnsg", unix_text=text,
+            procs={"31634": "com.jnbank.jnsg", "41200": "gov.pianzong.androidnga",
+                   "50001": "com.jnbank.jnsg"})
+        cdp.open()
+        self.assertEqual(cdp.pid, "50001")
+
+    def test_falls_back_to_last_when_no_cmdline_is_readable(self):
+        """老系统读不到 /proc/*/cmdline：宁可退回旧行为，也不让整条 CDP 断掉。"""
+        cdp, _adb, _made, _logs = build(package="com.jnbank.jnsg")
+        cdp.open()
+        self.assertEqual(cdp.pid, "41200")
+
+    def test_other_app_only_is_a_channel_error(self):
+        cdp, _adb, made, _logs = build(
+            package="com.jnbank.jnsg", procs={"41200": "gov.pianzong.androidnga"})
+        with self.assertRaises(cdp_mod.CdpError) as ctx:
+            cdp.open()
+        self.assertIn("com.jnbank.jnsg", str(ctx.exception))
+        self.assertIn("gov.pianzong.androidnga", str(ctx.exception))
+        self.assertEqual([], made)
+
+    def test_no_package_keeps_the_old_behaviour(self):
+        cdp, _adb, _made, _logs = build()
+        cdp.open()
+        self.assertEqual(cdp.pid, "41200")
 
 
 class FailureTest(unittest.TestCase):

@@ -123,7 +123,11 @@ def build_session(adb, config, hooks, *, answerer, workspace=None,
         shot_saver = workspace.save_shot
     if cdp is None and (getattr(config, "supermode", None) or {}).get(
             "data_source") == "cdp":
-        cdp = cdp_module.Cdp(adb=adb, hooks=hooks)
+        # 包名交下去认领 WebView socket：手机上可能同时挂着别的 App 的调试口
+        # （2026-12-03 真机是 NGA 客户端），按包名认 pid 才不会连错页面
+        super_cfg = getattr(config, "supermode", None) or {}
+        cdp = cdp_module.Cdp(adb=adb, hooks=hooks,
+                             package=super_cfg.get("package"))
     flow = flow_factory(device) if flow_factory is not None else None
     return Session(
         adb, config, hooks,

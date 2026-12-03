@@ -23,6 +23,13 @@
 鸭子类型（有 `quiz()` 和 `wait_page()` 就够），测试可以塞桩，也不会有循环
 import。JS 表达式原样搬自探针——页面结构是目标 App 的事实，别在搬家的路上
 顺手改它。
+
+**S17 修正（2026-12-03）**：`/proc/net/unix` 里可能同时挂着**别的 App** 的
+`webview_devtools_remote_*`。真机上目标 App（pid 28982）与 NGA 客户端
+（pid 19815）各有一个，NGA 那个排在后面——旧逻辑“取最后一个”于是把 CDP 连到
+NGA 帖子页，`document.querySelector('.card')` 永远为 0，`read_quiz()` 每题都
+回退 OCR（日志里只有「CDP 没读出答题页」，16ms 说明链路本身是通的）。现在按
+`package` 认领 pid（`cat /proc/<pid>/cmdline` 拿进程名），认不出才退回旧行为。
 """
 
 import base64
@@ -89,6 +96,17 @@ def latest_socket(text):
     """取最新的 WebView 调试 socket；没有返回 None。"""
     found = parse_sockets(text)
     return found[-1] if found else None
+
+
+def process_name(text):
+    """`cat /proc/<pid>/cmdline` 的输出 → 进程名（argv[0]）。
+
+    真机上是 `com.jnbank.jnsg` 后面跟一串 NUL 填充；带参数的进程是
+    `argv0\\0argv1\\0…`。adb shell 一路转过来可能把 NUL 变成空格，两种都吃。
+    """
+    head = (text or "").replace("\x00", " ").replace("\r", " ")
+    tokens = head.split()
+    return tokens[0] if tokens else ""
 
 
 def pick_page(pages, want=None):
@@ -354,10 +372,14 @@ class Cdp(object):
     """一次 CDP 会话：负责 forward、选页、求值，退出时清理映射。"""
 
     def __init__(self, adb=None, hooks=None, want=None, port=None,
-                 run=None, http=None, ws_factory=None, clock=None):
+                 run=None, http=None, ws_factory=None, clock=None,
+                 package=None):
         self.adb = adb
         self.hooks = hooks if hooks is not None else NULL_HOOKS
         self.want = want
+        # 目标 App 的包名：`/proc/net/unix` 里有多条调试 socket 时按它认领 pid。
+        # 为空就退回旧行为（取最后一个），诊断脚本不必知道包名。
+        self.package = (package or "").strip()
         self._fixed_port = port               # 指定端口（诊断用）；None 则按 pid 现算
         self.port = None                      # 当前这次连接实际用的端口
         self.page = None
@@ -396,13 +418,48 @@ class Cdp(object):
 
     # ------------------------------------------------------------------
     def discover(self):
-        """返回当前最新 WebView 调试 socket 的 `(名字, pid)`。"""
+        """返回 WebView 调试 socket 的 `(名字, pid)`；一条都没有时抛 `CdpError`。"""
         text = self.run(["shell", "cat", "/proc/net/unix"]) or ""
-        hit = latest_socket(text)
+        hit = self.pick_socket(text)
         if hit is None:
             raise CdpError("没发现 %s（目标 App 没开 WebView 调试）。"
                            % SOCKET_HINT)
         return hit
+
+    def _package_of(self, pid):
+        """读 `/proc/<pid>/cmdline` 认领进程名；读不到（老系统 / 权限）返回空串。"""
+        try:
+            return process_name(
+                self.run(["shell", "cat", "/proc/%s/cmdline" % pid]))
+        except CdpError:
+            return ""
+
+    def pick_socket(self, text):
+        """从 `/proc/net/unix` 的输出里挑一条 socket。
+
+        给了 `package` 就按进程名认领（**从新到旧**扫，同一 App 有多个取最新的）；
+        一条都认不出（cmdline 读不到）才退回“取最后一个”——旧行为，宁可选错也
+        比整条 CDP 断掉强。能认出别的 App 却不匹配时直接报错：连到别人的页面
+        只会让每题都白回退一次 OCR。
+        """
+        found = parse_sockets(text)
+        if not found:
+            return None
+        if not self.package:
+            return found[-1]
+        labels = []
+        for name, pid in reversed(found):
+            label = self._package_of(pid)
+            labels.append((pid, label))
+            if label == self.package:
+                return name, pid
+        if any(label for _pid, label in labels):
+            raise CdpError(
+                "没发现「%s」的 WebView 调试 socket（现有：%s）。"
+                % (self.package,
+                   "、".join("%s=%s" % (pid, label or "?")
+                            for pid, label in labels)))
+        return found[-1]
 
     def open(self):
         """发现 socket → 建 forward → 选页 → 连 WebSocket。"""

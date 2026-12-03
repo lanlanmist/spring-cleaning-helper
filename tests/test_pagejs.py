@@ -60,6 +60,13 @@ class ProbeJsTest(unittest.TestCase):
         self.assertIn("nodes[nodes.length-1]", script)
         self.assertIn("innerText", script)
 
+    def test_id_walks_up_for_virtual_list_key(self):
+        """DeepSeek 是虚拟列表：编号挂在祖先上，不在助手节点自身（2026-12-03）。"""
+        script = pagejs.probe_js(SITE)
+        self.assertIn("data-message-id", script)
+        self.assertIn("data-virtual-list-item-key", script)
+        self.assertIn("parentElement", script)
+
     def test_empty_site_still_produces_valid_script(self):
         script = pagejs.probe_js({})
         self.assertIn("querySelectorAll('')", script)

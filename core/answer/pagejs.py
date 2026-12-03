@@ -92,9 +92,12 @@ def probe_js(site):
     分不出“新回复”和“上一题还挂着”，只有多出来一条才是真凭据
     （2026-11-27 整组回归的真实事故）。
 
-    `id` 是最后一条助手消息的 `data-message-id`（豆包有）：页面会把老节点
-    摘掉，条数涨到 4 就不动了，那时相邻两题答案又相同时只有这个编号还能
-    分出"又来了一条"（2026-12-01 真机）。站点没这个属性时是空串。
+    `id` 是最后一条助手消息的编号：豆包在节点自身给 `data-message-id`；DeepSeek
+    是虚拟列表，编号挂在祖先上（`data-virtual-list-item-key`）。页面都会把老
+    节点摘掉，条数涨到头就不动了，那时相邻两题答案又相同时只有这个编号还能
+    分出"又来了一条"（豆包 2026-12-01、DeepSeek 2026-12-03 两次真机）。所以
+    先看自身的 `data-message-id`，没有就**往上最多 4 层**找这两种属性。站点
+    两样都没有时是空串。
     """
     return (
         "(function(){%s"
@@ -105,7 +108,11 @@ def probe_js(site):
         "var text='',id='';"
         "if(nodes.length){var last=nodes[nodes.length-1];"
         "text=(last.innerText||last.textContent||'');"
-        "try{id=last.getAttribute('data-message-id')||'';}catch(x){}}"
+        "var up=last;"
+        "for(var d=0;d<5&&up;d++){"
+        "id=up.getAttribute('data-message-id')"
+        "||up.getAttribute('data-virtual-list-item-key')||'';"
+        "if(id)break;up=up.parentElement;}}"
         "var enabled=!!send&&!send.disabled"
         "&&send.getAttribute('aria-disabled')!=='true';"
         "return JSON.stringify({stop:!!stop,send:enabled,text:text,"

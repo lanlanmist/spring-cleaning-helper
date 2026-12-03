@@ -1588,6 +1588,7 @@ Spine 只把人送到答题页。
 | `v4-s14-app-name-b` | 2026-12-02 | 180 文件（**补自检 + 成品验证**：`main.py` 的 `--self-check` 加 `_self_check_app_name()`——连上手机就先跑一遍“读 App 名”这条链并打印 `[自检] App 名：数智江南（com.jnbank.jnsg）`，读不到只提示不判失败；冻结版因此能自证资源表解析没被 PyInstaller 漏掉。代码同上行 + 这一段） | `_snapshots/v4-s14-app-name-b.zip`（3513.3 KB，sha256 `8a70d421…5a8df2`） | `v4-s14-app-name-b` | 验收：源码版 **1083 tests OK**；`tools/build.py --no-clean` 两轮均通过（构建 191.4s → 108.2s，目录 **584.0MB**、exe 7.8MB），冻结版 `--self-check` 打印「App 名：数智江南（com.jnbank.jnsg）」并「结果：通过」，QML 载入 +2.1s；成品目录 `_build/dist/大扫除小助手/` |
 | `v4-s15-card-columns` | 2026-12-02 | 180 文件（S15：**超目标的卡不再被当成没做完**——用户反馈「2 次识别都是重点业务识别不出来……我用打包成品运行的，日志是 `重点业务 56 / ?`，所以去刷重点业务了」，而那一屏实际是 `任务目标 50 / 已练习 56 / 超目标 6 / 112.00%`；真机 `_build/s14_live/_probe_cards.py` 把 OCR 行摊开：这张卡表头被并成 `任务目标．已练习`（中心 x=434）与 `超目标．完成率`（x=773）两格，旧 `_metric_headers` 每格只取第一个指标词 → 「已练习」整列消失、50 与 56 都对到「任务目标」、56 盖掉 50。`core/supermode.py`：`METRIC_WORDS` 加「距目标」、`_metric_headers` 一格里命中多个列名时按字宽切框各估中心、新增 `_read_metrics()`（先按列对位，表头确实缺列才按 x 顺序兜底，两列都在时不许猜，免得把「距目标 8」当已练习）、`Card` 加 `gap`/`over`/`finished`/`finish_note()`（达标三条证据：已练习≥目标 / 完成率≥100% / 超目标>0）；`core/flow.py` 的 `_needs` 改用 `card.finished`，达标日志写全依据；`tests/test_supermode.py` 新增 `LiveCards20261202Test` 6 条复刻这一屏、修 `GroupCardsTest.lines()` 夹具（原来只换数字、完成率恒 184%），`tests/test_flow.py` 新增 1 条 + 改 2 条断言；真机脚本 `_build/s15_live/_verify_over_target.py` 与 `_probe_cards.py` 取证留在 `_build` 不进快照；`docs` §9.2 补勾） | `_snapshots/v4-s15-card-columns.zip`（3518.2 KB，sha256 `8c8e0e1d…38b845`） | `v4-s15-card-columns` | 验收：**1096 tests OK**；真机 `_build/s15_live/_verify_over_target.py`：`读到 3 张任务卡：风险传导 20/0 0.0%；重点业务 50/56 112.0%；科技法规 50/92 184.0%` → 两张超标的都「已达标（…，完成率 112.0% / 184.0%），跳过」→ 进 `研发陪练/LINUX`（60/53，预算 8），四项断言全过；另按用户习惯重打 onedir 成品（`tools/build.py --no-clean`，116.7s / 目录 584.0MB，自检与 QML 两关均过） |
 | `v4-s16-adapted-sites` | 2026-12-03 | 180 文件（S16：**DeepSeek 页面适配 + 站点按钮标“已适配/未适配”**——用户反馈「我用打包好的程序登陆了一遍，完全走不动流程」，日志每题都是「内置浏览器没能发出题目：页面上找不到输入框」。四层真机取证（`_build/s16_live/`）：① 登录态其实没问题（profile 副本里 31 个 localStorage 键含 `userToken`，落点就是聊天页），真正的原因是输入框为**没有 id** 的 `<TEXTAREA placeholder="给 DeepSeek 发送消息 ">`，旧选择器 `textarea#chat-input` 必然落空；② 发送键是 `div[role=button]` + `ds-button--primary`，空输入时多一个 `ds-button--disabled` 类、灌完字即消失，原生 `click()` 即可发出（URL 跳 `/a/chat/s/<uuid>`）；③ 只挂 `QWebEnginePage` 时消息列表根本不渲染（textarea 宽仅 28px），换成 `QWebEngineView` 1280×900 后 `.ds-markdown` 立刻有内容。`core/answer/sites.py` 改 DeepSeek 四条选择器（`stop` 清空——生成中与空输入框同为 disabled 态，分不出“还在生成”，稳定判定交给 `_FreshProbe` 的文本 + 条数）；新增 `ADAPTED_IDS=("deepseek","doubao")` 与 `_adapted()`，`normalize_sites` 的默认表/用户覆盖两条路都带 `adapted`；`ui/browser.py` 的 `sites` 透出该字段；`ui/qml/pages/BrowserPage.qml` 把站点按钮拆两行（同一个 `siteChip` Component 给两个 Repeater 复用），文案「已适配 X」/「未适配 X」，未适配的降到 0.75 透明度；测试 +11，`stop` 断言由“必须非空”改为“必须是列表”，`tests/browser_page_child.py` 改用 `childItems()` 可视树捞 Repeater 委托来验两行文案） | `_snapshots/v4-s16-adapted-sites.zip`（3524.4 KB，sha256 `7380dc08…476db5c0`） | `v4-s16-adapted-sites` | 验收：**1107 tests OK**（1096+11）；真机 `_build/s16_live/_accept_deepseek.py` 直接用仓库选择器 + `pagejs` 连发两题：第 1 题 `fill→clicked→输入框清空→2.6s 读到 B`（条数 1），第 2 题同流程读到 `C`（条数 2），第二题未被上一题答案顶替；QML 端到端验到两行文案「已适配 DeepSeek（自检）」/「未适配 自检页」且 QML 告警 0；重打 onedir 成品（122.1s / 目录 584.0MB，`--self-check` 与 QML 两关均过） |
+| `v4-s17-cdp-socket` | 2026-12-03 | 180 文件（S17：**CDP 不再连错 App + DeepSeek 虚拟列表**——用户反馈「连续多题都只能用 OCR」，日志每题「CDP 读答题页：16 ms」→「CDP 没读出答题页，回退 OCR 解析」，另有「没等到新回复（页面上还是上一题的答案）」。真机取证 `_build/s17_live/`：① 手机上有两条 `webview_devtools_remote_*`——目标 App（pid 28982）与 NGA 客户端（pid 19815），`latest_socket()` 取最后一个于是 CDP 一直在读 NGA 帖子页（`.card` 恒 0）；`core/cdp.py` 新增 `Cdp(package=...)` + `pick_socket()`，读 `/proc/<pid>/cmdline` 按包名从新到旧认领 pid，一条都读不到才退回旧行为、认出别的 App 却不匹配则抛 `CdpError` 并列出候选；`core/app.py` 把 `supermode.package` 交下去。② DeepSeek 是虚拟列表，`.ds-markdown` 只留可见 5 条，第 6 题起 `count` 恒 5、文本恒 B、消息节点自身无 `data-message-id`，`_FreshProbe` 于是判“没等到新回复”；`core/answer/pagejs.py:probe_js` 的 `id` 改成先看自身 `data-message-id`，没有就往上最多 4 层找 `data-message-id` / `data-virtual-list-item-key`。真机脚本 `_cdp_look.py` / `_cdp_pick.py` / `_deepseek_long.py` / `_accept_answer.py` 留在 `_build` 不进快照；`docs` §9.2 补勾） | `_snapshots/v4-s17-cdp-socket.zip`（3529.1 KB，sha256 `5de9a296…a9e20c`） | `v4-s17-cdp-socket` | 验收：**1116 tests OK**（1107+9；仓内镜像 1112 — `CollectShotsTest` 4 条因真机批次目录不进 git 整类跳过，与 S13 行同口径）；真机 `_cdp_pick.py`：旧逻辑选中 NGA（pid 19815），新逻辑选中 `webview_devtools_remote_28982`，页面 `#/home/dailyExercises`、`.card=1`、`quiz()` 读到「判断题 1/5 Java中一个类可以同时继承一个类和实现多个接口。」两个选项（56ms）；`_deepseek_long.py` 10 题答案恒 B **10/10** 拿到（第 6~10 题 `count` 封顶 5，全靠虚拟 key 10→18 认新消息）；`_accept_answer.py` 用产品 `BrowserAnswerSource` + 真 `source.py`/`wait.py` 连问 6 题 **6/6**（2.0~4.9s）；重打 onedir 成品（166.3s / 目录 584.0MB，`--self-check` 全绿 + QML 1.14s） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -2089,6 +2090,36 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   同样流程读到 `C`（条数 2），第二题没有被上一题的答案顶替。另按用户习惯重打 onedir 成品
   （`tools/build.py --no-clean`，122.1s / 目录 584.0MB，`--self-check` 与 QML 两关均过；
   打包前用户已关掉正在运行的旧成品，其遗留的 adb 进程按用户授权结束）。
+- [x] **S17 CDP 连错 App + DeepSeek 虚拟列表**（2026-12-03，`v4-s17-cdp-socket`）：用户反馈
+  「为什么连续多题都只能用 OCR」，日志每题都是「CDP 读答题页：16 ms」→「CDP 没读出答题页
+  （这一屏可能不是答题页），回退 OCR 解析」，中间还夹着「没等到新回复（页面上还是上一题的
+  答案），本题跳过」。真机取证（`_build/s17_live/`）定出两条互不相干的根因：
+  ① `_cdp_look.py` 一帧帧摊开当前 DOM：CDP 连上的是一个「NGA 帖子页」（标题 `NGA帖子页`、
+     `.card` 计数 0）。`/proc/net/unix` 里有**两条**调试 socket——目标 App（pid 28982）与
+     NGA 客户端（pid 19815），后者排在后面，而 `latest_socket()` 取“最后一个”；`/proc/<pid>/
+     cmdline` 一对照就清楚了。CDP 本身没坏（16ms 就是读通了别家的页面）。
+     改 `Cdp(package=...)` + `pick_socket()`：按包名认领 pid（**从新到旧**扫），一条 cmdline
+     都读不到才退回旧行为（老系统不许读别的 App 的 `/proc`，宁可退回也不能让 CDP 整条断掉），
+     能认出别的 App 却不匹配时直接抛 `CdpError` 并列出候选；`core/app.py` 把
+     `supermode.package` 交下去。
+  ② `_deepseek_long.py` 连发 10 题（答案永远 B）：第 1~5 题 `count` 1→5、每轮 2.1~2.7s；
+     **第 6 题起 `count` 恒 5、文本恒 B、`id` 恒空**，20s 一次变化都没有——正是
+     `_FreshProbe` 判“没等到新回复”的现场。DOM 摊开看：DeepSeek 是**虚拟列表**
+     （`ds-virtual-list-visible-items`），`.ds-markdown` 只留可见 5 条，编号挂在祖先
+     `div[data-virtual-list-item-key]` 上（每轮 +2，且随滚动推进），消息节点自身没有
+     `data-message-id`。`pagejs.probe_js` 的 `id` 于是改成：先看自身 `data-message-id`，
+     没有就**往上最多 4 层**找 `data-message-id` / `data-virtual-list-item-key`——与 S7.8 给
+     豆包加“认新消息编号”是同一件事，只是这次编号在祖先上。
+  **1116 tests OK**（新增 9 条：`PackageSocketTest` 5（选对 App、同 App 取最新、全读不到时
+  退回、只认出别的 App 时报错、不给包名保持旧行为）、`ProcessNameTest` 3、`probe_js` 祖先
+  查 key 1）。真机：`_cdp_pick.py` 新逻辑选中 `webview_devtools_remote_28982`，页面是
+  `#/home/dailyExercises`、`.card=1`、`quiz()` 读到「判断题 1/5 Java中一个类可以同时继承
+  一个类和实现多个接口。」两个选项（56ms）；`_deepseek_long.py` 10/10 题拿到回复（第 6~10
+  题全靠虚拟 key 认新消息）；`_accept_answer.py` 用**产品代码**
+  `BrowserAnswerSource`（真 `core/answer/source.py` + `wait.py`）连问 6 题，6/6 答 B
+  （2.0~4.9s，日志「内置浏览器提取到答案：B（等待 1.3s，稳定）」）。另重打 onedir 成品
+  （`tools/build.py --no-clean`，166.3s / 目录 584.0MB，`--self-check` 9.7s 全绿与 QML
+  两关均过；打包前按用户授权结束旧成品遗留的两个 adb 进程）。
 - 之后：S9 打包发版
 
 ### 9.3 挂账不改
