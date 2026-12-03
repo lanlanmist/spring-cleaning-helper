@@ -266,9 +266,10 @@ class SupermodeFlow(object):
             self.budget = sm.auto_limit(card.target, card.practiced)
             self.visited.append(self.subject)
             if self.budget:
-                self._log("超能模式：「%s」任务目标 %s / 已练习 %s，"
+                self._log("超能模式：「%s」任务目标 %s%s / 已练习 %s，"
                           "本次最多答 %d 题。"
                           % (self.subject, _num(card.target),
+                             "（按完成率反推）" if card.inferred else "",
                              _num(card.practiced), self.budget))
             else:
                 self._log("超能模式：「%s」读不到任务目标，进卡后按本组题数补算。"

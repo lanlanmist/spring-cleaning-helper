@@ -330,6 +330,60 @@ class CardsTest(unittest.TestCase):
         self.assertNotIn("研发陪练", [card.title for card in got])
 
 
+class InferredTarget20261203Test(unittest.TestCase):
+    """2026-12-03 真机：「科技法规」数值行的目标格漏读，只剩 16 与 32.00%。
+
+    日志打出 `科技法规 ?/16 32.0%`，随后这张卡被判“读不到任务目标”跳过——
+    明明还差 34 题。完成率就是「已练习 / 目标」，16 / 32.0% = 50，与上一轮
+    同一张卡读到的 50 一致；坐标取自真机那一屏（1080×2310）。
+    """
+
+    ROWS = [
+        (168, 1607, "科技法规"),
+        (913, 1606, "前往答题>"),
+        (354, 1728, "任务目标"),
+        (530, 1728, "已练习"),
+        (692, 1728, "距目标"),
+        (852, 1728, "完成率"),
+        (511, 1799, "16"),
+        (692, 1799, "34"),
+        (908, 1799, "32.00%"),
+    ]
+
+    def lines(self, patch=None):
+        patch = patch or {}
+        return [(box(x - 10, y - 5, x + 10, y + 5), patch.get(text, text))
+                for x, y, text in self.ROWS]
+
+    def test_missing_target_is_inferred_from_the_rate(self):
+        card = sm.cards(self.lines())[0]
+        self.assertEqual((card.target, card.practiced, card.rate), (50, 16, 32.0))
+        self.assertTrue(card.inferred, "反推出来的目标要打标记")
+        self.assertEqual(card.headroom, 34)
+        self.assertIn("目标反推", card.summary())
+
+    def test_without_the_gap_column_it_still_infers(self):
+        rows = [row for row in self.lines() if row[1] != "34"]
+        card = sm.cards(rows)[0]
+        self.assertEqual(card.target, 50)
+        self.assertTrue(card.inferred)
+
+    def test_zero_rate_is_not_guessed(self):
+        card = sm.cards(self.lines({"32.00%": "0.00%"}))[0]
+        self.assertIsNone(card.target)
+        self.assertIn("?/16", card.summary())
+
+    def test_a_rate_that_does_not_add_up_is_left_unknown(self):
+        """16 / 33% = 48.48，取整 48 重算是 33.33%，对不上就不猜。"""
+        card = sm.cards(self.lines({"32.00%": "33.00%"}))[0]
+        self.assertIsNone(card.target)
+
+    def test_a_gap_that_contradicts_the_rate_blocks_it(self):
+        """完成率那格读花时，「距目标」能把它挡住：50 - 16 应该是 34，不是 40。"""
+        card = sm.cards(self.lines({"34": "40"}))[0]
+        self.assertIsNone(card.target)
+
+
 class LiveCards20261202Test(unittest.TestCase):
     """2026-12-02 真机那一屏：「重点业务」的表头被 OCR 并成了两格。
 

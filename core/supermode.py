@@ -290,6 +290,7 @@ class Card(object):
     over: bool = False              # 第三列的列名是「超目标」
     items: List[Tuple[object, str]] = field(default_factory=list)
     group: str = ""
+    inferred: bool = False          # 目标格没读到、按完成率反推出来的（S19）
 
     @property
     def headroom(self):
@@ -332,13 +333,15 @@ class Card(object):
         return "%s/%s" % (self.group, self.title) if self.group else self.title
 
     def summary(self):
-        """日志用：`重点业务 50/65 130.0%`。"""
+        """日志用：`重点业务 50/65 130.0%`；目标反推的会标出来。"""
         parts = [self.label()]
         if self.target is not None or self.practiced is not None:
             parts.append("%s/%s" % (self.target if self.target is not None else "?",
                                     self.practiced if self.practiced is not None else "?"))
         if self.rate is not None:
             parts.append("%.1f%%" % self.rate)
+        if self.inferred:
+            parts.append("（目标反推）")
         return " ".join(parts)
 
 
@@ -477,6 +480,35 @@ def _read_metrics(card, headers, items):
         card.rate = percent
 
 
+def _infer_target(practiced, rate, gap=None, over=False):
+    """按完成率反推任务目标（S19）：`已练习 / 完成率`；推不出来返回 None。
+
+    真机 2026-12-03：数值行最左边「任务目标」那一格 OCR 漏读，只剩 `16` 与
+    `32.0%`，一张「科技法规」就被读成「目标 ? / 已练习 16」，日志打出
+    `科技法规 ?/16 32.0%`，`flow._needs` 判“读不到任务目标”直接跳过——明明还差
+    34 题没练。完成率本身就是 `已练习 / 目标`，能反推：16 / 32.0% = 50，正好是
+    上一轮同一张卡读到的目标。
+
+    只在**反推值自洽**时才用，宁缺毋滥：
+
+    - 完成率为 0 或缺——分母没了，不猜；
+    - 取整后重算完成率，与原值差 ≤ 0.05（百分比两位小数的量化误差）；
+    - 目标不能小于已练习；
+    - 第三列「距目标」在的话要对上：`目标 - 已练习 == 距目标`（这是另一个独立
+      数字，拿它复核能挡住“完成率那格读花了”的情况）。
+    """
+    if not practiced or not rate or rate <= 0:
+        return None
+    target = int(round(practiced * 100.0 / rate))
+    if target < practiced:
+        return None
+    if abs(practiced * 100.0 / target - rate) > 0.05:
+        return None
+    if gap is not None and not over and target - practiced != gap:
+        return None
+    return target
+
+
 def _bare_title(row):
     """这一行是不是“纯标题”（没有按钮、没有进度、不是表头/数值行）。
 
@@ -596,6 +628,14 @@ def cards(lines, row_gap=SAME_ROW_Y, metric_gap=METRIC_ROW_GAP,
         if not headers or header_y is None or row.y - header_y > metric_gap:
             continue
         _read_metrics(current, headers, row.items)
+    for card in out:
+        # 目标那格漏读、但已练习与完成率都在：按完成率反推一次（S19）。放在
+        # 扫完之后，是因为数值行偶尔被 OCR 拆成两行，百分比会晚一步才读到。
+        if card.target is None and card.practiced is not None:
+            target = _infer_target(card.practiced, card.rate,
+                                   card.gap, card.over)
+            if target is not None:
+                card.target, card.inferred = target, True
     return out
 
 

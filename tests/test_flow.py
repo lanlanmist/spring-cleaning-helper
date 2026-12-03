@@ -19,7 +19,9 @@ from core.flow import (DEFAULT_MAX_REFRESH, BACK_KEY, MAX_SKIPS,
                        SupermodeFlow)
 from tests.test_dashboard import SHELL, PACKAGE, step_page
 from tests.test_spine import build, make_pages
-from tests.test_supermode import CardsTest, GroupCardsTest, LiveCards20261202Test
+from tests.test_supermode import (CardsTest, GroupCardsTest,
+                                  InferredTarget20261203Test,
+                                  LiveCards20261202Test)
 
 CFG = {"enabled": True, "package": PACKAGE,
        "steps": [{"find": "学习强行"}, {"find": "信息技术部"},
@@ -248,6 +250,21 @@ class ResultPageTest(unittest.TestCase):
         self.assertEqual(2, len(spine.backs), "进了新题页后再退一次")
         self.assertEqual("重点业务", tap_names(device)[-1])
         self.assertIn("进了新的一组，再退一次", spine.logs.text())
+
+
+class InferredTargetFlowTest(unittest.TestCase):
+    """目标格漏读、靠完成率反推出来的卡，不能再被判“读不到任务目标”。"""
+
+    def test_an_inferred_target_is_not_skipped(self):
+        pages = flow_pages()
+        pages[3] = make_pages([(80, InferredTarget20261203Test().lines())])[0]
+        flow, spine, device = build_flow(pages)
+        frame, lines = flow.open()
+        self.assertIsNotNone(frame)
+        self.assertEqual("科技法规", flow.subject)
+        self.assertNotIn("读不到任务目标", spine.logs.text())
+        self.assertIn("任务目标 50（按完成率反推） / 已练习 16", spine.logs.text())
+        self.assertEqual("科技法规", tap_names(device)[-1])
 
 
 class RefreshTest(unittest.TestCase):
