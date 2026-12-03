@@ -1589,6 +1589,7 @@ Spine 只把人送到答题页。
 | `v4-s15-card-columns` | 2026-12-02 | 180 文件（S15：**超目标的卡不再被当成没做完**——用户反馈「2 次识别都是重点业务识别不出来……我用打包成品运行的，日志是 `重点业务 56 / ?`，所以去刷重点业务了」，而那一屏实际是 `任务目标 50 / 已练习 56 / 超目标 6 / 112.00%`；真机 `_build/s14_live/_probe_cards.py` 把 OCR 行摊开：这张卡表头被并成 `任务目标．已练习`（中心 x=434）与 `超目标．完成率`（x=773）两格，旧 `_metric_headers` 每格只取第一个指标词 → 「已练习」整列消失、50 与 56 都对到「任务目标」、56 盖掉 50。`core/supermode.py`：`METRIC_WORDS` 加「距目标」、`_metric_headers` 一格里命中多个列名时按字宽切框各估中心、新增 `_read_metrics()`（先按列对位，表头确实缺列才按 x 顺序兜底，两列都在时不许猜，免得把「距目标 8」当已练习）、`Card` 加 `gap`/`over`/`finished`/`finish_note()`（达标三条证据：已练习≥目标 / 完成率≥100% / 超目标>0）；`core/flow.py` 的 `_needs` 改用 `card.finished`，达标日志写全依据；`tests/test_supermode.py` 新增 `LiveCards20261202Test` 6 条复刻这一屏、修 `GroupCardsTest.lines()` 夹具（原来只换数字、完成率恒 184%），`tests/test_flow.py` 新增 1 条 + 改 2 条断言；真机脚本 `_build/s15_live/_verify_over_target.py` 与 `_probe_cards.py` 取证留在 `_build` 不进快照；`docs` §9.2 补勾） | `_snapshots/v4-s15-card-columns.zip`（3518.2 KB，sha256 `8c8e0e1d…38b845`） | `v4-s15-card-columns` | 验收：**1096 tests OK**；真机 `_build/s15_live/_verify_over_target.py`：`读到 3 张任务卡：风险传导 20/0 0.0%；重点业务 50/56 112.0%；科技法规 50/92 184.0%` → 两张超标的都「已达标（…，完成率 112.0% / 184.0%），跳过」→ 进 `研发陪练/LINUX`（60/53，预算 8），四项断言全过；另按用户习惯重打 onedir 成品（`tools/build.py --no-clean`，116.7s / 目录 584.0MB，自检与 QML 两关均过） |
 | `v4-s16-adapted-sites` | 2026-12-03 | 180 文件（S16：**DeepSeek 页面适配 + 站点按钮标“已适配/未适配”**——用户反馈「我用打包好的程序登陆了一遍，完全走不动流程」，日志每题都是「内置浏览器没能发出题目：页面上找不到输入框」。四层真机取证（`_build/s16_live/`）：① 登录态其实没问题（profile 副本里 31 个 localStorage 键含 `userToken`，落点就是聊天页），真正的原因是输入框为**没有 id** 的 `<TEXTAREA placeholder="给 DeepSeek 发送消息 ">`，旧选择器 `textarea#chat-input` 必然落空；② 发送键是 `div[role=button]` + `ds-button--primary`，空输入时多一个 `ds-button--disabled` 类、灌完字即消失，原生 `click()` 即可发出（URL 跳 `/a/chat/s/<uuid>`）；③ 只挂 `QWebEnginePage` 时消息列表根本不渲染（textarea 宽仅 28px），换成 `QWebEngineView` 1280×900 后 `.ds-markdown` 立刻有内容。`core/answer/sites.py` 改 DeepSeek 四条选择器（`stop` 清空——生成中与空输入框同为 disabled 态，分不出“还在生成”，稳定判定交给 `_FreshProbe` 的文本 + 条数）；新增 `ADAPTED_IDS=("deepseek","doubao")` 与 `_adapted()`，`normalize_sites` 的默认表/用户覆盖两条路都带 `adapted`；`ui/browser.py` 的 `sites` 透出该字段；`ui/qml/pages/BrowserPage.qml` 把站点按钮拆两行（同一个 `siteChip` Component 给两个 Repeater 复用），文案「已适配 X」/「未适配 X」，未适配的降到 0.75 透明度；测试 +11，`stop` 断言由“必须非空”改为“必须是列表”，`tests/browser_page_child.py` 改用 `childItems()` 可视树捞 Repeater 委托来验两行文案） | `_snapshots/v4-s16-adapted-sites.zip`（3524.4 KB，sha256 `7380dc08…476db5c0`） | `v4-s16-adapted-sites` | 验收：**1107 tests OK**（1096+11）；真机 `_build/s16_live/_accept_deepseek.py` 直接用仓库选择器 + `pagejs` 连发两题：第 1 题 `fill→clicked→输入框清空→2.6s 读到 B`（条数 1），第 2 题同流程读到 `C`（条数 2），第二题未被上一题答案顶替；QML 端到端验到两行文案「已适配 DeepSeek（自检）」/「未适配 自检页」且 QML 告警 0；重打 onedir 成品（122.1s / 目录 584.0MB，`--self-check` 与 QML 两关均过） |
 | `v4-s17-cdp-socket` | 2026-12-03 | 180 文件（S17：**CDP 不再连错 App + DeepSeek 虚拟列表**——用户反馈「连续多题都只能用 OCR」，日志每题「CDP 读答题页：16 ms」→「CDP 没读出答题页，回退 OCR 解析」，另有「没等到新回复（页面上还是上一题的答案）」。真机取证 `_build/s17_live/`：① 手机上有两条 `webview_devtools_remote_*`——目标 App（pid 28982）与 NGA 客户端（pid 19815），`latest_socket()` 取最后一个于是 CDP 一直在读 NGA 帖子页（`.card` 恒 0）；`core/cdp.py` 新增 `Cdp(package=...)` + `pick_socket()`，读 `/proc/<pid>/cmdline` 按包名从新到旧认领 pid，一条都读不到才退回旧行为、认出别的 App 却不匹配则抛 `CdpError` 并列出候选；`core/app.py` 把 `supermode.package` 交下去。② DeepSeek 是虚拟列表，`.ds-markdown` 只留可见 5 条，第 6 题起 `count` 恒 5、文本恒 B、消息节点自身无 `data-message-id`，`_FreshProbe` 于是判“没等到新回复”；`core/answer/pagejs.py:probe_js` 的 `id` 改成先看自身 `data-message-id`，没有就往上最多 4 层找 `data-message-id` / `data-virtual-list-item-key`。真机脚本 `_cdp_look.py` / `_cdp_pick.py` / `_deepseek_long.py` / `_accept_answer.py` 留在 `_build` 不进快照；`docs` §9.2 补勾） | `_snapshots/v4-s17-cdp-socket.zip`（3529.1 KB，sha256 `5de9a296…a9e20c`） | `v4-s17-cdp-socket` | 验收：**1116 tests OK**（1107+9；仓内镜像 1112 — `CollectShotsTest` 4 条因真机批次目录不进 git 整类跳过，与 S13 行同口径）；真机 `_cdp_pick.py`：旧逻辑选中 NGA（pid 19815），新逻辑选中 `webview_devtools_remote_28982`，页面 `#/home/dailyExercises`、`.card=1`、`quiz()` 读到「判断题 1/5 Java中一个类可以同时继承一个类和实现多个接口。」两个选项（56ms）；`_deepseek_long.py` 10 题答案恒 B **10/10** 拿到（第 6~10 题 `count` 封顶 5，全靠虚拟 key 10→18 认新消息）；`_accept_answer.py` 用产品 `BrowserAnswerSource` + 真 `source.py`/`wait.py` 连问 6 题 **6/6**（2.0~4.9s）；重打 onedir 成品（166.3s / 目录 584.0MB，`--self-check` 全绿 + QML 1.14s） |
+| `v4-s18-result-page-return` | 2026-12-03 | 180 文件（S18：**组结束「再来一组」结果页的返回键被 H5 当成“再来一组”**——用户反馈「卡住了，我看手机是在题目页面，好像是返回上一页面失败？」，日志「按一次返回，离开练习页。」之后是「读到 0 张任务卡：无」×6、「列表翻到底也没找到要刷的卡（翻了 4 屏）」、「没有要刷的科目了」，20 题就收工。真机取证 `_build/s18_live/`：答题页 / 1/5 / 5/5 判分页按返回都直接回列表（`_back_probe.py` / `_group5.py`），而点「完成」落到的 `#/home/dailyAnswerRes`（「返回」+「再来一组」，`detect_state=('group_end', …)`）按返回 0.3s 就跳进新的一组「单选题 1/5」（`_group_end.py`），点「返回」按钮才是 0.3s 回 `#/myTask/index`、0.9s 渲染出 4 张卡（`_back_btn.py`）。`core/flow.py` 新增 `RESULT_BACK` / `LEAVE_TRIES=3` 与 `_result_page()` / `_still_in_quiz()`：结果页改点「返回」、不按返回键；按完必须确认真的离开练习页（还在答题页就再退一次，3 次都不行才交回 `_turn`）；「退出」确认框只在离开答题页之后才认（题干里有「应及时退出系统」）；`tests/test_flow.py` 新增 `ResultPageTest` 2 条；真机脚本 `_probe.py` / `_back_probe.py` / `_repro_end.py` / `_full_group.py` / `_group5.py` / `_group_end.py` / `_back_btn.py` / `_fix_verify.py` / `_where.py` 留在 `_build` 不进快照；`docs` §9.2 补勾） | `_snapshots/v4-s18-result-page-return.zip`（3532.2 KB，sha256 `343a9ec1…94473b2`） | `v4-s18-result-page-return` | 验收：**1118 tests OK**（1116+2；仓内镜像 1114 — `CollectShotsTest` 4 条因真机批次目录不进 git 整类跳过，与 S13 行同口径）；真机 `_fix_verify.py` 走产品代码：`flow.open()` 进「重点业务」答满 5 题 → 点「完成」→ 结果页（`_result_page=True`、`cards=0`）→ `next_quiz()` 22.9s、**返回键 0 次**、点了 `['返回', '重点业务']`、日志「读到 4 张任务卡：…重点业务 50/25 50.0%…」→ 新卡「判断题 1/5」，五项断言全 PASS；手机收尾停在 `#/myTask/index`（重点业务 25/50）；重打 onedir 成品（195.6s / 目录 584.0MB，自检 7.1s + QML +2.7s） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -2120,6 +2121,35 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   （2.0~4.9s，日志「内置浏览器提取到答案：B（等待 1.3s，稳定）」）。另重打 onedir 成品
   （`tools/build.py --no-clean`，166.3s / 目录 584.0MB，`--self-check` 9.7s 全绿与 QML
   两关均过；打包前按用户授权结束旧成品遗留的两个 adb 进程）。
+- [x] **S18 组结束「再来一组」结果页的返回键会被当成“再来一组”**（2026-12-03，
+  `v4-s18-result-page-return`）：用户反馈「卡住了，我看手机是在题目页面，好像是返回上一页面
+  失败？」，日志是「超能模式：本组已结束。」→「本组结束，回仪表盘换一张卡。」→「按一次返回，
+  离开练习页。」→「读到 0 张任务卡：无」（6 次）→「列表翻到底也没找到要刷的卡（翻了 4 屏）。」
+  →「没有要刷的科目了（本次刷过：重点业务）」→「本次共完成 20 题」。真机取证
+  （`_build/s18_live/`）把四种屏的返回行为逐个数了一遍：
+  ① 答题页、`1/5`、`5/5` 判分页：按一次返回都直接回 `#/myTask/index`（`_back_probe.py`、
+     `_group5.py`）——返回键本身没坏；
+  ② 点「完成」落在 `#/home/dailyAnswerRes`（正文「本次答对题目数 / 正确率 / 用时 / 错题数 /
+     积分」，下面两颗按钮「返回」「再来一组」，`detect_state=('group_end', …)`）：**这一屏的
+     返回键被 H5 当成「再来一组」**，按下去 0.3s 就跳进新的一组「单选题 1/5」——用户看到
+     “手机停在题目页”就是这一下（`_group_end.py`）；③ 同一屏点「返回」按钮 0.3s 到
+     `#/myTask/index`、0.9s 渲染出 4 张卡（`_back_btn.py`）。旧 `_leave_quiz` 按完**不校验**
+  是否真离开练习页，把新题页交回 `_turn`：`_adopt_new_card` 因时序没认出来 →
+  `dashboard.locate` 在新题页上读 0 张卡、翻 4 屏 → 判“没有要刷的科目”，整轮提前收工。据此：
+  ① 结果页（组结束词 + 「返回」按钮同时命中）改点页面上的「返回」，不再按返回键；
+  ② 按完必须确认真的离开了练习页（不在答题页、也不在结果页）：返回键万一被当成「再来一组」
+     进了新组，就再退一次，`LEAVE_TRIES=3` 次都不行才把这一屏交回 `_turn` 去列表挑卡；
+  ③ 「退出」确认框只在**已经离开答题页**之后才认——答题页题干里出现过「应及时退出系统」，
+     先前那句 `find_text("退出")` 会去点正文。
+  **1118 tests OK**（新增 `ResultPageTest` 2 条：结果页点「返回」且不按返回键、返回键进了新组
+  后自动再退一次）。真机验收 `_build/s18_live/_fix_verify.py` 走**产品代码**：`flow.open()` 进
+  「重点业务」→ 答满 5 题 → 点「完成」落在结果页（`_result_page=True`、`cards=0`）→
+  `flow.next_quiz()` 用时 22.9s、**返回键 0 次**、点了 `['返回', '重点业务']`，日志「这是
+  「再来一组」结果页，点「返回」回列表」→「读到 4 张任务卡：…重点业务 50/25 50.0%…」→
+  新卡「判断题 1/5」，五项断言全 PASS（点「返回」/ 返回键 0 次 / 真离开练习页 / 无“0 张任务卡”
+  / 换到新卡），手机收尾停在 `#/myTask/index`（重点业务 25/50）。另按用户习惯重打 onedir
+  成品（`tools/build.py --no-clean`，195.6s / 目录 584.0MB，`--self-check` 7.1s「结果：通过」+
+  QML 载入 +2.7s；打包前按用户授权结束旧成品 pid 9360 及它带起的 3 个 adb、2 个 QtWebEngineProcess）。
 - 之后：S9 打包发版
 
 ### 9.3 挂账不改

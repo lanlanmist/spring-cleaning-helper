@@ -40,8 +40,16 @@ OCR 乱码这类原因会让 AI 始终读不懂，`AI_ANSWER_MAX_MISS` 一到原
 - `max_refresh`（配置段里手写，默认 3）：同一次运行里允许“重进”几次；
 - `MAX_CARDS`：整轮最多进几张卡，只是防死循环的安全阀。真正的上限是每个
   科目进卡时冻结的预算，跑满就换科目，换完清单里所有科目就收工。
+
+S18（2026-12-03 用户反馈“卡在题目页、像是返回失败”）：组结束时 App 停在
+`#/home/dailyAnswerRes` 的「再来一组」结果页，这一屏的**返回键被 H5 当成
+「再来一组」**——按下去不是回列表，而是直接进新的一组 1/5；原先 `_leave_quiz`
+按完不校验，把这一屏交回 `_turn`，最后读成“读到 0 张任务卡 → 没有要刷的科目”，
+20 题就收工。现在结果页改点页面上的「返回」按钮，按完还要确认真的离开了
+练习页，没离开就再退一次。
 """
 
+from config import WORD_GROUP_END
 from core import appname
 from core import subjects as subject_list
 from core import supermode as sm
@@ -55,6 +63,11 @@ DEFAULT_MAX_REFRESH = 3        # 与 params.json 里的默认值同口径
 MAX_CARDS = 200
 EXIT_WORD = "退出"             # 练习页按返回后弹窗里的那颗按钮
 BACK_KEY = ["shell", "input", "keyevent", "4"]
+# 「再来一组」结果页（`#/home/dailyAnswerRes`）上的回列表按钮（S18）。这一屏
+# 的**返回键不是返回**：H5 把它当成「再来一组」，按下去直接进新的一组 1/5。
+RESULT_BACK = "返回"
+# 最多退几次：结果页按返回键会进新组，得再退一次，两下就够，留一次余量。
+LEAVE_TRIES = 3
 # 同一科目连跳几次才放弃（S12）：每次“退出再进”App 都会重新随机出题，
 # 所以卡一道读不懂的题先重进，重进几次还是读不出才说明这科到处都有问题。
 MAX_SKIPS = 3
@@ -377,28 +390,70 @@ class SupermodeFlow(object):
     def _leave_quiz(self):
         """离开练习页回到「我的任务」页；返回那页的 `(frame, lines)`。
 
-        已经在仪表盘上就什么都不做——**先看再按**：判分页、组结束页按返回
-        都会弹「退出」确认框，多按一次就会退到 App 外面去。
+        三种屏的返回行为（S18 真机 2026-12-03 取证）：
+
+        - 答题页、判分页：按一次返回直接回列表；
+        - **「再来一组」结果页**（`#/home/dailyAnswerRes`）：返回键被 H5 当成
+          「再来一组」，按下去不进列表、而是**跳进新的一组 1/5**——这一屏要点
+          的是页面上的「返回」按钮，不是返回键。
+
+        所以先看是哪一屏：结果页点「返回」，其它练习页按一次返回、撞上「退出」
+        确认框才点它。按完**必须确认真的离开了练习页**（不在答题页、也不在
+        结果页），没离开就再退一次——`LEAVE_TRIES` 次都不行就把这一屏交回
+        `_turn`，让它去列表挑卡，别在这里判“没有任务卡了”提前收工。
         """
         frame, lines = self.spine.look()
         if frame is None:
             self._log("超能模式：离开练习页时截图失败。")
             return None, []
-        if sm.cards(lines):
-            return frame, lines
-        self._log("超能模式：按一次返回，离开练习页。")
-        self.spine.shell(BACK_KEY)
-        frame, lines = self.spine.wait_page()
-        hit = sm.find_text(lines, EXIT_WORD)
-        if hit is None:
-            # 没有弹窗说明这一按已经回到列表页（或弹窗没认出来），照常继续
-            return frame, lines
-        self._log("超能模式：点击弹窗的「%s」。" % EXIT_WORD)
-        if not self.spine.device.tap(hit[0], EXIT_WORD):
-            self._log("超能模式：点「%s」没成功。" % EXIT_WORD)
-            return None, []
-        self.spine.wait_stable()
-        return self.spine.wait_page()
+        for attempt in range(LEAVE_TRIES):
+            if sm.cards(lines):
+                return frame, lines
+            if self._result_page(lines):
+                self._log("超能模式：这是「%s」结果页，点「%s」回列表"
+                          "（返回键在这里等于「再来一组」）。"
+                          % (WORD_GROUP_END, RESULT_BACK))
+                pos, _text = sm.find_text(lines, RESULT_BACK)
+                if not self.spine.device.tap(pos, RESULT_BACK):
+                    self._log("超能模式：点「%s」没成功。" % RESULT_BACK)
+                    return None, []
+                frame, lines = self.spine.wait_page()
+            else:
+                self._log("超能模式：按一次返回，离开练习页。")
+                self.spine.shell(BACK_KEY)
+                frame, lines = self.spine.wait_page()
+                if sm.quiz_page(lines) is not None:
+                    # 这一按没退出去，反而进了新的一组：下一轮从新题页再退
+                    self._log("超能模式：这一按被当成「%s」，进了新的一组，再退一次。"
+                              % WORD_GROUP_END)
+                    continue
+                hit = sm.find_text(lines, EXIT_WORD)
+                if hit is not None:
+                    self._log("超能模式：点击弹窗的「%s」。" % EXIT_WORD)
+                    if not self.spine.device.tap(hit[0], EXIT_WORD):
+                        self._log("超能模式：点「%s」没成功。" % EXIT_WORD)
+                        return None, []
+                    self.spine.wait_stable()
+                    frame, lines = self.spine.wait_page()
+            if not self._still_in_quiz(lines):
+                return frame, lines
+            if attempt + 1 < LEAVE_TRIES:
+                self._log("超能模式：还停在练习页，再退一次。")
+        return frame, lines
+
+    @staticmethod
+    def _result_page(lines):
+        """这一屏是不是「再来一组」结果页：组结束词 + 回列表的「返回」按钮。"""
+        if sm.find_text(lines, WORD_GROUP_END) is None:
+            return False
+        return sm.find_text(lines, RESULT_BACK) is not None
+
+    @staticmethod
+    def _still_in_quiz(lines):
+        """还在练习页吗：答题页（题型 + 进度）或「再来一组」结果页都算。"""
+        return sm.quiz_page(lines) is not None \
+            or SupermodeFlow._result_page(lines)
+
 
     def _enter_next(self, lines, prefer=None):
         """当前在「我的任务」页：按清单挑一个科目点进去，返回答题页那一屏。"""

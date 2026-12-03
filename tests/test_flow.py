@@ -205,6 +205,51 @@ class NextQuizTest(unittest.TestCase):
         self.assertEqual([], lines)
 
 
+# ======================================================================
+# S18：组结束的「再来一组」结果页（2026-12-03 真机取证）
+# ======================================================================
+# 真机上组结束落在 `#/home/dailyAnswerRes`：正文「本次答对题目数 / 正确率 /
+# 错题数」，下面两颗按钮「返回」「再来一组」。这一屏的返回键被 H5 当成
+# 「再来一组」——直接进新的一组 1/5，自动化随后读到 0 张任务卡、误判收工。
+RESULT_LINES = [(bx(300, 700, 780, 760), "本次答对题目数"),
+                (bx(300, 780, 780, 840), "正确率：60.00%"),
+                (bx(300, 1900, 620, 1970), "返回"),
+                (bx(700, 1900, 1010, 1970), "再来一组")]
+
+
+class ResultPageTest(unittest.TestCase):
+    """组结束结果页：点「返回」按钮回列表；返回键只会进新的一组。"""
+
+    def test_result_page_uses_the_back_button_not_the_key(self):
+        quiz = [(bx(300, 340, 460, 392), "1单选题"),
+                (bx(900, 340, 1020, 392), "1/5")]
+        pages = make_pages([(110, RESULT_LINES),
+                            (80, CardsTest().lines()),
+                            (160, quiz)])
+        flow, spine, device = build_flow(pages)
+        frame, lines = flow.next_quiz()
+        self.assertIsNotNone(frame)
+        self.assertEqual(0, len(spine.backs), "结果页不能按返回键")
+        self.assertEqual(["返回", "重点业务"], tap_names(device))
+        self.assertEqual(1, flow.cards)
+        self.assertIn("结果页，点「返回」回列表", spine.logs.text())
+
+    def test_a_back_that_enters_a_new_group_is_undone(self):
+        """返回键被当成「再来一组」进了新题页：再退一次，别把新题当列表读。"""
+        quiz = [(bx(300, 340, 460, 392), "1单选题"),
+                (bx(900, 340, 1020, 392), "1/5")]
+        pages = make_pages([(110, END_LINES),      # 组结束页（没有「返回」按钮）
+                            (130, quiz),           # 返回键 → 新的一组 1/5
+                            (80, CardsTest().lines()),
+                            (160, quiz)])
+        flow, spine, device = build_flow(pages)
+        frame, lines = flow.next_quiz()
+        self.assertIsNotNone(frame)
+        self.assertEqual(2, len(spine.backs), "进了新题页后再退一次")
+        self.assertEqual("重点业务", tap_names(device)[-1])
+        self.assertIn("进了新的一组，再退一次", spine.logs.text())
+
+
 class RefreshTest(unittest.TestCase):
     def test_refresh_is_capped_by_config(self):
         flow, spine, _device = build_flow(start=3)
