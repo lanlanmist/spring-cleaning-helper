@@ -58,6 +58,65 @@ ColumnLayout {
                                         && Browser.hidden
     readonly property bool engineReady: typeof Browser !== "undefined"
 
+    // 站点按钮分两行：真机走通的（`adapted`）在第一行标「已适配」，其余
+    // 另起一行标「未适配」——用户点之前就知道哪些能直接用。
+    // 这里不用 JS 的 `Array.filter`：`Browser.sites` 从 Python 的 list 过来，
+    // 不一定带数组方法；按下标遍历最稳。
+    function sitesWhere(wanted) {
+        var out = [];
+        var list = page.engineReady ? Browser.sites : [];
+        for (var i = 0; i < list.length; i++) {
+            if ((list[i].adapted === true) === wanted)
+                out.push(list[i]);
+        }
+        return out;
+    }
+
+    readonly property var adaptedSites: page.sitesWhere(true)
+    readonly property var otherSites: page.sitesWhere(false)
+
+    // 两行共用同一个 delegate（QML 的 Component 可以被多个 Repeater 复用）。
+    // 用 Flow 而不是 RowLayout：窗口缩到最小（960px）时一行放不下，
+    // RowLayout 会让最后一个溢出卡片（截图反馈 S10），Flow 自己折行。
+    Component {
+        id: siteChip
+
+        Rectangle {
+            id: chip
+
+            readonly property bool active: modelData.id === Browser.siteId
+            readonly property bool adapted: modelData.adapted === true
+
+            objectName: "siteChip_" + modelData.id
+            width: chipLabel.implicitWidth + 26
+            height: 30
+            radius: height / 2
+            color: chip.active ? Theme.accentSoft : Theme.pillBg
+            border.width: 1
+            border.color: chip.active ? Theme.accent : Theme.pillBorder
+            // 未适配的站点淡一点：仍能点（用户可以自己试），但一眼看出区别
+            opacity: chip.adapted ? 1.0 : 0.75
+
+            Text {
+                id: chipLabel
+
+                objectName: "siteChipLabel_" + modelData.id
+                anchors.centerIn: parent
+                text: (chip.adapted ? "已适配 " : "未适配 ") + modelData.name
+                color: chip.active ? Theme.accent : Theme.ink
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: Browser.selectSite(modelData.id)
+            }
+        }
+    }
+
     // ---------- 标题 ----------
     Column {
         spacing: 2
@@ -84,43 +143,31 @@ ColumnLayout {
         Layout.fillWidth: true
         spacing: 10
 
-        // 站点按钮用 Flow 而不是 RowLayout：窗口缩到最小（960px）时 8 个
-        // 站点一行放不下，RowLayout 会让最后一个溢出卡片（截图反馈 S10），
-        // Flow 自己折行。
-        Flow {
+        Column {
             width: parent.width
             spacing: 8
 
-            Repeater {
-                model: page.engineReady ? Browser.sites : []
+            Flow {
+                width: parent.width
+                spacing: 8
+                visible: page.adaptedSites.length > 0
 
-                delegate: Rectangle {
-                    id: chip
+                Repeater {
+                    objectName: "adaptedSitesRepeater"
+                    model: page.adaptedSites
+                    delegate: siteChip
+                }
+            }
 
-                    readonly property bool active: modelData.id === Browser.siteId
+            Flow {
+                width: parent.width
+                spacing: 8
+                visible: page.otherSites.length > 0
 
-                    width: chipLabel.implicitWidth + 26
-                    height: 30
-                    radius: height / 2
-                    color: chip.active ? Theme.accentSoft : Theme.pillBg
-                    border.width: 1
-                    border.color: chip.active ? Theme.accent : Theme.pillBorder
-
-                    Text {
-                        id: chipLabel
-                        anchors.centerIn: parent
-                        text: modelData.name
-                        color: chip.active ? Theme.accent : Theme.ink
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontBody
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: Browser.selectSite(modelData.id)
-                    }
+                Repeater {
+                    objectName: "otherSitesRepeater"
+                    model: page.otherSites
+                    delegate: siteChip
                 }
             }
         }

@@ -16,12 +16,13 @@ S6b 把 WebEngine 接上之后，本包仍不 import Qt：浏览器以鸭子类�
 
 from core.answer.extract import (extract_answer, is_judge, looks_multi,
                                 normalize)
-from core.answer.sites import (DEFAULT_SITES, normalize_sites, pick_site,
-                               site_ids)
+from core.answer.sites import (ADAPTED_IDS, DEFAULT_SITES, normalize_sites,
+                               pick_site, site_ids)
 from core.answer.source import BrowserAnswerSource
 from core.answer.wait import AnswerWaiter, Probe
 
 __all__ = [
+    "ADAPTED_IDS",
     "AnswerWaiter",
     "BrowserAnswerSource",
     "DEFAULT_SITES",

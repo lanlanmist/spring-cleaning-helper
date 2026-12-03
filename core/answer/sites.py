@@ -9,6 +9,9 @@ S6b 逐站用真机校准后回填；用户也可以在 `params.json` 的 `ai_si
 整条覆盖。所以这里给出的是"能跑起来的起点"，不是"已验证的定值"——
 真机上某个站没命中，先改 params.json，不用等发版。
 
+真机校准过、能真正发题并读回答案的站记在 `ADAPTED_IDS` 里，AI 网页页据此
+把按钮分两行（「已适配」/「未适配」），用户不必一个个试。
+
 为什么不硬编码进 JS：站点改版是常态，改版时用户自己改一行 JSON 就能救，
 比等一个版本快得多。
 """
@@ -30,11 +33,23 @@ DEFAULT_SITES = (
         "id": "deepseek",
         "name": "DeepSeek",
         "url": "https://chat.deepseek.com/",
-        "input": ["textarea#chat-input", "div[contenteditable='true']"],
-        "send": ["div[role='button'][aria-disabled='false']",
+        # 真机 2026-12-03：输入框是**没有 id** 的
+        # `<TEXTAREA placeholder="给 DeepSeek 发送消息 ">`，旧写法
+        # `textarea#chat-input` 必然落空——日志里那句“页面上找不到输入框”
+        # 就是它。占位符带站点名，改版时比 class（一串哈希）稳。
+        "input": ["textarea[placeholder*='DeepSeek']", "textarea",
+                  "div[contenteditable='true']"],
+        # 发送键是 `<div role="button" class="ds-button ds-button--primary …">`，
+        # 输入框为空时多一个 `ds-button--disabled` 类，灌完字就没了。
+        # 原生 click() 就能发出去（真机已验证，URL 会跳到 /a/chat/s/<id>）。
+        "send": ["div[role='button'][class*='ds-button--primary']",
                  "button[type='submit']"],
         "assistant": ".ds-markdown",
-        "stop": ["div[class*='stop']", "button[aria-label*='停止']"],
+        # 没有能稳定识别的停止键：生成中与空输入框时发送键**同为**
+        # disabled 态，拿它判“还在生成”会每题白等一轮。稳定判定交给
+        # 文本变化 + 条数（`core/answer/source.py` 的 `_FreshProbe` 本来
+        # 就把 `send_enabled` 强制成 True）。
+        "stop": [],
     },
     {
         "id": "doubao",
@@ -95,10 +110,28 @@ DEFAULT_SITES = (
     },
 )
 
+# 真机校准过（能发题、能读回复）的站点 id。AI 网页页据此分两行画按钮：
+# 这些在第一行标「已适配」，其余另起一行标「未适配」——用户不用一个个试。
+# 新增一个站真机走通后，把 id 加到这里就算“已适配”。
+ADAPTED_IDS = ("deepseek", "doubao")
+
 # 选择器字段：统一成"字符串列表，按顺序试"
 _LIST_FIELDS = ("input", "send", "stop")
 # 文本字段
 _TEXT_FIELDS = ("assistant",)
+
+
+def _adapted(raw, site_id):
+    """`adapted` 标记：params.json 显式写了布尔值就照它，没写按 `ADAPTED_IDS` 推。
+
+    用户自己加站时不必关心这个字段——id 是已知的已适配站就自动带标记，
+    想手动改成"未适配"（比如站点改版后失效），写 `"adapted": false` 即可。
+    """
+    value = raw.get("adapted") if isinstance(raw, dict) else None
+    if isinstance(value, bool):
+        return value
+    return site_id in ADAPTED_IDS
+
 
 
 def _selectors(value):
@@ -130,6 +163,7 @@ def _one_site(raw):
         site[field] = _selectors(raw.get(field))
     for field in _TEXT_FIELDS:
         site[field] = str(raw.get(field) or "").strip()
+    site["adapted"] = _adapted(raw, site_id)
     return site, None
 
 
@@ -139,7 +173,13 @@ def normalize_sites(raw=None, default=None):
     坏一条只丢一条：用户手改 JSON 打错一个字符，不该让整个 AI 页打不开。
     但一条都不剩时退回默认表——空表等于功能消失，比用错的站更糟。
     """
-    fallback = [copy.deepcopy(s) for s in (default or DEFAULT_SITES)]
+    fallback = []
+    for item in (default or DEFAULT_SITES):
+        # 内置表不走 `_one_site`（它已经校验过，也不能被它的"url 必须
+        # http(s)"规则重新判一遍——测试会传空 url 的假表），只补 adapted。
+        site = copy.deepcopy(item)
+        site["adapted"] = _adapted(item, str(site.get("id") or ""))
+        fallback.append(site)
     if raw is None:
         return fallback, []
     if not isinstance(raw, (list, tuple)):

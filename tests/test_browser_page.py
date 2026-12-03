@@ -68,9 +68,10 @@ class BrowserPageEndToEndTest(unittest.TestCase):
         self.assertTrue(payload.get("pass"), payload.get("checks"))
 
         checks = payload["checks"]
-        for name in ("view_found", "loaded", "probe_text", "send_clicked",
-                     "input_cleared", "read_text", "hidden_still_reads",
-                     "profile_files", "no_qml_warnings"):
+        for name in ("view_found", "adapted_chip", "other_chip", "loaded",
+                     "probe_text", "send_clicked", "input_cleared",
+                     "read_text", "hidden_still_reads", "profile_files",
+                     "no_qml_warnings"):
             self.assertTrue(checks[name], name)
 
         # 登录态落在注入的路径下，而且真的写出了 cookie 库

@@ -35,11 +35,86 @@ class DefaultTableTest(unittest.TestCase):
             self.assertTrue(item["input"], "%s 缺输入框选择器" % item["id"])
             self.assertTrue(item["send"], "%s 缺发送键选择器" % item["id"])
             self.assertTrue(item["assistant"], "%s 缺助手消息选择器" % item["id"])
-            self.assertTrue(item["stop"], "%s 缺停止键选择器" % item["id"])
+            # stop 允许为空：站点没有能稳定识别的停止键时，留空比写一个
+            # 会误命中的选择器更安全（DeepSeek 就是这样，见下面那条）。
+            self.assertIsInstance(item["stop"], (list, tuple), item["id"])
 
     def test_ids_are_unique(self):
         ids = site_ids(DEFAULT_SITES)
         self.assertEqual(len(ids), len(set(ids)))
+
+
+class AdaptedTest(unittest.TestCase):
+    """「已适配 / 未适配」两行按钮：标记来自 `ADAPTED_IDS`，params 可覆盖。"""
+
+    def test_only_deepseek_and_doubao_are_adapted(self):
+        sites, _errors = normalize_sites(None)
+        self.assertEqual(["deepseek", "doubao"],
+                         [s["id"] for s in sites if s["adapted"]])
+
+    def test_every_site_carries_the_flag(self):
+        sites, _errors = normalize_sites(None)
+        for item in sites:
+            self.assertIsInstance(item["adapted"], bool, item["id"])
+
+    def test_user_table_infers_flag_from_id(self):
+        raw = [site("deepseek"), site("mine")]
+        sites, _errors = normalize_sites(raw)
+        self.assertEqual([True, False], [s["adapted"] for s in sites])
+
+    def test_user_can_override_the_flag(self):
+        raw = [site("deepseek", adapted=False), site("mine", adapted=True)]
+        sites, _errors = normalize_sites(raw)
+        self.assertEqual([False, True], [s["adapted"] for s in sites])
+
+    def test_fallback_table_also_has_the_flag(self):
+        sites, _errors = normalize_sites([{"id": "bad"}])   # 全部不合法 → 退回默认
+        self.assertEqual(["deepseek", "doubao"],
+                         [s["id"] for s in sites if s["adapted"]])
+
+
+class DeepSeekSelectorTest(unittest.TestCase):
+    """DeepSeek 的选择器锁在真机证据上（2026-12-03 校准）。
+
+    旧写法 `textarea#chat-input` 在真机页面上必然落空——真实输入框是没有
+    id 的 `<TEXTAREA placeholder="给 DeepSeek 发送消息 ">`，日志里的
+    “页面上找不到输入框”就是它。发送键是 `div[role=button]` +
+    `ds-button--primary`，点完 URL 会跳到 `/a/chat/s/<id>`。
+    """
+
+    def setUp(self):
+        sites, _errors = normalize_sites(None)
+        self.site = pick_site(sites, "deepseek")
+
+    def test_input_matches_the_real_textarea(self):
+        first = self.site["input"][0]
+        self.assertIn("textarea", first)
+        self.assertIn("placeholder", first)
+        self.assertNotIn("#chat-input", " ".join(self.site["input"]))
+
+    def test_send_matches_the_primary_button(self):
+        self.assertIn("ds-button--primary", self.site["send"][0])
+
+    def test_assistant_is_ds_markdown(self):
+        self.assertEqual(".ds-markdown", self.site["assistant"])
+
+    def test_stop_is_empty_on_purpose(self):
+        # 生成中与空输入框时发送键同为 disabled 态，分不出“还在生成”
+        self.assertEqual([], self.site["stop"])
+
+    def test_both_picker_scripts_compile_against_it(self):
+        from core.answer import pagejs
+        fill = pagejs.fill_js(self.site, "题")
+        press = pagejs.press_js(self.site)
+        probe = pagejs.probe_js(self.site)
+        # 灌字/读输入框走 textarea，点发送走 ds-button--primary
+        self.assertIn("textarea", fill)
+        self.assertIn("ds-button--primary", press)
+        # probe 同时带回复容器与发送键（`stop` 为空时不该留下半截选择器）
+        self.assertIn(".ds-markdown", probe)
+        self.assertIn("ds-button--primary", probe)
+        for script in (fill, press, probe, pagejs.input_text_js(self.site)):
+            self.assertTrue(script.endswith(")()"))
 
 
 class NormalizeTest(unittest.TestCase):

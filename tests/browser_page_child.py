@@ -42,6 +42,7 @@ from PySide6.QtCore import (QMetaObject, QObject, QTimer, QUrl,  # noqa: E402
                             Qt)
 from PySide6.QtGui import QGuiApplication                      # noqa: E402
 from PySide6.QtQml import QQmlApplicationEngine                # noqa: E402
+from PySide6.QtQuick import QQuickItem                         # noqa: E402
 
 import ui.app as qt_app                                        # noqa: E402
 from core.answer import pagejs                                  # noqa: E402
@@ -90,12 +91,38 @@ def _serve():
     return server, "http://127.0.0.1:%d/fake.html" % server.server_address[1]
 
 
+def _walk_items(item, found):
+    """按可视树收集（`childItems()`），并按下标遍历查 objectName。
+
+    不能用 `findChildren(QObject, ...)`：Repeater 孵出来的委托只设了
+    parentItem，QObject 父对象是 None（`tests/test_qt_pages.py` 里记过
+    同一条坑），走 QObject 树会整批漏掉。
+    """
+    if item is None:
+        return found
+    found.append(item)
+    for child in item.childItems():
+        _walk_items(child, found)
+    return found
+
+
+def _find_by_name(root, name):
+    for item in _walk_items(root, []):
+        if item.objectName() == name:
+            return item
+    return None
+
+
 def main():
     server, site_url = _serve()
     params = os.path.join(TMP, "params.json")
     with open(params, "w", encoding="utf-8") as f:
+        # 两个站：`probe` 未适配、`deepseek` 已适配（标记由 id 推出来），
+        # 用来验证 AI 页那两行按钮的文案（S16）。
         json.dump({"ai_site": "probe",
-                   "ai_sites": [dict(SITE, url=site_url)],
+                   "ai_sites": [dict(SITE, url=site_url),
+                                dict(SITE, id="deepseek",
+                                     name="DeepSeek（自检）", url=site_url)],
                    "browser_hidden_during_run": True},
                   f, ensure_ascii=False)
 
@@ -142,6 +169,27 @@ def main():
     view = page.findChild(QObject, "browserView")
     result["view_found"] = view is not None
     result["profile_property"] = page.property("profileRoot")
+
+    # 1b) 站点按钮分两行：已适配 / 未适配（S16）。文案里带标记，
+    #     用户点之前就知道哪个站真机走通过。
+    pump_until(lambda: _find_by_name(page, "siteChipLabel_deepseek")
+               is not None
+               and _find_by_name(page, "siteChipLabel_probe") is not None,
+               10)
+    adapted_chip = _find_by_name(page, "siteChipLabel_deepseek")
+    other_chip = _find_by_name(page, "siteChipLabel_probe")
+    result["adapted_chip"] = (adapted_chip.property("text")
+                              if adapted_chip is not None else None)
+    result["other_chip"] = (other_chip.property("text")
+                            if other_chip is not None else None)
+    # 诊断用：模型侧给了什么、两行各建了几个 delegate
+    result["sites"] = models.browser.sites
+    adapted_rep = page.findChild(QObject, "adaptedSitesRepeater")
+    other_rep = page.findChild(QObject, "otherSitesRepeater")
+    result["adapted_count"] = (adapted_rep.property("count")
+                               if adapted_rep is not None else None)
+    result["other_count"] = (other_rep.property("count")
+                             if other_rep is not None else None)
 
     # 2) 等页面载入（status 由 BrowserModel 在看 loadStateChanged 后改写）
     loaded = pump_until(lambda: "已载入" in models.browser.status, 30)
@@ -194,6 +242,9 @@ def main():
 
     checks = {
         "view_found": result["view_found"],
+        # 已适配的站排第一行、文案带“已适配”；其余站另起一行标“未适配”
+        "adapted_chip": result["adapted_chip"] == "已适配 DeepSeek（自检）",
+        "other_chip": result["other_chip"] == "未适配 自检页",
         "loaded": result["loaded"],
         "probe_text": state.get("probe", [None, None, None])[2] == "最终答案：B",
         "probe_send_enabled": state.get("probe", [None, False])[1] is True,

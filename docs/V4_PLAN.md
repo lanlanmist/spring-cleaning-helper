@@ -1587,6 +1587,7 @@ Spine 只把人送到答题页。
 | `v4-s14-app-name` | 2026-12-02 | 180 文件（**日志额外念软件名，同样不写死**：用户要求「额外打印软件名（如果能获取到），但是不要写死」。设备侧没有现成的名字——`dumpsys package` / `pm dump` 只吐 `labelRes=0x7f120086`，于是新增 `core/appname.py`：① `pm dump` 里按 `dataDir` 认领属于本包的 `labelRes`（多条记录按出现次数投票，避开 launcher 的），② `pm path` 取 base.apk，③ 设备自带 `unzip -p` 只抠 `resources.arsc`（2.5MB，不拉上百 MB 的整包），④ 自写的最小资源表解析（全局字符串表 + 包/类型块 + zh-CN 优先）按资源 id 查出字符串；任何一步失败回空串，日志退回只念包名。`core/flow.py` 新增 `app_label()`（结果只算一次），起跑日志改成 `启动「名称」（包名）`；`adb_service._run()` 加 `timeout` 参数（这条链用 8s 短超时，别拖起跑）；新增 `tests/test_appname.py` 12 条（自拼 `resources.arsc` 夹具，不依赖真机）与 `test_flow` 的名字分支 1 条） | `_snapshots/v4-s14-app-name.zip`（3511.5 KB，sha256 `9d49dd8a…3c5bbd`） | `v4-s14-app-name` | 验收：**1083 tests OK**（1070+13）；真机 `_build/s13_live/_verify_log.py`（46HDU19821003257）：设备读名耗时 1.48s，日志「超能模式：启动「数智江南」（com.jnbank.jnsg），按「学习强行 → 信息技术部 → 我的任务」进入答题页。」，落到 `研发陪练/LINUX`（token 1、预算 8）；另按用户要求用 `tools/build.py --no-clean` 打了 onedir 成品供试跑 |
 | `v4-s14-app-name-b` | 2026-12-02 | 180 文件（**补自检 + 成品验证**：`main.py` 的 `--self-check` 加 `_self_check_app_name()`——连上手机就先跑一遍“读 App 名”这条链并打印 `[自检] App 名：数智江南（com.jnbank.jnsg）`，读不到只提示不判失败；冻结版因此能自证资源表解析没被 PyInstaller 漏掉。代码同上行 + 这一段） | `_snapshots/v4-s14-app-name-b.zip`（3513.3 KB，sha256 `8a70d421…5a8df2`） | `v4-s14-app-name-b` | 验收：源码版 **1083 tests OK**；`tools/build.py --no-clean` 两轮均通过（构建 191.4s → 108.2s，目录 **584.0MB**、exe 7.8MB），冻结版 `--self-check` 打印「App 名：数智江南（com.jnbank.jnsg）」并「结果：通过」，QML 载入 +2.1s；成品目录 `_build/dist/大扫除小助手/` |
 | `v4-s15-card-columns` | 2026-12-02 | 180 文件（S15：**超目标的卡不再被当成没做完**——用户反馈「2 次识别都是重点业务识别不出来……我用打包成品运行的，日志是 `重点业务 56 / ?`，所以去刷重点业务了」，而那一屏实际是 `任务目标 50 / 已练习 56 / 超目标 6 / 112.00%`；真机 `_build/s14_live/_probe_cards.py` 把 OCR 行摊开：这张卡表头被并成 `任务目标．已练习`（中心 x=434）与 `超目标．完成率`（x=773）两格，旧 `_metric_headers` 每格只取第一个指标词 → 「已练习」整列消失、50 与 56 都对到「任务目标」、56 盖掉 50。`core/supermode.py`：`METRIC_WORDS` 加「距目标」、`_metric_headers` 一格里命中多个列名时按字宽切框各估中心、新增 `_read_metrics()`（先按列对位，表头确实缺列才按 x 顺序兜底，两列都在时不许猜，免得把「距目标 8」当已练习）、`Card` 加 `gap`/`over`/`finished`/`finish_note()`（达标三条证据：已练习≥目标 / 完成率≥100% / 超目标>0）；`core/flow.py` 的 `_needs` 改用 `card.finished`，达标日志写全依据；`tests/test_supermode.py` 新增 `LiveCards20261202Test` 6 条复刻这一屏、修 `GroupCardsTest.lines()` 夹具（原来只换数字、完成率恒 184%），`tests/test_flow.py` 新增 1 条 + 改 2 条断言；真机脚本 `_build/s15_live/_verify_over_target.py` 与 `_probe_cards.py` 取证留在 `_build` 不进快照；`docs` §9.2 补勾） | `_snapshots/v4-s15-card-columns.zip`（3518.2 KB，sha256 `8c8e0e1d…38b845`） | `v4-s15-card-columns` | 验收：**1096 tests OK**；真机 `_build/s15_live/_verify_over_target.py`：`读到 3 张任务卡：风险传导 20/0 0.0%；重点业务 50/56 112.0%；科技法规 50/92 184.0%` → 两张超标的都「已达标（…，完成率 112.0% / 184.0%），跳过」→ 进 `研发陪练/LINUX`（60/53，预算 8），四项断言全过；另按用户习惯重打 onedir 成品（`tools/build.py --no-clean`，116.7s / 目录 584.0MB，自检与 QML 两关均过） |
+| `v4-s16-adapted-sites` | 2026-12-03 | 180 文件（S16：**DeepSeek 页面适配 + 站点按钮标“已适配/未适配”**——用户反馈「我用打包好的程序登陆了一遍，完全走不动流程」，日志每题都是「内置浏览器没能发出题目：页面上找不到输入框」。四层真机取证（`_build/s16_live/`）：① 登录态其实没问题（profile 副本里 31 个 localStorage 键含 `userToken`，落点就是聊天页），真正的原因是输入框为**没有 id** 的 `<TEXTAREA placeholder="给 DeepSeek 发送消息 ">`，旧选择器 `textarea#chat-input` 必然落空；② 发送键是 `div[role=button]` + `ds-button--primary`，空输入时多一个 `ds-button--disabled` 类、灌完字即消失，原生 `click()` 即可发出（URL 跳 `/a/chat/s/<uuid>`）；③ 只挂 `QWebEnginePage` 时消息列表根本不渲染（textarea 宽仅 28px），换成 `QWebEngineView` 1280×900 后 `.ds-markdown` 立刻有内容。`core/answer/sites.py` 改 DeepSeek 四条选择器（`stop` 清空——生成中与空输入框同为 disabled 态，分不出“还在生成”，稳定判定交给 `_FreshProbe` 的文本 + 条数）；新增 `ADAPTED_IDS=("deepseek","doubao")` 与 `_adapted()`，`normalize_sites` 的默认表/用户覆盖两条路都带 `adapted`；`ui/browser.py` 的 `sites` 透出该字段；`ui/qml/pages/BrowserPage.qml` 把站点按钮拆两行（同一个 `siteChip` Component 给两个 Repeater 复用），文案「已适配 X」/「未适配 X」，未适配的降到 0.75 透明度；测试 +11，`stop` 断言由“必须非空”改为“必须是列表”，`tests/browser_page_child.py` 改用 `childItems()` 可视树捞 Repeater 委托来验两行文案） | `_snapshots/v4-s16-adapted-sites.zip`（3524.4 KB，sha256 `7380dc08…476db5c0`） | `v4-s16-adapted-sites` | 验收：**1107 tests OK**（1096+11）；真机 `_build/s16_live/_accept_deepseek.py` 直接用仓库选择器 + `pagejs` 连发两题：第 1 题 `fill→clicked→输入框清空→2.6s 读到 B`（条数 1），第 2 题同流程读到 `C`（条数 2），第二题未被上一题答案顶替；QML 端到端验到两行文案「已适配 DeepSeek（自检）」/「未适配 自检页」且 QML 告警 0；重打 onedir 成品（122.1s / 目录 584.0MB，`--self-check` 与 QML 两关均过） |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -2054,6 +2055,40 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   （60/53，预算 8），结论通过。另按用户习惯重打 onedir 成品（`tools/build.py --no-clean`，
   116.7s / 目录 584.0MB，自检与 QML 两关均过），双击
   `_build/dist/大扫除小助手/大扫除小助手.exe` 即可复测。
+- [x] **S16 DeepSeek 页面适配 + 站点按钮标“已适配/未适配”**（2026-12-03，`v4-s16-adapted-sites`）：
+  用户反馈「现在适配一下 deep seek 的页面。我用打包好的程序登陆了一遍，完全走不动流程」，
+  日志每题都是「内置浏览器没能发出题目：页面上找不到输入框，本题跳过」→「未读取到有效答案」
+  →「本题取不到答案，退出去重进一次换题」。四层真机取证（都写在 `_build/s16_live/`）：
+  ① `_probe_deepseek.py` 用登录态**副本**（原件被残留的 QtWebEngineProcess 占着 LevelDB 的
+     `LOCK`，读不到 localStorage）：落点就是聊天页，31 个 localStorage 键含 `userToken`，
+     证明**登录态没问题**；真正的输入框是 `<TEXTAREA placeholder="给 DeepSeek 发送消息 ">`，
+     **没有 id**——仓库里的 `textarea#chat-input` 必然落空，这才是那句日志的根因；
+  ② `_explore_deepseek.py` 填字前后各拍一次：发送键是 `div[role=button]` +
+     `ds-button--primary`，空输入时多一个 `ds-button--disabled` 类，灌完字这个类就没了，
+     原生 `click()` 就能发出去（URL 跳 `/a/chat/s/<uuid>`）；
+  ③ `_reply_deepseek.py` 一开始“发得出去、读不到答案”，`body.textContent` 只有 329 字，
+     连侧栏历史标题都在、唯独没有消息气泡——量到 `<TEXTAREA>` 宽只有 28px，原因是只挂
+     `QWebEnginePage` 没有真实视口，DeepSeek 的消息列表按可见区域渲染；
+  ④ `_view_deepseek.py` 换成 `QWebEngineView` + `resize(1280, 900)`：`.ds-markdown` 条数 1、
+     内容 `B`，确认回复容器就是仓库里写的那个。
+  据此：① `sites.py` 的 DeepSeek 改成 `textarea[placeholder*='DeepSeek']` → `textarea` →
+     `div[contenteditable='true']`，发送键改 `div[role='button'][class*='ds-button--primary']`，
+     `assistant` 保持 `.ds-markdown`，`stop` 清空——生成中与空输入框时发送键**同为** disabled
+     态，拿它判“还在生成”会每题白等一轮，稳定判定交给 `_FreshProbe` 的文本 + 条数（它本来
+     就把 `send_enabled` 强制成 True）；② 新增 `ADAPTED_IDS=("deepseek","doubao")` 与
+     `_adapted()`，`normalize_sites` 的“默认表”与“用户覆盖”两条路都带 `adapted` 字段，
+     `BrowserModel.sites` 一并透出；③ `BrowserPage.qml` 把站点按钮拆两行（同一个 `siteChip`
+     Component 给两个 Repeater 复用）：已适配的在第一行、文案「已适配 X」，其余另起一行
+     文案「未适配 X」并降到 0.75 透明度。
+  **1107 tests OK**（新增 `AdaptedTest` 5 条、`DeepSeekSelectorTest` 5 条、`test_browser`
+  1 条；`test_every_site_has_what_the_page_needs` 对 `stop` 的断言由“必须非空”改成“必须是
+  列表”；`tests/browser_page_child.py` 加两个站点验两行文案，并用 `childItems()` 可视树
+  捞委托——`findChildren(QObject)` 抓不到 Repeater 孵出来的对象，`tests/test_qt_pages.py`
+  里记过同一条坑）。真机验收 `_build/s16_live/_accept_deepseek.py` 直接用**仓库里的选择器 +
+  `pagejs`** 连发两题：第 1 题 `fill→clicked→输入框清空→2.6s 读到 B`（条数 1），第 2 题
+  同样流程读到 `C`（条数 2），第二题没有被上一题的答案顶替。另按用户习惯重打 onedir 成品
+  （`tools/build.py --no-clean`，122.1s / 目录 584.0MB，`--self-check` 与 QML 两关均过；
+  打包前用户已关掉正在运行的旧成品，其遗留的 adb 进程按用户授权结束）。
 - 之后：S9 打包发版
 
 ### 9.3 挂账不改

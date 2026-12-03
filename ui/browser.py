@@ -131,7 +131,9 @@ class BrowserModel(QObject):
         return value if isinstance(value, str) and value else None
 
     def _get_sites(self):
-        return [{"id": s["id"], "name": s["name"], "url": s["url"]}
+        """站点列表给 QML 画按钮用：`adapted` 决定画在“已适配”那行还是另一行。"""
+        return [{"id": s["id"], "name": s["name"], "url": s["url"],
+                 "adapted": bool(s.get("adapted"))}
                 for s in self._sites]
 
     sites = Property(list, _get_sites, constant=True)

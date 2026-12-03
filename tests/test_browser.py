@@ -78,6 +78,15 @@ class SiteTest(BrowserModelTestBase):
         self.assertEqual(model.url, "https://chat.deepseek.com/")
         self.assertEqual(model.siteName, "DeepSeek")
 
+    def test_sites_carry_adapted_flag_for_the_two_row_layout(self):
+        """QML 分两行画按钮全靠这个字段（S16）。"""
+        model = self.make_model({})
+        flags = {s["id"]: s["adapted"] for s in model.sites}
+        self.assertTrue(flags["deepseek"])
+        self.assertTrue(flags["doubao"])
+        self.assertFalse(flags["kimi"])
+        self.assertFalse(flags["chatgpt"])
+
     def test_unknown_saved_site_falls_back_to_first(self):
         model = self.make_model({"ai_site": "no-such-site"})
         self.assertEqual(model.siteId, "kimi")
