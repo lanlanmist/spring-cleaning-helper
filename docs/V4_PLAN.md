@@ -1593,6 +1593,7 @@ Spine 只把人送到答题页。
 | `v4-s19-inferred-target` | 2026-12-03 | 180 文件（S19：**任务目标那一格漏读时按完成率反推**——用户贴日志问「为什么这里写的科技法规是问号？」，那一行是 `读到 4 张任务卡：…科技法规 ?/16 32.0%…`；`?` 是 `Card.summary()` 的 `目标/已练习 完成率` 里目标格没读到（上一轮同一张卡读到 50），`_read_metrics()` 的按 x 补位只在 `practiced is None` 时启动、这次 `16` 已被认成「已练习」，于是 `flow._needs` 判「读不到任务目标，跳过」——明明还差 34 题。改法：`core/supermode.py` 新增 `_infer_target()`（`已练习 / 完成率` 反推，要求取整后重算完成率差 ≤ 0.05、目标 ≥ 已练习、「距目标」对得上，否则留空）、`Card.inferred` 标记、`cards()` 扫完整屏后统一补推；日志写「任务目标 50（按完成率反推）」。`tests/test_supermode.py` 新增 `InferredTarget20261203Test` 5 条、`tests/test_flow.py` 新增 `InferredTargetFlowTest` 1 条） | `_snapshots/v4-s19-inferred-target.zip`（3535.6 KB，sha256 `44106d33…8435fd`） | `v4-s19-inferred-target` | 验收：**1129 tests OK**（实际新增断言 6 条；`tests.test_supermode` 被 discover 与 `test_flow` 各导入一次，`Ran` 涨 11）；真机 `_build/s19_live/_infer_verify.py` 走产品代码：同一张「科技法规」（真值 50/16/32.0%，距目标 34）只删掉「50」那一框后反推回 50、`_needs` 不再跳过、`_begin` 日志「（按完成率反推）」、预算 38，**8 项全 PASS**；金标 rapid 8/8、题干相似度 1.000；重打 onedir 成品（118.2s / 目录 584.0MB，自检 6.3s + QML +2.6s） |
 | `v4-s20-aggregate-only` | 2026-12-04 | 180 文件（**大科目汇总只有科目维度，数字不再读进任务卡、也不再拿它反推目标**——用户纠正「有大科目和小科目层级的，大科目完成率按『已完成小科目数 / 总科目数』算，已练习题目数是各小科目题目数累加，这两个数字的运算无实际意义」；真机「研发陪练」汇总行是 `138 / 33.33%`，按 S19 反推得 414、三重校验全过，却是假数。`core/supermode.py` 新增 `_subject_dimension(headers)`：表头只有「已练习/完成率」、没有「任务目标」、也没有「距目标/超目标」→ 判为科目维度；`cards()` 采纳表头前先过这道判定，是科目维度就一个数都不读，且若这张卡自己一个数都没读到就打 `Card.aggregate = True`（自己已经读到数的不打，免得把 S19 该反推的卡一起挡掉）；反推循环加 `and not card.aggregate`；`summary()` 打「（科目维度）」；`core/flow.py:_needs` 对 aggregate 卡单独记「只有科目维度汇总（完成率 = 已完成小科目数 / 小科目总数），换不出题目目标，跳过。」，与「读不到任务目标」在日志里分得开。`tests/test_supermode.py` 新增 `AggregateDimension20261204Test` 5 条（夹具取真机坐标，含「科技法规数值行整行漏读 + 研发陪练汇总表头紧跟在 261px 处」这个最危险组合，以及 `_infer_target(138, 33.33) == 414` 这条“假数自洽”的定钉子）、`tests/test_flow.py` 新增 `AggregateDimensionFlowTest` 1 条） | `_snapshots/v4-s20-clean-stem.zip`（3541.9 KB，sha256 `2336b6e5…88bad1`；本轮两个提交共用这一份快照，快照取的是最终状态） | `v4-s20-aggregate-only` | 验收：**1140 tests OK**（实际新增断言 6 条；`tests.test_supermode` 被 discover 与 `test_flow` 各导入一次，`Ran` 涨 11）；真机截图离线回放 `_build/s20_live/_replay_cards.py`：4 张卡、数字与改前一致、「研发陪练」汇总行仍不建卡；`_build/s20_live/_probe_java.py` 在真机列表上连读 8 屏（它直接 `ENGINE.ocr()`、没走 `engine_ocr` 所以没抹水印，第 0 屏「重点业务」被水印数字读成 `target=57917`）；同一帧改走产品路径 `engine_ocr` 复核：`重点业务 50/50`、`科技法规 50/51`、`JAVA 100/38` 全部正常，产品侧无此问题 |
 | `v4-s20-clean-stem` | 2026-12-04 | 180 文件（**带代码块的题，CDP 题干只交干净原文**——用户报「CDP 和代码块逻辑冲突了，这道题有代码块的」；真机取证：同一个题干节点 `textContent` 372 字、`innerText` 205 字、屏显 205 字，多出来的是隐藏副本，另外还拼进了代码块右上角的「复制」按钮文案与语言标签 `java`（`}javapublic class Test {`）。`core/cdp.py:JS_QUIZ` 不再取 `textContent`，改按节点拼：`codeText(pre)` 先找 `pre` 相邻兄弟里的 `TEXTAREA` 取 `value`（页面自带的干净原文），没有就克隆 `pre`、删掉 `button,.copy-btn,b.name,.line-numbers-rows,.hljs-pre-blank` 再取 `innerText`；`collect()` 递归跳过 `TEXTAREA/SCRIPT/STYLE`、`PRE` 走 `codeText`、`BR` 换行；`stemText()` 把 3 个以上连续换行折成 2 个；新增 `stem_raw_len` 留着观测“去掉多少冗余”。`clean_stem()` 加三重兜底：去「复制」→ 剥 `}javapublic` 这种粘接的语言标签 → 尾部整段重复且含 `{};()` 才砍。`tests/test_cdp.py` 新增 `DirtyCodeStem20261204Test` 9 条，夹具 RAW 就是真机那 366 字原文、期望 CLEAN 190 字） | 同上 | `v4-s20-clean-stem` | 验收：`tests.test_cdp` 59 OK，全量 **1149 tests OK**；离线 QtWebEngine（与本项目 WebView 同一套 Chromium 内核）里直接跑 `JS_QUIZ`，按真机 DOM 还原的页面两种形态（有/无 textarea）各 8 项断言 **16/16 PASS**（`_build/s20_live/_js_check.py`）；真机 `_build/s20_live/_live_verify2.py` 走产品代码，第 2 轮抓到一道带代码块的单选题（屏上有 `java` 标签 +「复制」按钮 + 行号槽），`stem_raw_len` 151 → 送 AI 的 `stem` 102 字，只剩题面 + 一行代码（去掉 49 字冗余），`_live_check2.py` 按通用口径复核 **10/10 PASS** |
+| `v4-s21-stop-source-and-runlog` | 2026-12-04 | 180 文件（**停止入口只留「窗口内 Esc」与「紧急停止」按钮，停止写清来源、运行日志落盘**——用户问「为什么只答了 10 题就结束」：成品目录里一个日志文件都没有，抓窗口才看到「收到停止指令，正在安全退出…」，而这句的入口有三个，分不清；再按用户「改成仅这两种形式」删掉 keyboard 全局 Esc（`ui/app.py` 去 `_setup_global_esc`/`_release_hotkey`、`requirements.txt` 去 `keyboard`），`Automation` 只留 `stopWith(source)`，`LogModel` 每行同时写 `logs/run_YYYYmmdd_HHMMSS.log`。**1155 tests OK**，重打 105.4s / 584.0MB / 自检通过，成品首启生成 `logs/run_20261204_152623.log` 且不再有「已启用全局 Esc 监听」那行） | `_snapshots/v4-s21-stop-source-and-runlog.zip`（3549.2 KB，sha256 `f511d75d…7b6c`） | `v4-s21-stop-source-and-runlog` | 验收：**1155 tests OK**（1149 + 6：`LogModelTest` 落盘 4 条、`stopWith` 来源 2 条；`tests.test_automation` 34 OK）；QML 探针 `_build/_now/_qml_probe.py` 调 `Automation.stopWith("QML 探针")` 无报错（`qml errors: 无`、`stop event set: True`）；成品实测 `logs/run_20261204_152623.log` 首行是 `>>> 日志文件：…`，且日志里不再有「已启用全局 Esc 监听」；关窗退出会在日志写「收到停止指令（关闭程序）」 |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -2222,6 +2223,27 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   代码（去掉 49 字冗余），`_live_check2.py` 按通用口径复核 **10/10 PASS**。另按用户习惯
   重打 onedir 成品（`tools/build.py --no-clean`，166.1s / 目录 584.0MB，`--self-check`
   4.4s「结果：通过」+ QML 载入 1.41s/+2.6s）。
+- [x] **S21 停止入口只留两种，停止要说清是谁停的、运行日志要落盘**（2026-12-04，
+  `v4-s21-stop-source-and-runlog`）：起因是用户问「为什么只答了 10 题就结束」——
+  成品目录里一个日志文件都没有，只能 PrintWindow 抓窗口才看到「收到停止指令，正在
+  安全退出…」；而这句的入口有三个（窗口内 Esc / 紧急停止按钮 / keyboard 全局 Esc），
+  日志里分不出来，只能逐项排除。改法：① 按用户「改成仅这两种形式」删掉全局 Esc 钩子
+  ——`ui/app.py` 去掉 `_setup_global_esc`、`_release_hotkey` 与调用点，`requirements.txt`
+  删 `keyboard==0.13.5`，此后停止只剩 `Main.qml` 的窗口内 Esc 与 `QuizPage.qml` 的
+  紧急停止按钮（免得在别的程序里按 Esc 把答题停掉）；② `AutomationModel` 删无参
+  `stop()`，只留 `@Slot(str) stopWith(source)`，日志写「收到停止指令（窗口内 Esc /
+  紧急停止按钮 / 关闭程序），正在安全退出…」，关窗经 `aboutToQuit` 也带来源；
+  ③ `ui/log_model.py` 增 `run_log_path()` 与 `LogModel(path=)` / `attach_file` /
+  `close_file`，每行同时写 `logs/run_YYYYmmdd_HHMMSS.log`（`HH:MM:SS | 文本`、逐行
+  flush、不受界面 800 行上限裁剪；写失败只降级成“只显示在界面里”），`ui/app.py`
+  的 `bind_models` 新增 `log_dir`（`None` 用 `config.LOG_DIR`、空串只显示不落盘，
+  测试用它免污染）。**1155 tests OK**（较 S20 的 1149 增 6 条：`LogModelTest` 落盘
+  4 条 + `stopWith` 来源 2 条；`tests.test_automation` 34 OK）。QML 侧先过
+  `_build/_now/_qml_probe.py`：`Automation.stopWith("QML 探针")` 可调用、`qml errors: 无`、
+  `stop event set: True`。按用户习惯重打 onedir 成品（`tools/build.py --no-clean`，
+  105.4s / 目录 584.0MB，`--self-check` 5.6s「结果：通过」+ QML 载入 1.38s/+2.1s）；
+  成品首启即生成 `logs/run_20261204_152623.log`（首行 `>>> 日志文件：…`），日志里
+  **不再有**「已启用全局 Esc 监听」——全局钩子确实没了。
 - 之后：S9 打包发版
 
 ### 9.3 挂账不改
