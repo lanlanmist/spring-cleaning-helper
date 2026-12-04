@@ -172,6 +172,61 @@ JS_QUIZ = r"""
   var idxText = title && title.querySelector('.right') ? title.querySelector('.right').textContent : '';
   var stemEl = card.querySelector('.con .answer');
   var rows = card.querySelectorAll('.con .choice');
+  // 题干要拼成“一份代码、无按钮”的干净文本（S20，2026-12-04 真机）。
+  // 带代码块的题在 DOM 里把同一段代码存了两份：
+  //   <pre class="hljs">  屏显高亮版。里面有「复制」按钮 <button class="copy-btn">、
+  //                       语言标签 <b class="name">java</b>、空的行号 gutter
+  //                       <div class="line-numbers-rows">，textContent 会把这些
+  //                       全算成文字；
+  //   <textarea>          「复制」按钮要用的原文，position:-9999px 藏着。
+  // 直接取 textContent 会得到「复制 + 第一份 + java + 第二份」粘在一起的 366 字，
+  // 首尾粘成 `}javapublic class Test {`——不是合法代码，模型只能判成“编译错误”。
+  function codeText(pre) {
+    var near = [pre.nextElementSibling, pre.previousElementSibling];
+    for (var n = 0; n < near.length; n++) {
+      var el = near[n];
+      if (el && el.tagName === 'TEXTAREA' && (el.value || '').trim()) {
+        return el.value.trim();
+      }
+    }
+    var clone = pre.cloneNode(true);
+    var junk = clone.querySelectorAll(
+      'button,.copy-btn,b.name,.line-numbers-rows,.hljs-pre-blank');
+    for (var j = 0; j < junk.length; j++) {
+      if (junk[j].parentNode) junk[j].parentNode.removeChild(junk[j]);
+    }
+    return (clone.innerText || clone.textContent || '').trim();
+  }
+  function collect(node, out) {
+    var kids = node.childNodes;
+    for (var i = 0; i < kids.length; i++) {
+      var kid = kids[i];
+      if (kid.nodeType === 3) {                 // 文本节点
+        if ((kid.nodeValue || '').trim()) out.push(kid.nodeValue);
+        continue;
+      }
+      if (kid.nodeType !== 1) continue;         // 注释之类一律不看
+      var tag = kid.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SCRIPT' || tag === 'STYLE') continue;
+      if (tag === 'PRE') {
+        var code = codeText(kid);
+        if (code) out.push(code);
+        continue;
+      }
+      if (tag === 'BR') { out.push('\n'); continue; }
+      if (!kid.children.length) {
+        if ((kid.textContent || '').trim()) out.push(kid.textContent);
+        continue;
+      }
+      collect(kid, out);
+    }
+  }
+  function stemText(el) {
+    if (!el) return '';
+    var parts = [];
+    collect(el, parts);
+    return parts.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
   var dpr = window.devicePixelRatio || 1, opts = [];
   for (var i = 0; i < rows.length; i++) {
     var r = rows[i], rc = r.getBoundingClientRect();
@@ -187,7 +242,8 @@ JS_QUIZ = r"""
   return JSON.stringify({
     ok: true, route: location.hash, dpr: dpr,
     type: (typeText || '').trim(), index: (idxText || '').replace(/\s+/g, ''),
-    stem: stemEl ? (stemEl.textContent || '').trim() : '',
+    stem: stemText(stemEl),
+    stem_raw_len: stemEl ? (stemEl.textContent || '').length : 0,
     options: opts,
     state: vm ? {choiced: JSON.stringify(vm.$data.choicedArr),
                  isTrue: vm.$data.isTrue, showTips: vm.$data.showTips} : null,
@@ -208,10 +264,79 @@ STEM_PREFIX_RE = re.compile(r"^\s*[\[【（(]?\s*题目\s*[:：]?\s*[\]】）)]?
 # 标点必须有：否则 `f(x)` 这种正文会被当成选项字母剥掉。
 OPTION_PREFIX_RE = re.compile(r"^[A-Ha-h]\s*[.、:：,，．]\s*")
 
+# 「复制」按钮的文案会跟着 textContent 一起被读出来，粘在代码前面
+# （真机 2026-12-04：`复制public class Test {`）。它是 UI，不是题面。
+COPY_WORD = "复制"
+
+# 隐藏副本接在第一份后面时，pre 末尾那个语言标签会粘到下一段的代码关键字上
+# （真机：`}javapublic class Test {`）。只在“没有空格、紧跟代码关键字”时剥，
+# 正常句子里的 `java` / `class` 不动。
+GLUED_LANG_RE = re.compile(
+    r"^[ \t]*[A-Za-z][A-Za-z0-9+#_.]*(?="
+    r"(?:public|class|import|package|private|protected|function|def|const|"
+    r"let|var|#include|using|namespace|struct|interface)\b)")
+
+# 折叠重复块的最小行数：两三行重复真有可能就是题面（对比两段代码之类）。
+DUP_MIN_LINES = 3
+BLANK_LINES_RE = re.compile(r"\n{3,}")
+
+
+def _strip_copy_word(text):
+    """去掉「复制」按钮泄漏的文案：独占一行的、以及粘在行首的。"""
+    out = []
+    for line in text.split("\n"):
+        stripped = line.lstrip()
+        if stripped == COPY_WORD:
+            continue
+        if stripped.startswith(COPY_WORD):
+            line = line.replace(COPY_WORD, "", 1)
+        out.append(line)
+    return "\n".join(out)
+
+
+def _strip_glued_lang(text):
+    """剥掉粘在代码关键字前的语言标签（`javapublic class` → `public class`）。"""
+    return "\n".join(GLUED_LANG_RE.sub("", line, count=1)
+                     for line in text.split("\n"))
+
+
+def _collapse_repeated_tail(text):
+    """结尾整块重复了前面紧邻的同内容时只留一份。
+
+    真机上同一段代码存了两份（`pre` 的高亮版 + 隐藏 `textarea` 的原文），
+    `textContent` 把第二份直接接在第一份后面。这里只认“结尾 N 行 == 紧挨着的
+    前 N 行”这一种形状，且 N ≥ 3、内容像代码，才敢删。
+    """
+    lines = text.split("\n")
+    total = len(lines)
+    for size in range(total // 2, DUP_MIN_LINES - 1, -1):
+        tail = lines[total - size:]
+        if tail != lines[total - 2 * size:total - size]:
+            continue
+        block = "\n".join(tail)
+        if any(ch in block for ch in "{};") or "()" in block:
+            return "\n".join(lines[:total - size]).rstrip()
+    return text
+
 
 def clean_stem(text):
-    """去掉题干开头的 `[题目：]` 标记。"""
-    return STEM_PREFIX_RE.sub("", text or "").strip()
+    """去掉题干开头的 `[题目：]` 标记，以及代码块带出来的 UI 痕迹（S20）。
+
+    带代码块的题在真机 2026-12-04 被读成这样（`_build/s20_live/ai_text.txt`）：
+
+        [题目：]在Java中，以下代码执行时会输出什么？
+        复制public class Test { … }
+        javapublic class Test { … }
+
+    三段脏东西分别是：「复制」按钮的文案、语言标签 `java` 粘在第二份代码前面、
+    以及隐藏 `<textarea>` 里的副本。`JS_QUIZ` 已经按 DOM 结构拼干净了，这里是
+    **兜底**：旧版页面或页面改版时，不能让模型自己去猜哪一份才是代码。
+    """
+    out = STEM_PREFIX_RE.sub("", text or "")
+    out = _strip_copy_word(out)
+    out = _strip_glued_lang(out)
+    out = _collapse_repeated_tail(out)
+    return BLANK_LINES_RE.sub("\n\n", out).strip()
 
 
 def clean_option(text, label=""):

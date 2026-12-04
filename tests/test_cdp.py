@@ -444,6 +444,88 @@ class NormalizeQuizTest(unittest.TestCase):
         self.assertEqual(data["options"][1]["text"], "错误")
 
 
+class DirtyCodeStem20261204Test(unittest.TestCase):
+    """S20：带代码块的题干，`textContent` 会把 UI 文案与副本一起读进来。
+
+    下面这段 366 字是 2026-12-04 真机原样（`_build/s20_live/dom_quiz.json`）：
+    题目下方那段 Java 代码在 DOM 里存了两份（`pre` 的高亮版 + 隐藏 `textarea`
+    的原文），拼起来是「复制 + 第一份 + java标签 + 第二份」，首尾粘成
+    `}javapublic class Test {`——根本不是合法代码，模型只能判成“编译错误”。
+
+    `JS_QUIZ` 已按 DOM 结构拼干净（`s20_live/_dom.py` 的探针验过），这里测的是
+    **兜底**：`clean_stem()` 拿到这种脏文本也能还原成一份干净题干。
+    """
+
+    RAW = (
+        "在Java中，以下代码执行时会输出什么？\n"
+        "复制public class Test {\n"
+        "    public static void main(String[] args) {\n"
+        "        ((Test)null).display();\n"
+        "    }\n"
+        "    public static void display() { System.out.println(\"SHOW\"); }\n"
+        "}\n"
+        "javapublic class Test {\n"
+        "    public static void main(String[] args) {\n"
+        "        ((Test)null).display();\n"
+        "    }\n"
+        "    public static void display() { System.out.println(\"SHOW\"); }\n"
+        "}"
+    )
+
+    CLEAN = (
+        "在Java中，以下代码执行时会输出什么？\n"
+        "public class Test {\n"
+        "    public static void main(String[] args) {\n"
+        "        ((Test)null).display();\n"
+        "    }\n"
+        "    public static void display() { System.out.println(\"SHOW\"); }\n"
+        "}"
+    )
+
+    def test_fixture_is_the_real_dirty_stem(self):
+        self.assertEqual(len(self.RAW), 366)
+        self.assertIn("javapublic", self.RAW)
+
+    def test_button_word_and_duplicate_copy_are_dropped(self):
+        self.assertEqual(cdp_mod.clean_stem(self.RAW), self.CLEAN)
+
+    def test_only_one_copy_of_the_code_survives(self):
+        clean = cdp_mod.clean_stem(self.RAW)
+        self.assertEqual(clean.count("public class Test"), 1)
+        self.assertNotIn("复制", clean)
+        self.assertNotIn("javapublic", clean.replace(" ", ""))
+        self.assertTrue(clean.endswith("}"))
+
+    def test_cleaning_is_idempotent(self):
+        self.assertEqual(cdp_mod.clean_stem(cdp_mod.clean_stem(self.RAW)),
+                         self.CLEAN)
+
+    def test_standalone_button_line_is_dropped(self):
+        stem = "以下代码的输出是？\n复制\nSystem.out.println(1);"
+        self.assertEqual(cdp_mod.clean_stem(stem),
+                         "以下代码的输出是？\nSystem.out.println(1);")
+
+    def test_two_different_blocks_are_both_kept(self):
+        """两段不一样的代码是题面（对比类题目），不许当重复折叠掉。"""
+        stem = ("比较下面两段代码：\n"
+                "int a = 1;\nreturn a;\n"
+                "int b = 2;\nreturn b;")
+        self.assertEqual(cdp_mod.clean_stem(stem), stem)
+
+    def test_plain_english_words_are_not_mistaken_for_a_language_tag(self):
+        stem = "public class 与 interface class 有什么区别？"
+        self.assertEqual(cdp_mod.clean_stem(stem), stem)
+
+    def test_short_duplicate_is_left_alone(self):
+        """只重复两行时不动：那更可能是题面本身。"""
+        stem = "第一段：\nrun();\n第二段：\nrun();"
+        self.assertEqual(cdp_mod.clean_stem(stem), stem)
+
+    def test_normalize_quiz_cleans_the_code_stem(self):
+        data = dict(QUIZ, stem=self.RAW)
+        self.assertEqual(cdp_mod.normalize_quiz(data)["stem"], self.CLEAN)
+
+
 class FakeSpine(object):
     """只提供 `read_quiz()` 用到的两样东西。"""
 
