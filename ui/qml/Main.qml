@@ -96,13 +96,14 @@ ApplicationWindow {
         function onThemeKeyChanged() { root.themeKey = Params.themeKey }
     }
 
-    // 窗口内 Esc：紧急停止（全局热键在 ui/app.py 里另接）。
+    // 窗口内 Esc：紧急停止。S21 起停止入口只剩这里与答题页的紧急停止按钮
+    // （keyboard 的全局 Esc 钩子已移除：在别的程序里按 Esc 也会把答题停掉）。
     // 框选器打开时覆盖层自己抢焦点，它的 Esc 是“取消标定”，两者不冲突。
     Shortcut {
         sequence: "Esc"
         context: Qt.WindowShortcut
         enabled: typeof Automation !== "undefined" && Automation.running
-        onActivated: Automation.stop()
+        onActivated: Automation.stopWith("窗口内 Esc")
     }
 
     // 全屏标定覆盖层（S5.5）：独立顶层窗口，默认隐藏；

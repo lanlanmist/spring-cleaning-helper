@@ -10,7 +10,6 @@ Pillow==11.3.0
 mss==10.1.0
 pyautogui==0.9.54
 pyperclip==1.11.0
-keyboard==0.13.5    # 可选：全局 Esc 紧急停止
 openpyxl==3.1.5     # 判分结果导出 xlsx
 PySide6==6.8.3      # V4 S5：Qt/QML 外壳；装的是带 Addons 的完整包
                     # （S6 内置浏览器要其中的 Qt WebEngine）

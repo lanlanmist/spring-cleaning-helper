@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -29,7 +30,7 @@ try:
     from tests.fakes import FakeAdb
     from ui import params_model, theme
     from ui.device_model import DeviceModel
-    from ui.log_model import MAX_LINES, LogModel
+    from ui.log_model import MAX_LINES, LogModel, run_log_path
 
     HAVE_QT = True
 except ImportError:          # pragma: no cover - 只在没装 PySide6 时走
@@ -397,6 +398,55 @@ class LogModelTest(ModelTestCase):
         qml = os.path.join(ROOT, "ui", "qml", "components", "LogPanel.qml")
         with open(qml, encoding="utf-8") as f:
             self.assertIn("maxLines: %d" % MAX_LINES, f.read())
+
+    # ------------------------------------------------------------------
+    # 落盘（S21）：界面 800 行封顶，文件写全量
+    # ------------------------------------------------------------------
+    def _tmpdir(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        return folder
+
+    def test_appends_go_to_file_with_timestamp(self):
+        path = os.path.join(self._tmpdir(), "run_test.log")
+        model = LogModel(max_lines=2, path=path)
+        self.addCleanup(model.close_file)
+        for i in range(4):
+            model.append("行%d" % i)
+        with open(path, encoding="utf-8") as f:
+            rows = f.read().splitlines()
+        self.assertEqual(model.lines, ["行2", "行3"], "界面按上限裁")
+        self.assertEqual(len(rows), 4, "文件不受 800 行上限裁剪")
+        self.assertTrue(rows[0].endswith("| 行0"), rows[0])
+        self.assertRegex(rows[0], r"^\d\d:\d\d:\d\d \| 行0$")
+
+    def test_attach_file_creates_the_folder(self):
+        path = os.path.join(self._tmpdir(), "logs", "run_new.log")
+        model = LogModel()
+        self.assertTrue(model.attach_file(path))
+        model.append("hello")
+        model.close_file()
+        with open(path, encoding="utf-8") as f:
+            self.assertTrue(f.read().endswith("| hello\n"))
+
+    def test_bad_path_does_not_break_the_log(self):
+        """打不开文件只影响落盘：界面日志照常，不许抛。"""
+        blocker = os.path.join(self._tmpdir(), "logs")
+        with open(blocker, "w", encoding="utf-8") as f:
+            f.write("占位")            # 同名文件占住目录位置
+        model = LogModel()
+        self.assertFalse(model.attach_file(os.path.join(blocker, "run.log")))
+        model.append("照常显示")
+        self.assertEqual(model.lines, ["照常显示"])
+
+    def test_run_log_path_avoids_overwrite(self):
+        folder = self._tmpdir()
+        stamp = time.struct_time((2026, 12, 4, 15, 4, 5, 0, 0, 0))
+        first = run_log_path(folder, stamp)
+        open(first, "w").close()
+        second = run_log_path(folder, stamp)
+        self.assertTrue(first.endswith("run_20261204_150405.log"), first)
+        self.assertTrue(second.endswith("run_20261204_150405_2.log"), second)
 
 
 @unittest.skipUnless(HAVE_QT, "未安装 PySide6")

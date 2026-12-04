@@ -492,11 +492,19 @@ class AutomationModel(QObject):
         self._worker.start()
         self._note(">>> 自动化任务已启动。")
 
-    @Slot()
-    def stop(self):
-        """只发停止信号；`running` 由工作线程的收尾信号复位。"""
+    @Slot(str)
+    def stopWith(self, source):
+        """只发停止信号；`running` 由工作线程的收尾信号复位。
+
+        入口只有两个，都在本窗口内：`Main.qml` 的 Esc 传「窗口内 Esc」，
+        答题页按钮传「紧急停止按钮」；关窗退出另传「关闭程序」。S21 去掉
+        了全局 Esc 钩子（在别的程序里按 Esc 也会把答题停掉），也不再留
+        无参 `stop()`——来源必须写清：2026-12-04 那次「只答了 10 题就
+        结束」，日志里只有一句“收到停止指令”，只能靠逐项排除才认出来。
+        """
         if self._running:
-            self._note("收到停止指令，正在安全退出…")
+            self._note("收到停止指令（%s），正在安全退出…"
+                       % (source or "未知入口"))
         self._stop.set()
 
     def _fatal_stop(self, message):

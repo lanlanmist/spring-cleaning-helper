@@ -130,7 +130,7 @@ def main():
     engine = QQmlApplicationEngine()
     warnings = []
     engine.warnings.connect(lambda errs: warnings.extend(e.toString() for e in errs))
-    models = qt_app.bind_models(engine, params, threaded=False)
+    models = qt_app.bind_models(engine, params, threaded=False, log_dir="")
     engine.load(QUrl.fromLocalFile(os.path.join(qt_app._qml_dir(), qt_app.QML_MAIN)))
     roots = engine.rootObjects()
     if not roots:

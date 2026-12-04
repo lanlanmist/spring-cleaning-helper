@@ -20,9 +20,10 @@
    即时套上去；
 6. 启动真机预览：`ui/preview_source.py` 的后台线程截帧 → QML 里
    `PreviewItem` 画；设备页连上哪台就把预览切到哪台；
-7. 后台预热 OCR 模型（启动即加载，别让那 20~30 秒挤进第一题），
-   并把全局 Esc 接到 `Automation.stop()`（keyboard 库可选，没有就只
-   在窗口内生效）；
+7. 后台预热 OCR 模型（启动即加载，别让那 20~30 秒挤进第一题）。
+   停止入口只有「窗口内 Esc」与答题页「紧急停止」按钮两个（S21 去掉了
+   全局 Esc 钩子：在别的程序里按 Esc 也会把答题停掉，用户 2026-12-04
+   那次“只答了 10 题”就分不清是哪个入口停的）；
 8. 退出时把几何与挂起的参数写回 `params.json`，与 Tk 的原子写同口径。
 
 打印的 `[qt] QML 载入 …s` 是给 S5 的「冷启首帧 < 1.5s」验收留的数。
@@ -73,13 +74,17 @@ class ShellModels:
         self.browser = browser
 
 
-def bind_models(engine, params_path=None, threaded=True, adb=None):
+def bind_models(engine, params_path=None, threaded=True, adb=None, log_dir=None):
     """建六个模型并挂到 QML 根上下文（`Params` / `Logs` / `Devices` /
     `Capture` / `Automation` / `Browser`），再注入浏览器登录态的落盘路径。
 
     测试也走这里：`tests/test_qt_shell.py` 与 `tests/test_qt_pages.py` 都靠它
     拿到与真机同一套模型，否则页面 QML 里一句 `Params.xxx` 就是 ReferenceError。
     `threaded=False` 让 adb 在工作线程外同步跑（测试不想等 join）。
+
+    `log_dir` 是日志落盘目录：`None` 用 `config.LOG_DIR`（真机就是 exe 旁边
+    的 `logs/`），传空串则只显示不落盘——测试用它，免得往工作区写文件、
+    还留着句柄拖住临时目录清理。
 
     `Capture` 此刻还没有覆盖层窗口（Main.qml 还没载入），`run()` 载入后
     再 `capture.attach(...)`；没有覆盖层时标定只报“不可用”，不会崩。
@@ -88,6 +93,16 @@ def bind_models(engine, params_path=None, threaded=True, adb=None):
     调用，而 `LogModel` 只能在 GUI 线程改。
     """
     logs = log_model.LogModel()
+    # 日志同时落一份文件（S21）：界面留 800 行会被滚掉，文件写全量。
+    # 用户 2026-12-04 问「为什么只答了 10 题就结束」时，日志只在窗口里，
+    # 关掉就没了——所以把路径也记进日志，方便直接打开。
+    folder = config.LOG_DIR if log_dir is None else log_dir
+    if folder:
+        run_log = log_model.run_log_path(folder)
+        if logs.attach_file(run_log):
+            logs.append(">>> 日志文件：%s" % run_log)
+        else:
+            logs.append("日志文件写入失败（只显示在界面里）：%s" % run_log)
     params = params_model.ParamsModel(params_path or config.PARAMS_FILE)
     devices = device_model.DeviceModel(log=logs.append, adb=adb, params=params,
                                        threaded=threaded)
@@ -275,38 +290,6 @@ def _start_ocr_warmup(note):
     return thread
 
 
-def _setup_global_esc(models):
-    """把全局 Esc 接到 `Automation.stop()`；keyboard 库缺了就只留窗口内。
-
-    与 Tk 版一致：不拦截按键（`suppress=False`），没装 keyboard 也能用
-    按钮与窗口内的 Esc 停止。
-    """
-    try:
-        import keyboard
-    except ImportError:
-        models.logs.append("未安装 keyboard 库，Esc 仅在本窗口聚焦时生效。")
-        return None
-    try:
-        hotkey = keyboard.add_hotkey(
-            "esc", lambda: models.automation.stop(), suppress=False)
-    except Exception as e:                      # noqa: BLE001 —— 钩子装不上不致命
-        models.logs.append("全局 Esc 监听启用失败：%s" % e)
-        return None
-    models.logs.append("已启用全局 Esc 监听（不拦截按键）。")
-    return hotkey
-
-
-def _release_hotkey(hotkey):
-    """退出前摘掉全局热键（不摘会让钩子线程拖住解释器退出）。"""
-    if hotkey is None:
-        return
-    try:
-        import keyboard
-        keyboard.remove_hotkey(hotkey)
-    except Exception:                           # noqa: BLE001 —— 退出了就算了
-        pass
-
-
 def _init_webengine():
     """初始化 WebEngine（S6b 探针结论：必须在 `QGuiApplication` 之前）。
 
@@ -367,11 +350,11 @@ def run(argv=None):
     # 挂起的参数改动（800ms 还没到）与 scrcpy 子进程都在退出前收尾
     app.aboutToQuit.connect(models.params.flush)
     app.aboutToQuit.connect(models.devices.stop)
-    app.aboutToQuit.connect(models.automation.stop)
+    # 关窗也是一种停止：带上来源，日志里不留“来路不明”的停机
+    app.aboutToQuit.connect(
+        lambda: models.automation.stopWith("关闭程序"))
 
     relay = LogRelay(models.logs)
-    hotkey = _setup_global_esc(models)
-    app.aboutToQuit.connect(lambda: _release_hotkey(hotkey))
 
     models.logs.append("[qt] 外壳已就绪：设备 / AI 网页 / 答题 / 日志 / 设置五页（S6b）")
     if not webengine_ok:

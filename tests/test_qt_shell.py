@@ -46,7 +46,7 @@ def bind_temp_models(engine):
     path = os.path.join(tmp, "params.json")
     shutil.copy(config.PARAMS_FILE, path)
     # threaded=False：设备动作同步跑，测试不等工作线程
-    return qt_app.bind_models(engine, path, threaded=False), tmp
+    return qt_app.bind_models(engine, path, threaded=False, log_dir=""), tmp
 
 
 @unittest.skipUnless(HAVE_QT, "未安装 PySide6")

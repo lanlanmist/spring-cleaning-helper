@@ -151,7 +151,7 @@ class AutomationTest(unittest.TestCase):
         self.model = AutomationModel(
             params=self.params, devices=FakeDevices(connected),
             capture=self.capture, log=self.logs.append, browser=browser)
-        self.addCleanup(self.model.stop)
+        self.addCleanup(lambda: self.model.stopWith("测试收尾"))
         return self.model
 
     def calibrate_all(self, auto_scroll=False):
@@ -269,9 +269,41 @@ class AutomationTest(unittest.TestCase):
         model._runner = runner
         model.start()
         self.assertTrue(model.running)
-        model.stop()
-        self.assertIn("收到停止指令，正在安全退出…", self.logs)
+        model.stopWith("窗口内 Esc")
+        self.assertIn("收到停止指令（窗口内 Esc），正在安全退出…", self.logs)
         self.assertTrue(wait_until(lambda: not model.running))
+
+    def test_stop_with_source_names_the_entry(self):
+        """停止日志写清入口（S21）：Esc / 按钮 / 全局，分不清就没法排查。
+
+        2026-12-04 那次「只答了 10 题就结束」，日志只有一句“收到停止指令”，
+        只能靠逐项排除才断定是 UI 层停的。
+        """
+        model = self.make()
+        self.calibrate_all()
+
+        def runner():
+            while not model._stop.wait(0.01):
+                pass
+
+        model._runner = runner
+        model.start()
+        model.stopWith("紧急停止按钮")
+        self.assertIn("收到停止指令（紧急停止按钮），正在安全退出…", self.logs)
+        self.assertTrue(wait_until(lambda: not model.running))
+
+    def test_stop_without_source_says_unknown(self):
+        model = self.make()
+        self.calibrate_all()
+
+        def runner():
+            while not model._stop.wait(0.01):
+                pass
+
+        model._runner = runner
+        model.start()
+        model.stopWith("")
+        self.assertIn("收到停止指令（未知入口），正在安全退出…", self.logs)
 
     def test_fatal_stop_logs_then_stops_the_run(self):
         """发不出去这种“再试也没用”的错：记一条原因并立刻停机。
@@ -304,7 +336,7 @@ class AutomationTest(unittest.TestCase):
         model.start()
         self.assertIn("上一轮任务尚未完全退出，请稍候再启动。", self.logs)
         gate.append(1)
-        model.stop()
+        model.stopWith("测试")
         self.assertTrue(wait_until(lambda: not model.running))
 
     def test_running_counts_are_reported(self):

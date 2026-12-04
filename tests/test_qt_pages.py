@@ -55,7 +55,7 @@ class FourPagesTest(unittest.TestCase):
             lambda errors: cls.warnings.extend(e.toString() for e in errors))
         # threaded=False：设备动作同步执行，测试不等线程
         cls.models = qt_app.bind_models(cls.engine, cls.params_path,
-                                        threaded=False)
+                                        threaded=False, log_dir="")
         cls.engine.load(QUrl.fromLocalFile(
             os.path.join(qt_app._qml_dir(), qt_app.QML_MAIN)))
         roots = cls.engine.rootObjects()

@@ -152,7 +152,7 @@ ColumnLayout {
                 secondary: true
                 danger: true
                 enabled: Automation.running
-                onClicked: Automation.stop()
+                onClicked: Automation.stopWith("紧急停止按钮")
             }
 
             Item { Layout.fillWidth: true }
