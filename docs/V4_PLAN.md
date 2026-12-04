@@ -1591,6 +1591,8 @@ Spine 只把人送到答题页。
 | `v4-s17-cdp-socket` | 2026-12-03 | 180 文件（S17：**CDP 不再连错 App + DeepSeek 虚拟列表**——用户反馈「连续多题都只能用 OCR」，日志每题「CDP 读答题页：16 ms」→「CDP 没读出答题页，回退 OCR 解析」，另有「没等到新回复（页面上还是上一题的答案）」。真机取证 `_build/s17_live/`：① 手机上有两条 `webview_devtools_remote_*`——目标 App（pid 28982）与 NGA 客户端（pid 19815），`latest_socket()` 取最后一个于是 CDP 一直在读 NGA 帖子页（`.card` 恒 0）；`core/cdp.py` 新增 `Cdp(package=...)` + `pick_socket()`，读 `/proc/<pid>/cmdline` 按包名从新到旧认领 pid，一条都读不到才退回旧行为、认出别的 App 却不匹配则抛 `CdpError` 并列出候选；`core/app.py` 把 `supermode.package` 交下去。② DeepSeek 是虚拟列表，`.ds-markdown` 只留可见 5 条，第 6 题起 `count` 恒 5、文本恒 B、消息节点自身无 `data-message-id`，`_FreshProbe` 于是判“没等到新回复”；`core/answer/pagejs.py:probe_js` 的 `id` 改成先看自身 `data-message-id`，没有就往上最多 4 层找 `data-message-id` / `data-virtual-list-item-key`。真机脚本 `_cdp_look.py` / `_cdp_pick.py` / `_deepseek_long.py` / `_accept_answer.py` 留在 `_build` 不进快照；`docs` §9.2 补勾） | `_snapshots/v4-s17-cdp-socket.zip`（3529.1 KB，sha256 `5de9a296…a9e20c`） | `v4-s17-cdp-socket` | 验收：**1116 tests OK**（1107+9；仓内镜像 1112 — `CollectShotsTest` 4 条因真机批次目录不进 git 整类跳过，与 S13 行同口径）；真机 `_cdp_pick.py`：旧逻辑选中 NGA（pid 19815），新逻辑选中 `webview_devtools_remote_28982`，页面 `#/home/dailyExercises`、`.card=1`、`quiz()` 读到「判断题 1/5 Java中一个类可以同时继承一个类和实现多个接口。」两个选项（56ms）；`_deepseek_long.py` 10 题答案恒 B **10/10** 拿到（第 6~10 题 `count` 封顶 5，全靠虚拟 key 10→18 认新消息）；`_accept_answer.py` 用产品 `BrowserAnswerSource` + 真 `source.py`/`wait.py` 连问 6 题 **6/6**（2.0~4.9s）；重打 onedir 成品（166.3s / 目录 584.0MB，`--self-check` 全绿 + QML 1.14s） |
 | `v4-s18-result-page-return` | 2026-12-03 | 180 文件（S18：**组结束「再来一组」结果页的返回键被 H5 当成“再来一组”**——用户反馈「卡住了，我看手机是在题目页面，好像是返回上一页面失败？」，日志「按一次返回，离开练习页。」之后是「读到 0 张任务卡：无」×6、「列表翻到底也没找到要刷的卡（翻了 4 屏）」、「没有要刷的科目了」，20 题就收工。真机取证 `_build/s18_live/`：答题页 / 1/5 / 5/5 判分页按返回都直接回列表（`_back_probe.py` / `_group5.py`），而点「完成」落到的 `#/home/dailyAnswerRes`（「返回」+「再来一组」，`detect_state=('group_end', …)`）按返回 0.3s 就跳进新的一组「单选题 1/5」（`_group_end.py`），点「返回」按钮才是 0.3s 回 `#/myTask/index`、0.9s 渲染出 4 张卡（`_back_btn.py`）。`core/flow.py` 新增 `RESULT_BACK` / `LEAVE_TRIES=3` 与 `_result_page()` / `_still_in_quiz()`：结果页改点「返回」、不按返回键；按完必须确认真的离开练习页（还在答题页就再退一次，3 次都不行才交回 `_turn`）；「退出」确认框只在离开答题页之后才认（题干里有「应及时退出系统」）；`tests/test_flow.py` 新增 `ResultPageTest` 2 条；真机脚本 `_probe.py` / `_back_probe.py` / `_repro_end.py` / `_full_group.py` / `_group5.py` / `_group_end.py` / `_back_btn.py` / `_fix_verify.py` / `_where.py` 留在 `_build` 不进快照；`docs` §9.2 补勾） | `_snapshots/v4-s18-result-page-return.zip`（3532.2 KB，sha256 `343a9ec1…94473b2`） | `v4-s18-result-page-return` | 验收：**1118 tests OK**（1116+2；仓内镜像 1114 — `CollectShotsTest` 4 条因真机批次目录不进 git 整类跳过，与 S13 行同口径）；真机 `_fix_verify.py` 走产品代码：`flow.open()` 进「重点业务」答满 5 题 → 点「完成」→ 结果页（`_result_page=True`、`cards=0`）→ `next_quiz()` 22.9s、**返回键 0 次**、点了 `['返回', '重点业务']`、日志「读到 4 张任务卡：…重点业务 50/25 50.0%…」→ 新卡「判断题 1/5」，五项断言全 PASS；手机收尾停在 `#/myTask/index`（重点业务 25/50）；重打 onedir 成品（195.6s / 目录 584.0MB，自检 7.1s + QML +2.7s） |
 | `v4-s19-inferred-target` | 2026-12-03 | 180 文件（S19：**任务目标那一格漏读时按完成率反推**——用户贴日志问「为什么这里写的科技法规是问号？」，那一行是 `读到 4 张任务卡：…科技法规 ?/16 32.0%…`；`?` 是 `Card.summary()` 的 `目标/已练习 完成率` 里目标格没读到（上一轮同一张卡读到 50），`_read_metrics()` 的按 x 补位只在 `practiced is None` 时启动、这次 `16` 已被认成「已练习」，于是 `flow._needs` 判「读不到任务目标，跳过」——明明还差 34 题。改法：`core/supermode.py` 新增 `_infer_target()`（`已练习 / 完成率` 反推，要求取整后重算完成率差 ≤ 0.05、目标 ≥ 已练习、「距目标」对得上，否则留空）、`Card.inferred` 标记、`cards()` 扫完整屏后统一补推；日志写「任务目标 50（按完成率反推）」。`tests/test_supermode.py` 新增 `InferredTarget20261203Test` 5 条、`tests/test_flow.py` 新增 `InferredTargetFlowTest` 1 条） | `_snapshots/v4-s19-inferred-target.zip`（3535.6 KB，sha256 `44106d33…8435fd`） | `v4-s19-inferred-target` | 验收：**1129 tests OK**（实际新增断言 6 条；`tests.test_supermode` 被 discover 与 `test_flow` 各导入一次，`Ran` 涨 11）；真机 `_build/s19_live/_infer_verify.py` 走产品代码：同一张「科技法规」（真值 50/16/32.0%，距目标 34）只删掉「50」那一框后反推回 50、`_needs` 不再跳过、`_begin` 日志「（按完成率反推）」、预算 38，**8 项全 PASS**；金标 rapid 8/8、题干相似度 1.000；重打 onedir 成品（118.2s / 目录 584.0MB，自检 6.3s + QML +2.6s） |
+| `v4-s20-aggregate-only` | 2026-12-04 | 180 文件（**大科目汇总只有科目维度，数字不再读进任务卡、也不再拿它反推目标**——用户纠正「有大科目和小科目层级的，大科目完成率按『已完成小科目数 / 总科目数』算，已练习题目数是各小科目题目数累加，这两个数字的运算无实际意义」；真机「研发陪练」汇总行是 `138 / 33.33%`，按 S19 反推得 414、三重校验全过，却是假数。`core/supermode.py` 新增 `_subject_dimension(headers)`：表头只有「已练习/完成率」、没有「任务目标」、也没有「距目标/超目标」→ 判为科目维度；`cards()` 采纳表头前先过这道判定，是科目维度就一个数都不读，且若这张卡自己一个数都没读到就打 `Card.aggregate = True`（自己已经读到数的不打，免得把 S19 该反推的卡一起挡掉）；反推循环加 `and not card.aggregate`；`summary()` 打「（科目维度）」；`core/flow.py:_needs` 对 aggregate 卡单独记「只有科目维度汇总（完成率 = 已完成小科目数 / 小科目总数），换不出题目目标，跳过。」，与「读不到任务目标」在日志里分得开。`tests/test_supermode.py` 新增 `AggregateDimension20261204Test` 5 条（夹具取真机坐标，含「科技法规数值行整行漏读 + 研发陪练汇总表头紧跟在 261px 处」这个最危险组合，以及 `_infer_target(138, 33.33) == 414` 这条“假数自洽”的定钉子）、`tests/test_flow.py` 新增 `AggregateDimensionFlowTest` 1 条） | `_snapshots/v4-s20-clean-stem.zip`（3541.9 KB，sha256 `2336b6e5…88bad1`；本轮两个提交共用这一份快照，快照取的是最终状态） | `v4-s20-aggregate-only` | 验收：**1140 tests OK**（实际新增断言 6 条；`tests.test_supermode` 被 discover 与 `test_flow` 各导入一次，`Ran` 涨 11）；真机截图离线回放 `_build/s20_live/_replay_cards.py`：4 张卡、数字与改前一致、「研发陪练」汇总行仍不建卡；`_build/s20_live/_probe_java.py` 在真机列表上连读 8 屏，`重点业务 50/50`、`科技法规 50/51`、`JAVA 100/38` 各卡数字都正常 |
+| `v4-s20-clean-stem` | 2026-12-04 | 180 文件（**带代码块的题，CDP 题干只交干净原文**——用户报「CDP 和代码块逻辑冲突了，这道题有代码块的」；真机取证：同一个题干节点 `textContent` 372 字、`innerText` 205 字、屏显 205 字，多出来的是隐藏副本，另外还拼进了代码块右上角的「复制」按钮文案与语言标签 `java`（`}javapublic class Test {`）。`core/cdp.py:JS_QUIZ` 不再取 `textContent`，改按节点拼：`codeText(pre)` 先找 `pre` 相邻兄弟里的 `TEXTAREA` 取 `value`（页面自带的干净原文），没有就克隆 `pre`、删掉 `button,.copy-btn,b.name,.line-numbers-rows,.hljs-pre-blank` 再取 `innerText`；`collect()` 递归跳过 `TEXTAREA/SCRIPT/STYLE`、`PRE` 走 `codeText`、`BR` 换行；`stemText()` 把 3 个以上连续换行折成 2 个；新增 `stem_raw_len` 留着观测“去掉多少冗余”。`clean_stem()` 加三重兜底：去「复制」→ 剥 `}javapublic` 这种粘接的语言标签 → 尾部整段重复且含 `{};()` 才砍。`tests/test_cdp.py` 新增 `DirtyCodeStem20261204Test` 9 条，夹具 RAW 就是真机那 366 字原文、期望 CLEAN 190 字） | 同上 | `v4-s20-clean-stem` | 验收：`tests.test_cdp` 59 OK，全量 **1149 tests OK**；离线 QtWebEngine（与本项目 WebView 同一套 Chromium 内核）里直接跑 `JS_QUIZ`，按真机 DOM 还原的页面两种形态（有/无 textarea）各 8 项断言 **16/16 PASS**（`_build/s20_live/_js_check.py`）；真机 `_build/s20_live/_live_verify2.py` 走产品代码，第 2 轮抓到一道带代码块的单选题（屏上有 `java` 标签 +「复制」按钮 + 行号槽），`stem_raw_len` 151 → 送 AI 的 `stem` 102 字，只剩题面 + 一行代码（去掉 49 字冗余），`_live_check2.py` 按通用口径复核 **10/10 PASS** |
 
 > 每完成一步在此表追加一行；同一阶段重做用 `-b` 后缀，历史行永不删除。
 > （2026-11-25 修正：自 `v4-s3-row-fit` 起每行之间被插入了空行，把一张表拆成了几十段；已去掉这些空行，行内容一字未改。）
@@ -2177,6 +2179,46 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   目录 584.0MB，`--self-check` 6.3s「结果：通过」+ QML 载入 +2.6s；打包第一次被旧成品漏下的
   `_build/dist/.../adb/adb.exe`（pid 22924）锁住 `adb.exe` 报 `PermissionError`，按用户“现在就
   停掉这轮”的授权结束该遗留进程后重打）。
+- [x] **S20 大科目汇总只有科目维度，数字不再读进任务卡**（2026-12-04，`v4-s20-aggregate-only`）：
+  用户纠正「有大科目和小科目层级的，大科目完成率按『已完成小科目数 / 总科目数』算，
+  已练习题目数是各小科目题目数累加，这两个数字的运算无实际意义」。真机「研发陪练」
+  汇总行是 `138 / 33.33%`，按 S19 反推得 414（取整后重算完成率差 0.0033、目标 ≥ 已练习、
+  三项校验全过），是**假数**；而且有一条真能把它读进上一张卡的路：`cards()` 采纳表头
+  只看「`current.target is None` 且离上次表头 ≤ 300px」，真机上科技法规表头 y=2299、
+  研发陪练汇总表头 y=2560（差 261），科技法规数值行一旦整行漏读，138/33.33% 就被当成
+  它的数字。改法：① `core/supermode.py` 新增 `_subject_dimension(headers)`——表头只有
+  「已练习 / 完成率」、没有「任务目标」也没有「距目标 / 超目标」即为科目维度；
+  ② `cards()` 采纳表头前先过这道判定，是科目维度就**一个数都不读**，且若这张卡自己
+  一个数都没读到就打 `Card.aggregate = True`（自己已读到数的不打，免得把 S19 该反推的
+  卡一起挡掉）；③ 反推循环加 `and not card.aggregate`，`summary()` 打「（科目维度）」；
+  ④ `core/flow.py:_needs` 对 aggregate 卡单独记「只有科目维度汇总（完成率 = 已完成
+  小科目数 / 小科目总数），换不出题目目标，跳过。」，与「读不到任务目标」在日志里分得开。
+  **1140 tests OK**（新增断言 6 条：`AggregateDimension20261204Test` 5 + 
+  `AggregateDimensionFlowTest` 1；`tests.test_supermode` 被 discover 与 `test_flow`
+  各导入一次，所以 `Ran` 涨 11）。真机截图离线回放 `_build/s20_live/_replay_cards.py`：
+  4 张卡、数字与改前一致、汇总行仍不建卡；`_probe_java.py` 在真机列表上连读 8 屏，
+  `重点业务 50/50`、`科技法规 50/51`、`JAVA 100/38` 都正常。
+- [x] **S20 带代码块的题，CDP 题干只交干净原文**（2026-12-04，`v4-s20-clean-stem`）：
+  用户报「CDP 和代码块逻辑冲突了，这道题有代码块的」。真机取证 `_build/s20_live/`：
+  同一个题干节点 `textContent` 372 字、`innerText` 205 字、屏显 205 字——多出来的是一份
+  **隐藏副本**（`pre` 后面那个 `top:-9999px` 的 `textarea`），另外还拼进了代码块右上角的
+  「复制」按钮文案和语言标签 `java`（拼成 `}javapublic class Test {`）。改法：
+  ① `core/cdp.py:JS_QUIZ` 不再取 `textContent`，改按节点拼——`codeText(pre)` 先取 `pre`
+  相邻兄弟 `TEXTAREA` 的 `value`（页面自带的干净原文），没有就克隆 `pre`、删掉
+  `button,.copy-btn,b.name,.line-numbers-rows,.hljs-pre-blank` 再取 `innerText`；
+  `collect()` 递归跳过 `TEXTAREA/SCRIPT/STYLE`、`PRE` 走 `codeText`、`BR` 换行；
+  `stemText()` 把 3 个以上连续换行折成 2 个；新增 `stem_raw_len` 留着观测冗余；
+  ② `clean_stem()` 加三重兜底：去「复制」→ 剥粘在代码前的语言标签 → 尾部整段重复且含
+  `{};()` 才砍。**1149 tests OK**（新增 `DirtyCodeStem20261204Test` 9 条，夹具 RAW 就是
+  真机那 366 字原文、期望 CLEAN 190 字；`tests.test_cdp` 59 OK）。离线 QtWebEngine
+  （与本项目 WebView 同一套 Chromium 内核）直接跑 `JS_QUIZ`，按真机 DOM 还原的两种形态
+  （有/无 textarea）各 8 项断言 **16/16 PASS**（`_js_check.py`）。真机
+  `_build/s20_live/_live_verify2.py` 走产品代码（`sm.cards()` 找卡 → 点「前往答题」→
+  `Cdp.quiz()` → `normalize_quiz`），第 2 轮抓到一道带代码块的单选题（屏上有 `java` 标签
+  +「复制」按钮 + 行号槽）：`stem_raw_len` 151 → 送 AI 的 `stem` 102 字，只剩题面 + 一行
+  代码（去掉 49 字冗余），`_live_check2.py` 按通用口径复核 **10/10 PASS**。另按用户习惯
+  重打 onedir 成品（`tools/build.py --no-clean`，166.1s / 目录 584.0MB，`--self-check`
+  4.4s「结果：通过」+ QML 载入 1.41s/+2.6s）。
 - 之后：S9 打包发版
 
 ### 9.3 挂账不改
@@ -2185,6 +2227,11 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
 - AI 对银行制度细节的准确率：工具链不管；上下文方案用户已否决
 - `paddle` provider：保留到 S9 打包时再删
 - 五选一：代码已宽容到 H（`MAX_OPTION_LETTERS`），但**还没有真机五选一页面**；遇到再补真图夹具
+- 屏上水印（`4397 57917 2026-12-04 10:23`）会把数字读进任务卡：S20 的真机第 0 屏
+  「重点业务」读到 `target=57917`（真值 50）。S19 的反推只在“目标缺失”时启动，
+  这里目标被**填成假值**，`flow._needs` 会以为还差 57879 题；同一个水印也会糊进卡片标题
+  （`JAVA 397 57917 2026-12-04 10:1`）。**待单独一拍**：给「任务目标」加合理性上限
+  （与已练习 / 完成率交叉校验），或先把水印行从 OCR 行里剔掉
 - Qt 首帧：S5.2 时点 1.29s（热）/ 1.58s（冷），基线（空 Window）就要 0.70s，
   组件编译与实例化再吃 0.55s；已试过删 Controls / 换 RHI 后端（无收益），
   真正的手段是 5.4 的 `Loader` 分页与 5.5 的打包复测；**现阶段不追**，但每次动界面要重记一次
