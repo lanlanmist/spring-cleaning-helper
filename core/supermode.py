@@ -291,6 +291,7 @@ class Card(object):
     items: List[Tuple[object, str]] = field(default_factory=list)
     group: str = ""
     inferred: bool = False          # 目标格没读到、按完成率反推出来的（S19）
+    aggregate: bool = False         # 数字只拿到「大科目」汇总（科目维度，不能反推）
 
     @property
     def headroom(self):
@@ -333,7 +334,7 @@ class Card(object):
         return "%s/%s" % (self.group, self.title) if self.group else self.title
 
     def summary(self):
-        """日志用：`重点业务 50/65 130.0%`；目标反推的会标出来。"""
+        """日志用：`重点业务 50/65 130.0%`；目标反推的、只拿到科目维度的会标出来。"""
         parts = [self.label()]
         if self.target is not None or self.practiced is not None:
             parts.append("%s/%s" % (self.target if self.target is not None else "?",
@@ -342,6 +343,8 @@ class Card(object):
             parts.append("%.1f%%" % self.rate)
         if self.inferred:
             parts.append("（目标反推）")
+        if self.aggregate:
+            parts.append("（科目维度）")
         return " ".join(parts)
 
 
@@ -480,6 +483,25 @@ def _read_metrics(card, headers, items):
         card.rate = percent
 
 
+def _subject_dimension(headers):
+    """这一行表头是不是「大科目」的汇总：只有已练习/完成率，没有题目维度那几列。
+
+    真机 2026-12-04（`_build/s20_live/phone_after1.png`）：「研发陪练」这张大科目
+    下面只给 `已练习` 与 `完成率` 两列。**这两个数不是同一个维度**——
+
+    - 完成率 = 已完成的小科目数 / 小科目总数（科目数之间的运算）；
+    - 已练习 = 各小科目已完成题数的累加（题目数之间的运算）。
+
+    所以相除求不出题目目标：`138 × 100 / 33.33` 会算出 414，看着像模像样，其实
+    没有任何意义。这种表头下面的数字因此一律不读进卡片（见 `cards`），
+    `_infer_target` 也就没有机会在它身上开火。
+    """
+    columns = set(name for _x, name in headers)
+    if not columns:
+        return False
+    return "任务目标" not in columns and not (columns & {"距目标", "超目标"})
+
+
 def _infer_target(practiced, rate, gap=None, over=False):
     """按完成率反推任务目标（S19）：`已练习 / 完成率`；推不出来返回 None。
 
@@ -496,6 +518,10 @@ def _infer_target(practiced, rate, gap=None, over=False):
     - 目标不能小于已练习；
     - 第三列「距目标」在的话要对上：`目标 - 已练习 == 距目标`（这是另一个独立
       数字，拿它复核能挡住“完成率那格读花了”的情况）。
+
+    前提是这两个数**同属题目维度**（完成率 = 已练习 / 目标）。大科目的汇总不是：
+    它的完成率按科目数算、已练习按题目数算（见 `_subject_dimension`），拿它反推
+    出来的目标纯属假数，所以那种卡在 `cards()` 里就标成 `aggregate`，不进这里。
     """
     if not practiced or not rate or rate <= 0:
         return None
@@ -612,6 +638,16 @@ def cards(lines, row_gap=SAME_ROW_Y, metric_gap=METRIC_ROW_GAP,
                 # 那行没有按钮，认不出它，宁可丢也不能把上一张的数盖掉。
                 headers, header_y = [], None
                 continue
+            if _subject_dimension(found):
+                # 紧跟其后的不是这张卡的数，而是「大科目」的汇总：只有 已练习 /
+                # 完成率，且完成率按**科目数**算（已完成小科目数 / 总科目数），
+                # 与已练习（题目数累加）不是同一维度。读进来会串成假目标，
+                # 数字一律不要。只有这张卡自己一个数都没读到时才留标记——否则
+                # 它自己的数值行已经给了答案，S19 该反推还是要反推。
+                if current.practiced is None and current.rate is None:
+                    current.aggregate = True
+                headers, header_y = [], None
+                continue
             headers, header_y = found, row.y
             # 带三行指标的才是顶级卡；大类汇总那两行不算，别把子科目顶掉
             current.group = ""
@@ -631,7 +667,9 @@ def cards(lines, row_gap=SAME_ROW_Y, metric_gap=METRIC_ROW_GAP,
     for card in out:
         # 目标那格漏读、但已练习与完成率都在：按完成率反推一次（S19）。放在
         # 扫完之后，是因为数值行偶尔被 OCR 拆成两行，百分比会晚一步才读到。
-        if card.target is None and card.practiced is not None:
+        # 只拿到「大科目」汇总的卡不在此列：那两个数不同维度，反推出来是假数（S20）。
+        if card.target is None and card.practiced is not None \
+                and not card.aggregate:
             target = _infer_target(card.practiced, card.rate,
                                    card.gap, card.over)
             if target is not None:

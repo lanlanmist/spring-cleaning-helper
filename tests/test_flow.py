@@ -19,7 +19,8 @@ from core.flow import (DEFAULT_MAX_REFRESH, BACK_KEY, MAX_SKIPS,
                        SupermodeFlow)
 from tests.test_dashboard import SHELL, PACKAGE, step_page
 from tests.test_spine import build, make_pages
-from tests.test_supermode import (CardsTest, GroupCardsTest,
+from tests.test_supermode import (AggregateDimension20261204Test,
+                                  CardsTest, GroupCardsTest,
                                   InferredTarget20261203Test,
                                   LiveCards20261202Test)
 
@@ -265,6 +266,19 @@ class InferredTargetFlowTest(unittest.TestCase):
         self.assertNotIn("读不到任务目标", spine.logs.text())
         self.assertIn("任务目标 50（按完成率反推） / 已练习 16", spine.logs.text())
         self.assertEqual("科技法规", tap_names(device)[-1])
+
+
+class AggregateDimensionFlowTest(unittest.TestCase):
+    """大科目汇总换不出题目目标：跳过时要单独记一句原因，不能混成“读不到目标”。"""
+
+    def test_subject_level_card_is_skipped_with_its_own_reason(self):
+        flow, spine, device = build_flow(flow_pages())
+        card = sm.cards(AggregateDimension20261204Test().lines())[0]
+        self.assertFalse(flow._needs(card))
+        self.assertIn("只有科目维度汇总", spine.logs.text())
+        self.assertIn("科技法规", spine.logs.text())
+        self.assertNotIn("读不到任务目标", spine.logs.text())
+        self.assertEqual([], tap_names(device), "跳过就不该再点任何东西")
 
 
 class RefreshTest(unittest.TestCase):

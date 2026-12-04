@@ -291,7 +291,13 @@ class SupermodeFlow(object):
             return False
         if card.target is None:
             self.done.add(key)
-            self._log("超能模式：「%s」读不到任务目标，跳过。" % card.label())
+            if card.aggregate:
+                # 只拿到大科目的汇总：完成率按“已完成小科目数 / 总科目数”算，
+                # 已练习是各小科目题数累加，两者相除没有意义（S20）。宁可跳过。
+                self._log("超能模式：「%s」只有科目维度汇总（完成率 = 已完成小科目数"
+                          " / 小科目总数），换不出题目目标，跳过。" % card.label())
+            else:
+                self._log("超能模式：「%s」读不到任务目标，跳过。" % card.label())
             return False
         return True
 

@@ -384,6 +384,83 @@ class InferredTarget20261203Test(unittest.TestCase):
         self.assertIsNone(card.target)
 
 
+class AggregateDimension20261204Test(unittest.TestCase):
+    """2026-12-04 真机：大科目的完成率是**科目维度**，不能与题目数互换。
+
+    `_build/s20_live/phone_after1.png`（1440×3200，退到「我的任务」那一屏）里
+    「研发陪练」只有两列：
+
+        研发陪练
+        已练习  完成率
+        138     33.33%
+
+    33.33% 是「已完成小科目数 / 小科目总数」，138 是各小科目题数累加。两者相除
+    `138 × 100 / 33.33 = 414`，看着自洽（回代 33.3333%，差 0.0033），其实是假数。
+    所以这种汇总行的数字不能读进任何卡片，S19 的反推也不能在它身上开火。
+
+    这里把最危险的那一刻摆出来：「科技法规」的数值行**整行漏读**，紧随其后的
+    就是「研发陪练」的汇总行，两者相距 261px（< `METRIC_ROW_GAP` = 300）。
+    """
+
+    ROWS = [
+        (224, 2133, "科技法规"),
+        (1216, 2133, "前往答题>"),
+        (457, 2299, "任务目标"),
+        (698, 2299, "已练习"),
+        (919, 2299, "超目标"),
+        (1137, 2299, "完成率"),
+        # ← 科技法规的 50 / 51 / 1 / 102.00% 这一行没读到
+        (224, 2450, "研发陪练"),
+        (433, 2560, "已练习"),
+        (659, 2560, "完成率"),
+        (421, 2630, "138"),
+        (706, 2630, "33.33%"),
+    ]
+
+    def lines(self):
+        return [(box(x - 10, y - 5, x + 10, y + 5), text)
+                for x, y, text in self.ROWS]
+
+    def test_the_numbers_would_look_plausible_if_they_were_mixed(self):
+        """这正是要挡住的组合：两个不同维度的数相除，结果自洽但是假数。"""
+        self.assertEqual(sm._infer_target(138, 33.33), 414)
+
+    def test_subject_level_summary_is_not_read_into_the_card(self):
+        tech = sm.cards(self.lines())[0]
+        self.assertEqual(tech.title, "科技法规")
+        self.assertIsNone(tech.practiced, "138 是整组的题数累加，不是这科的")
+        self.assertIsNone(tech.rate, "33.33% 是科目完成率，不是这科的完成率")
+        self.assertTrue(tech.aggregate)
+
+    def test_no_target_is_inferred_from_the_subject_level_summary(self):
+        tech = sm.cards(self.lines())[0]
+        self.assertIsNone(tech.target)
+        self.assertFalse(tech.inferred)
+        self.assertNotIn("414", tech.summary())
+        self.assertIn("科目维度", tech.summary())
+
+    def test_the_group_title_itself_is_still_not_a_card(self):
+        cards = sm.cards(self.lines())
+        self.assertEqual([card.title for card in cards], ["科技法规"])
+        self.assertIsNotNone(cards[0].action)
+
+    def test_own_numbers_win_over_the_group_summary(self):
+        """数值行读到一半（只剩 51 / 1 / 102.00%）时，卡上还是它自己的数。
+
+        这时不许打 `aggregate`——否则 S19 的反推会被一起挡掉，明明能推的卡
+        又变成“读不到任务目标”。（50 < 51，反推本身也会被 `_infer_target`
+        的“目标不能小于已练习”挡住，所以 target 仍为空，但来源不同。）
+        """
+        rows = self.ROWS[:6] + [(669, 2391, "51"), (860, 2387, "1"),
+                                (1210, 2391, "102.00%")] + self.ROWS[6:]
+        lines = [(box(x - 10, y - 5, x + 10, y + 5), text)
+                 for x, y, text in rows]
+        tech = sm.cards(lines)[0]
+        self.assertEqual((tech.practiced, tech.rate, tech.gap), (51, 102.0, 1))
+        self.assertFalse(tech.aggregate)
+        self.assertNotIn(138, [card.practiced for card in sm.cards(lines)])
+
+
 class LiveCards20261202Test(unittest.TestCase):
     """2026-12-02 真机那一屏：「重点业务」的表头被 OCR 并成了两格。
 
