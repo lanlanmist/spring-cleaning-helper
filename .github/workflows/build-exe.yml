@@ -59,7 +59,8 @@ jobs:
           } else {
             $tag = "manual-$env:GITHUB_RUN_NUMBER"
           }
-          $zip = "大扫除小助手-$tag-win64.zip"
+          # GitHub Release 资产名只保留 ASCII（非 ASCII 字符会被剥离），zip 内目录仍是「大扫除小助手」
+          $zip = "spring-cleaning-helper-$tag-win64.zip"
           $sevenZip = "C:\Program Files\7-Zip\7z.exe"
           if (Test-Path $sevenZip) {
             & $sevenZip a -tzip -mx=5 $zip "_build\dist\大扫除小助手"
