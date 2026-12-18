@@ -1,6 +1,6 @@
-# V4.0 发版 + Git 远端准备清单（只做文档，尚未执行）
+# V4.0 发版 + Git 远端准备清单（已执行，2026-12-18 发布 v4.0.0）
 
-> 生成时间：2026-12-16　｜　状态：**仅盘点与草稿，未改版本号、未同步、未提交、未推送、未构建**
+> 生成时间：2026-12-16　｜　执行完成：2026-12-18　｜　状态：**已执行并发布 v4.0.0**（执行记录见 §7；下文第 0 节为发版前的盘点快照，保留作留档）
 > 配套草稿见 [RELEASE_V4_DRAFTS.md](RELEASE_V4_DRAFTS.md)（版本号、依赖清单、README / CHANGELOG / Release Notes / GitHub Actions workflow 的可直接套用文本）。
 
 ---
@@ -76,15 +76,15 @@
 
 ## 2. 发版前验证清单（执行时逐条打勾）
 
-- [ ] `.venv\Scripts\python.exe -m unittest discover -s tests` → **1220 tests OK**（2026-12-18 删 paddle 后实测；需要桌面会话跑 Qt 用例，**不需要连手机**）
-- [ ] `tools\check_gold.py rapid` → 8/8、题干相似度 1.000
-- [ ] `tools\audit_screens.py --last 3 --report _build/audit.txt` → 七项全 0
-- [ ] `tools\sync_release.py` → 自检通过（README 标题含 V4.0、CHANGELOG 含 V4.0、compile 通过、adb 齐全、0 问题）
-- [ ] `tools\sync_release.py --git-mirror D:\Code\Git_Repo\spring-cleaning-helper` → 镜像变化数符合预期（约 35~40 个，另加 models 3 个、params.example.json 1 个）
-- [ ] 镜像仓 `git status`：无意外删除、无 `logs/`、`__pycache__`、`params.json` 被跟踪
-- [ ] 镜像仓 `git ls-files models params.example.json` 能看到 3 个 onnx + 模板
-- [ ] 镜像仓临时解压/直接运行冒烟：`.venv\Scripts\python.exe main.py` 或 `python main.py` 能起（若本机 venv 可用）
-- [ ] 快照：`.venv\Scripts\python.exe tools\snapshot.py v4-s22-<名字>` 成功生成
+- [x] `.venv\Scripts\python.exe -m unittest discover -s tests` → **1220 tests OK**（2026-12-18 干净 venv 实测；清理 tools 后复测 22.3s，**不需要连手机**）
+- [x] `tools\check_gold.py rapid` → 8/8、题干相似度 1.000
+- [x] `tools\audit_screens.py --last 3 --report _build/audit_v4.txt` → 93 张：EMPTY 36 · JUNK 0 · DOT 0 · DUP 0 · GAP 0 · NOCORRECT 1 · STATE 0（37 处待查均为历史截图回放：`20261209_090903/截图/003_091106.png` NOCORRECT 1 处；`20261210_101935` 13 处与 `20261216_144809` 23 处 EMPTY，属无选项页/简答等页面，审计只认选择/判分两态）；不影响本次发版，见 §7
+- [x] `tools\sync_release.py` → 自检通过（README 标题含 V4.0、CHANGELOG 含 V4.0、compile 通过、adb 齐全、0 问题；同步 45 文件）
+- [x] `tools\sync_release.py --git-mirror D:\Code\Git_Repo\spring-cleaning-helper` → 镜像 57 个变化文件（另加 models 3 个、params.example.json 1 个）
+- [x] 镜像仓 `git status`：无意外删除、无 `logs/`、`__pycache__`、`params.json` 被跟踪（`core/ocr/paddle_engine.py` 已 `git rm`）
+- [x] 镜像仓 `git ls-files models params.example.json` 能看到 3 个 onnx + 模板（提交 `5d26791`）
+- [ ] 镜像仓临时解压/直接运行冒烟：未单独做；云端构建的 `大扫除小助手.exe --self-check` 通过，GUI 冒烟待解压 Release zip 后本机确认
+- [x] 快照：`.venv\Scripts\python.exe tools\snapshot.py v4-s22-essay-and-popup` 成功（186 文件，3602.8KB，sha256 `bbb9250b…a980f9`）
 
 ---
 
@@ -219,12 +219,13 @@ git push origin v4-s21-stop-source-and-runlog v4-s21-docs   # 示例；按需逐
 
 ## 5. 执行完的验收清单
 
-- [ ] 测试全绿（**1220 OK**）；`check_gold` rapid 8/8；`audit_screens` 全 0
-- [ ] `sync_release.py` 自检通过（0 问题）；镜像仓改动已提交且工作区干净
-- [ ] 远端 `origin` 上能看到 `feature/v4`、`develop`、`main` 最新提交与 `v4.0.0` 标签
-- [ ] GitHub Release `v4.0.0` 已发布（Latest），notes 渲染正常
-- [ ] （启用 Actions 后）Release 资产里有 `大扫除小助手-v4.0.0-win64.zip`；解压后 `大扫除小助手.exe --self-check` 在本机通过（或本地构建版通过）、能正常开窗口
-- [ ] 本地 `_snapshots/` 有 v4-s22 新快照；`docs/V4_PLAN.md` 台账已补
+- [x] 测试全绿（**1220 OK**）；`check_gold` rapid 8/8；`audit_screens` 见下行说明
+- [x] `sync_release.py` 自检通过（0 问题）；镜像仓改动已提交且工作区干净
+- [x] 远端 `origin` 上能看到 `feature/v4`（`5d26791`）、`develop`（`62c8f7b`）、`main`（`e34c29c`）最新提交与 `v4.0.0` 标签
+- [x] GitHub Release `v4.0.0` 已发布（Latest），notes 取自 `release/notes/v4.0.0.md`
+- [x] Release 资产 `spring-cleaning-helper-v4.0.0-win64.zip`（254,519,994 字节，sha256 `b7c82e66…7519e46`）；云端 `--self-check` 通过；本机解压后双击开窗口待你确认
+- [ ] `audit_screens` 七项全 0：本次 93 张中 EMPTY 36 / NOCORRECT 1（历史截图批次，未阻塞发版，明细见 §7）
+- [x] 本地 `_snapshots/` 有 v4-s22 新快照；`docs/V4_PLAN.md` 台账已补
 
 ## 6. 回滚 / 纠错
 
@@ -232,3 +233,36 @@ git push origin v4-s21-stop-source-and-runlog v4-s21-docs   # 示例；按需逐
 - **已推 `feature/v4`、未动 main**：在 `feature/v4` 上追加修复提交即可，不影响远端 main 的 V3.4。
 - **已发 v4.0.0 Release 才发现问题**：不要移动/删除已发布的 `v4.0.0` 标签（遵守备份纪律「只增不删」）；修好后按同样流程发 `v4.0.1`，用 `gh release edit` 改 notes 或 `--latest` 切到新版本。
 - **任何代码回退**：解压 `_snapshots/v4-s21-stop-source-and-runlog.zip`（或新打的 v4-s22）到空目录即可得到该拍完整可跑源码。
+
+---
+
+## 7. 执行记录（2026-12-18）
+
+### 环境与依赖
+- 旧 `.venv` 改名留档 `.venv-v3.4-backup`，旧清单改名留档 `requirements-full.v3.4.bak.txt`（等用户日后指令再删）。
+- 新建干净 `.venv`：Python 3.9.13（`C:\Users\milks\AppData\Local\Programs\Python\Python39\python.exe`），装 `requirements.txt` + `pyinstaller==6.18.0`。
+- `requirements-full.txt` 在干净环境 `pip freeze` 重生成：40 项，无任何 paddle 包。
+- 测试：**1220 tests OK**（首次 16.7s，清理 tools 后复测 22.3s）；金标 rapid 8/8、题干相似度 1.000。
+- `tools/audit_screens.py --last 3 --report _build/audit_v4.txt`：93 张，EMPTY 36 / NOCORRECT 1 / 其余五项 0。
+  - NOCORRECT：`screenshots/20261209_090903/截图/003_091106.png`（判分页未取到「正确答案：X」）。
+  - EMPTY：`screenshots/20261210_101935/截图` 13 张、`screenshots/20261216_144809/截图` 23 张（审计只认选择/判分两态，无选项页/简答等页面会报 EMPTY）。
+  - 以上均为历史截图回放结果，不涉及本次发版改动，未阻塞发版。
+
+### 发版文件与同步
+- `config.py`：`APP_VERSION = "大扫除小助手 V4.0"`。
+- `tools/sync_release.py`：`SOURCE_FILES` 纳入 `models/rapid/*.onnx`（3 个），`RELEASE_ONLY` 加 `params.example.json`，`report_extra()` 按顶层名放行子目录。
+- `tools/snapshot.py`：排除一切 `.venv*` 目录（避免收进 `.venv-v3.4-backup`）。
+- 清理 `tools/`、`tests/` 中 S3 时期 paddle 字样（`bench_ocr.py` 只跑 rapid，`spike_ocr.py` 默认 rapid，`build_smoke.py` / `ocr_smoke.py` / `build.py` 注释清理，`test_bench_ocr.py` 改默认断言）。
+- 新建/重写：`release/大扫除小助手-source/params.example.json`、`README.md`（V4.0）、`CHANGELOG.md`（顶部 `## V4.0`）、`release/notes/v4.0.0.md`、`docs/V4_PLAN.md` S22 台账、快照 `_snapshots/v4-s22-essay-and-popup.zip`。
+- 删除 `release/大扫除小助手-source/core/ocr/paddle_engine.py` 与镜像仓 `core/ocr/paddle_engine.py`（`git rm`）。
+- `sync_release.py` 同步 45 文件、自检 0 问题；`--git-mirror` 镜像 57 个变化文件。
+
+### Git 与 GitHub Actions
+- 镜像仓 `feature/v4` 提交 `5d26791` 并推送。
+- `feature/v4` → `develop`（`a154395`）→ `main`（`08e80f1 Release v4.0.0`），推送。
+- 试跑：`gh workflow run build-exe.yml --ref main` → run [50211273897](https://github.com/lanlanmist/spring-cleaning-helper/actions/runs/50211273897) 成功（4m28s），步骤：依赖安装 / 1220 单测 / `build.py --windowed` / exe `--self-check` / 压缩 / artifact `exe-win64`（252,876,051 字节）。
+- 打 annotated tag `v4.0.0` 并推送 → 正式 run [50211984712](https://github.com/lanlanmist/spring-cleaning-helper/actions/runs/50211984712) 成功（3m32s），自动挂 Release 资产。
+- Release：[v4.0.0](https://github.com/lanlanmist/spring-cleaning-helper/releases/tag/v4.0.0)（Latest），notes 用 `release/notes/v4.0.0.md`。
+- 踩坑：GitHub Release 资产名会剥离非 ASCII 字符，首次上传的「大扫除小助手-v4.0.0-win64.zip」变成 `-v4.0.0-win64.zip`。已用 PATCH 资产名改为 `spring-cleaning-helper-v4.0.0-win64.zip`（254,519,994 字节，sha256 `b7c82e66c85ac600ee3109fa52284e8d0e862c74b4a564129e66992727519e46`）；workflow 资产名同步改为 ASCII（develop `62c8f7b` → main `e34c29c`）。
+- 注意：workflow 在 `v4.0.0` tag 上仍是旧的中文资产名版本（修复提交在其后），下一次 tag（如 v4.0.1）起生效；`v4.0.0` 的 zip 内目录名不受影响。
+- 待你确认：下载 Release zip 解压后双击 `大扫除小助手.exe` 能正常开窗口（云端已过 `--self-check`，但无头 runner 不做 GUI 冒烟）。
