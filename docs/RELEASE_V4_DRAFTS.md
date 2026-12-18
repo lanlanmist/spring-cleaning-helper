@@ -1,8 +1,9 @@
-# V4.0 发版文档草稿（待审阅，尚未套用到任何正式文件）
+# V4.0 发版文档草稿（已执行，2026-12-18 发布 v4.0.0）
 
 > 配套清单见 [RELEASE_V4_CHECKLIST.md](RELEASE_V4_CHECKLIST.md)。
 > 这里是可以直接复制/粘贴的文本草稿：版本号、依赖清单、README、CHANGELOG、Release Notes、sync_release 改动点、GitHub Actions workflow。
 > paddle 去留已拍板为方案 1（删 paddle），本文 §2、§4、§6、§7、§9 已按此口径更新；剩余待确认项见 §9。
+> 2026-12-18：已按本稿落盘并发布 v4.0.0，执行记录见清单 §7。实际落地的 workflow 把 zip 资产名改为 ASCII（`spring-cleaning-helper-$tag-win64.zip`），因为 GitHub Release 会剥离资产名中的非 ASCII 字符（zip 内目录仍是「大扫除小助手」）。
 
 ---
 
@@ -392,7 +393,8 @@ jobs:
         shell: pwsh
         run: |
           $tag = if ($env:GITHUB_REF -like "refs/tags/*") { $env:GITHUB_REF -replace "^refs/tags/", "" } else { "manual" }
-          $zip = "大扫除小助手-$tag-win64.zip"
+          # GitHub Release 资产名只保留 ASCII（非 ASCII 字符会被剥离），zip 内目录仍是「大扫除小助手」
+          $zip = "spring-cleaning-helper-$tag-win64.zip"
           $sevenZip = "C:\Program Files\7-Zip\7z.exe"
           if (Test-Path $sevenZip) {
             7z a -tzip -mx=5 $zip "_build\dist\大扫除小助手"
@@ -431,4 +433,4 @@ jobs:
 1. ~~paddle 去留~~：**已拍板方案 1（删 paddle）**，代码 / 测试 / `requirements.txt` 已落盘，全量 1220 tests OK；本文 §2、§4、§6 已按此口径更新。
 2. ~~README 草稿里的措辞~~：已按方案 1 改为「已移除 PaddleOCR，旧配置自动回落 rapid」。
 3. **Release Notes 语言/详略**：现按 `v3.4.0.md` 格式（中文 Highlights + 英文折叠 + 详细清单）。
-4. **Actions 是否启用**，以及是否要我把 `sync_release.py` 改动、`params.example.json`、`.github/workflows/build-exe.yml` 实际落盘（本轮按要求只出文档，未动这些文件）。
+4. ~~Actions 是否启用，以及是否要我把 `sync_release.py` 改动、`params.example.json`、`.github/workflows/build-exe.yml` 实际落盘~~：**已启用并落盘（2026-12-18）**。`sync_release.py` 已纳入 `models/rapid/*.onnx` 与 `params.example.json` 并同步；workflow 在镜像仓 `main` 分支，`workflow_dispatch` 试跑（run 50211273897）成功，推 tag `v4.0.0` 的正式构建（run 50211984712）成功，Release 资产 `spring-cleaning-helper-v4.0.0-win64.zip`（254,519,994 字节，sha256 `b7c82e66…7519e46`）。
