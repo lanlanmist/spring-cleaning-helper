@@ -1,12 +1,15 @@
 # 直接依赖（本项目代码实际 import 的包），版本为开发验证环境
-# V3.3：OCR 引擎改为懒加载 + 后台预热（新增 ocr_engine.py），未新增或升级任何第三方包
-# V3.2：新增能力（文件日志 / 参数原子写 / 线程参数快照）只用到标准库
-#       logging、dataclasses、threading，未新增或升级任何第三方包
-paddleocr==2.6.1.2
-paddlepaddle==2.6.2
+# V4.0：OCR 只用 RapidOCR（rapidocr-onnxruntime + onnxruntime）；
+#       PaddleOCR 无法打包成 exe，已移除（旧 params 里的 paddle 自动回落 rapid）
+# V4 S5：Qt/QML 外壳；装的是带 Addons 的完整包（内置浏览器要其中的 Qt WebEngine）
+# V4 S2：判分导出 xlsx 用 openpyxl
+# AI 外部窗口模式仍需 mss / pyautogui / pyperclip（core/aibridge.py、core/codeblock.py）
+rapidocr-onnxruntime==1.4.4
+onnxruntime==1.19.2
 numpy==1.23.5
 Pillow==11.3.0
 mss==10.1.0
 pyautogui==0.9.54
 pyperclip==1.11.0
-keyboard==0.13.5    # 可选：全局 Esc 紧急停止
+openpyxl==3.1.5     # 判分结果导出 xlsx
+PySide6==6.8.3      # V4 S5：Qt/QML 外壳；含 Qt WebEngine（内置浏览器）

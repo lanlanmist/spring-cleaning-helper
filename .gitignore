@@ -28,6 +28,6 @@ build_log.txt
 
 # 调试素材
 screenPNG/
-_*.py
-_*.npy
-_*.png
+/_*.py
+/_*.npy
+/_*.png
