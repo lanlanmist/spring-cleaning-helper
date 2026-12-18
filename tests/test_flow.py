@@ -433,7 +433,7 @@ class SubjectTest(unittest.TestCase):
     def test_list_is_announced_at_start(self):
         flow, spine, _device = build_flow(start=3, config=S11_CFG)
         flow._log_subjects()
-        self.assertIn("超能模式：只刷 [科技法规]、[研发陪练](LINUX|JAVA)。",
+        self.assertIn("超能模式：选择题只刷 [科技法规]、[研发陪练](LINUX|JAVA)。",
                       spine.logs.text())
 
     def test_unknown_subject_ends_with_a_summary(self):
@@ -443,6 +443,109 @@ class SubjectTest(unittest.TestCase):
         self.assertIsNone(frame)
         self.assertEqual([], lines)
         self.assertIn("没有要刷的科目了", spine.logs.text())
+
+
+class EssaySubjectTest(unittest.TestCase):
+    """S22：选择题与简答题两张清单。
+
+    简答题卡点进去是聊天页（没有题型标签、没有 `1/5`），所以两件事必须成立：
+    排队时排在选择题之后，且只有 `essay_ready`（CDP + 内置浏览器都接上）才排。
+    """
+
+    def make(self, config=None):
+        flow, spine, device = build_flow(config=config or ESSAY_CFG)
+        return flow, spine, device
+
+    def test_choice_rules_run_before_essay(self):
+        flow, _spine, _dev = self.make()
+        flow.essay_ready = True
+        picked = flow._choose([essay_card(), essay_card("科技法规")])
+        self.assertEqual("科技法规", picked.title)
+        self.assertFalse(picked.essay)
+
+    def test_essay_is_picked_once_the_choice_subjects_are_spent(self):
+        flow, _spine, _dev = self.make()
+        flow.essay_ready = True
+        flow.spent.add("科技法规")
+        picked = flow._choose([essay_card(), essay_card("科技法规")])
+        self.assertEqual("风险传导", picked.title)
+        self.assertTrue(picked.essay)
+
+    def test_essay_rules_are_ignored_when_nothing_is_wired(self):
+        """没接上 CDP / 内置浏览器：宁可一道简答都不答，也不进错页面。"""
+        flow, _spine, _dev = self.make(
+            dict(CFG, subjects="", essay_subjects="[风险传导]"))
+        flow.essay_ready = False
+        self.assertIsNone(flow._choose([essay_card()]))
+
+    def test_essay_card_turns_the_flow_into_essay_mode(self):
+        flow, _spine, _dev = self.make()
+        flow.essay_ready = True
+        flow.spent.add("科技法规")
+        card = flow._choose([essay_card(target=30)])
+        flow._begin(card)
+        self.assertTrue(flow.essay_active)
+        self.assertEqual(sm.auto_limit(30, 0), flow.budget)
+
+    def test_choice_card_keeps_essay_mode_off(self):
+        flow, _spine, _dev = self.make()
+        flow.essay_ready = True
+        flow._begin(flow._choose([essay_card("科技法规")]))
+        self.assertFalse(flow.essay_active)
+
+    def test_default_essay_list_is_risk_transmission(self):
+        flow, _spine, _dev = self.make(dict(CFG))
+        self.assertEqual("[风险传导]", flow.essay_text)
+        self.assertEqual(["风险传导"], [rule.name for rule in flow.essay_rules])
+
+    def test_chat_page_only_counts_as_inside_for_essay_subjects(self):
+        flow, _spine, _dev = self.make()
+        lines = [(bx(600, 2900, 900, 2960), "按住说话")]
+        flow.subject_essay = True
+        self.assertTrue(flow._still_in_quiz(lines))
+        flow.subject_essay = False
+        self.assertFalse(flow._still_in_quiz(lines))
+
+    def test_entering_an_essay_card_skips_the_quiz_page_check(self):
+        chat = [(bx(300, 120, 800, 180), "风险传导陪练"),
+                (bx(60, 700, 900, 760), "[题目]：请说明风险传导的路径"),
+                (bx(600, 2900, 900, 2960), "按住说话")]
+        flow, spine, _dev = self.make()
+        flow.essay_ready = True
+        flow.spent.add("科技法规")
+        flow.dashboard = FakeDashboard([essay_card(target=20)], chat)
+        frame, lines = flow._enter_next(None)
+        self.assertIsNone(frame)
+        self.assertEqual(chat, lines)
+        self.assertTrue(flow.essay_active)
+        self.assertEqual([("风险传导", True)], flow.dashboard.entered)
+        self.assertEqual(sm.auto_limit(20, 0), flow.budget)
+        self.assertIn("进入简答题", spine.logs.text())
+
+
+def essay_card(title="风险传导", target=10, practiced=0, group=""):
+    return sm.Card(title=title, y=1000.0, action=(900.0, 1000.0),
+                   target=target, practiced=practiced, group=group)
+
+
+# 两张清单：选择题只刷科技法规，简答题只有风险传导
+ESSAY_CFG = dict(CFG, subjects="[科技法规]", essay_subjects="[风险传导]")
+
+
+class FakeDashboard(object):
+    """只回答两件事：挑哪张卡、点进去看到哪一屏（简答测试不碰真截图）。"""
+
+    def __init__(self, cards, lines):
+        self.cards = cards
+        self.lines = lines
+        self.entered = []
+
+    def locate(self, choose):
+        return choose(self.cards), None, self.lines
+
+    def enter(self, card, expect_essay=False):
+        self.entered.append((card.label(), bool(expect_essay)))
+        return None, self.lines
 
 
 class DirtyGroupTest(unittest.TestCase):

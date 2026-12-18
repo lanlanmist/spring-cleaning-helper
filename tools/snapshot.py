@@ -29,11 +29,17 @@ SNAP_DIR = os.path.join(ROOT, "_snapshots")
 # 不参与快照的目录（按顶层名匹配，大小写不敏感）
 # models/ 是 15MB 的 onnx 二进制（可从 rapidocr wheel 重新拷出），_build/ 是 PyInstaller
 # 中间产物与 86MB 的 onefile exe；两者都不能进快照，否则每步备份都在背几十 MB 包袱。
+# 任何 .venv*（含改名留档的旧环境 .venv-v3.4-backup）也一律排除。
 EXCLUDE_DIRS = {".venv", "adb", "release", "screenshots", "screenpng", "logs",
                 "__pycache__", ".idea", ".qoder", "_snapshots", ".git",
                 "node_modules", "models", "_build", "dist", "build"}
 # 不参与快照的文件后缀
 EXCLUDE_SUFFIX = (".pyc", ".pyo", ".zip", ".log")
+
+
+def _skip_dir(name):
+    low = name.lower()
+    return low in EXCLUDE_DIRS or low.startswith(".venv")
 
 
 def read_version():
@@ -49,7 +55,7 @@ def read_version():
 def iter_files():
     """按稳定顺序产出 (绝对路径, 包内相对路径)。"""
     for base, dirs, files in os.walk(ROOT):
-        dirs[:] = sorted(d for d in dirs if d.lower() not in EXCLUDE_DIRS)
+        dirs[:] = sorted(d for d in dirs if not _skip_dir(d))
         for name in sorted(files):
             if name.lower().endswith(EXCLUDE_SUFFIX):
                 continue

@@ -59,3 +59,6 @@ class RunConfig:
     # 答题数量上限开关（S10）：False 表示上限交给超能模式的识别结果
     # （`SupermodeFlow.auto_limit()`）；True 时按 `question_limit` 手动值。
     question_limit_enabled: bool = True
+    # 简答题的 prompt（S22）：与选择题那串“只给字母”的指令分开存，
+    # 空串时答案来源会退回 `config.DEFAULT_ESSAY_PROMPT`
+    essay_prompt: str = ""

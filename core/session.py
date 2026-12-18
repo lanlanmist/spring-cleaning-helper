@@ -51,6 +51,13 @@ S8 起多了**断线自愈**：截图失败不再一律算“这一轮失败”�
 `Reconnector` 按 2s / 15s 的节奏问与重连，超过 `reconnect_timeout_min`
 才真停；回来就重建 CDP 通道，**当前题的现场原样保留**（`answer_ctx` 不动，
 已发的答案与已点的字母都不重来）。
+
+S22 起多了**简答题**：编排的当前科目是简答时（`flow.essay_active`），这一轮
+不进“截图 → OCR 判态”那套，而是交给 `core/essay.EssayRunner` 走 CDP：
+等题干加载完 → 切文字模式 → 写答案 → 发送 → 等解析 → 点下一题。答案来源
+是注入的 `essay_answerer(question) -> str`（内置浏览器给的一段文字）。题数
+照 choice 那套算：答完一题 `stats["answered"] += 1`，到科目的自动上限就
+`flow.next_subject()`。
 """
 
 import os
@@ -68,6 +75,7 @@ from config import (AI_ANSWER_MAX_MISS, AUTO_CLICK_RESPONSE_MS,
                     WORD_FINISH, WORD_LOADING)
 from core import cdp as cdp_channel
 from core import codeblock
+from core import essay as essay_mod
 from core import state as page_state
 from core.device import Device
 from core.exporter import split_question
@@ -165,7 +173,7 @@ class Session:
                  exporter=None, shot_saver=None, ready=None,
                  run_dir=None, shot_dir=None, clipboard=None,
                  clipboard_write=None, flow=None, cdp=None,
-                 reconnector=None):
+                 reconnector=None, essay_answerer=None):
         self.cfg = config
         self.hooks = hooks if hooks is not None else NULL_HOOKS
         self.vision = Vision(hooks=self.hooks, ocr=ocr)
@@ -201,6 +209,11 @@ class Session:
         # CDP 取题（S7.8）：None = 只走 OCR；外壳按 `supermode.data_source`
         # 决定注不注入。它只替换“题干与选项从哪来”，判态与判分仍走 OCR。
         self.cdp = cdp
+        # 简答题（S22）：文本答案来源与 CDP 问答驱动。两者都在时，编排一旦
+        # 把当前科目切到简答，这一轮就不走 OCR 状态机
+        self.essay_answerer = essay_answerer
+        self._essay = None
+        self._essay_miss = 0
         # 断线自愈（S8）：注入的优先（测试用）；None 则第一次掉线时按
         # `cfg.reconnect_timeout_min` 现造一个，造好就一直复用
         self._given_reconnector = reconnector
@@ -267,7 +280,12 @@ class Session:
         return self.stats["answered"]
 
     def run_once(self):
-        """执行一轮：截图 + OCR 判态并处理。返回 True 表示本轮成功。"""
+        """执行一轮：简答题交给 CDP 问答，其余截图 + OCR 判态并处理。
+
+        返回 True 表示本轮成功。
+        """
+        if self._essay_active():
+            return self._essay_round()
         pending, self._pending = self._pending, None
         if pending is not None:
             # 编排刚交回来的一屏（S7.6）：不再重复截图与 OCR
@@ -406,6 +424,7 @@ class Session:
     # ==================================================================
     def _enter_supermode(self):
         """`run()` 开头走一遍编排；成功则把那一屏排给第一轮。"""
+        self._prepare_essay()
         frame, lines = self.flow.open()
         if frame is None and getattr(self.device, "offline", False):
             # 掉线（S8）：不是“进不去”，等设备回来再进一次
@@ -480,6 +499,82 @@ class Session:
             return False
         return self._supermode_turn("本题取不到答案，退出去重进一次换题",
                                     skip=True)
+
+    # ==================================================================
+    # 简答题（S22）：CDP 问答，不经 OCR 状态机
+    # ==================================================================
+    def _prepare_essay(self):
+        """起跑前告诉编排：这次简答题能不能刷（要 CDP + 文本答案来源）。"""
+        if self.flow is None or not hasattr(self.flow, "essay_ready"):
+            return
+        ready = self.cdp is not None and self.essay_answerer is not None
+        self.flow.essay_ready = ready
+        if ready or not (getattr(self.flow, "essay_rules", None) or []):
+            return
+        missing = "CDP 取题通道" if self.cdp is None else "内置浏览器答案来源"
+        self._log(f"简答题需要「{missing}」，这次没接上，简答题科目本轮不刷。")
+
+    def _essay_active(self):
+        """当前科目是不是简答题（编排在 `_begin` 里按卡的类型置位）。"""
+        return bool(self.flow is not None
+                    and getattr(self.flow, "essay_active", False))
+
+    def _essay_round(self):
+        """答一道简答题：等题 → 切文字 → 写答案 → 发送 → 等解析 → 下一题。"""
+        if self.cdp is None or self.essay_answerer is None:
+            self._log("简答题缺少 CDP 或答案来源，本轮不答。")
+            return False
+        self._pending = None          # 这一屏由 CDP 读，不再交给 OCR
+        self._set_state(STATE_QUESTION)
+        if getattr(self.cfg, "save_questions", False):
+            self._shot(SHOT_QUESTION, self.device.screencap())
+        got = self._essay_runner().run_one()
+        if got is None:
+            self._essay_miss += 1
+            if self._essay_miss >= AI_ANSWER_MAX_MISS:
+                self._essay_miss = 0
+                return self._supermode_skip_subject()
+            return False
+        self._essay_miss = 0
+        question, answer = got
+        self.stats["answered"] += 1
+        self._emit_stats()
+        self._record_essay(question, answer)
+        if getattr(self.cfg, "save_shots", False):
+            self._shot(SHOT_RESULT, self.device.screencap())
+        self._log("简答题已作答（本次共 %d 题）：%s"
+                  % (self.stats["answered"], answer[:40]))
+        return True
+
+    def _essay_runner(self):
+        """简答驱动建一次就复用：`_answered` 要在题与题之间记着。"""
+        if self._essay is None:
+            self._essay = essay_mod.EssayRunner(
+                self.cdp, self.essay_answerer,
+                log=self._log, sleep=self._wait,
+                # 时钟与 Session 共用一个：产品里都是 time.monotonic，测试里
+                # 是假时钟——不然“等题干超时”那条路会真等满 60s
+                clock=self._clock,
+                should_stop=self.stop_event.is_set)
+        return self._essay
+
+    def _record_essay(self, question, answer):
+        """简答题记录：题型写“简答题”，答案放进 `answer`（页面不给官方答案）。"""
+        if self.exporter is None:
+            return
+        record = {
+            "index": self.stats["answered"],
+            "time": time.strftime("%H:%M:%S"),
+            "qtype": "简答题",
+            "question": question,
+            "options": {},
+            "correct": "",
+            "answer": answer,
+        }
+        try:
+            self.exporter.add(record)
+        except Exception as e:      # 导出失败绝不影响答题
+            self._log(f"简答题记录写入失败：{e}")
 
     # ==================================================================
     # 各状态分支

@@ -390,6 +390,20 @@ class ReadTest(unittest.TestCase):
         cdp, _adb, _made, _logs = build()
         self.assertEqual(cdp.evaluate("1+1"), "ok")
 
+    def test_evaluate_does_not_log_every_read(self):
+        """S22：简答题 0.4s 轮询一次，每次都记一行会把日志刷满。"""
+        cdp, _adb, _made, logs = build()
+        for _ in range(5):
+            self.assertEqual(cdp.evaluate("1+1"), "ok")
+        self.assertNotIn("CDP 读表达式", logs.text())
+
+    def test_evaluate_failure_still_logs(self):
+        """静默的是“成功那行”，断连重连照旧要说一声。"""
+        cdp, _adb, _made, logs = build(
+            ws_errors=[cdp_mod.CdpError("对端关闭了 CDP 连接")])
+        self.assertEqual(cdp.evaluate("1+1"), "ok")
+        self.assertIn("重连一次", logs.text())
+
 
 class NormalizeQuizTest(unittest.TestCase):
     """DOM 里的两处脏数据：题干带 `[题目：]`、选项文字带重复字母。"""

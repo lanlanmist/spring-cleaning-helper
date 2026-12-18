@@ -14,7 +14,7 @@ TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load_bench():
-    """按文件路径加载，避免把 tools 目录塞进 sys.path（会和 paddleocr 的 tools 抢名字）。"""
+    """按文件路径加载，避免把 tools 目录塞进 sys.path（会和第三方包自带的同名子包抢名字）。"""
     spec = importlib.util.spec_from_file_location(
         "_test_bench_ocr", os.path.join(TOOLS, "bench_ocr.py"))
     module = importlib.util.module_from_spec(spec)
@@ -70,9 +70,10 @@ class DiffLinesTest(unittest.TestCase):
 
 
 class PlanTest(unittest.TestCase):
-    def test_default_pair(self):
-        self.assertEqual(bench.plan("paddle,rapid", ""),
-                         [("paddle", "paddle", {}), ("rapid", "rapid", {})])
+    def test_default_and_multi_engines(self):
+        self.assertEqual(bench.plan("rapid", ""), [("rapid", "rapid", {})])
+        self.assertEqual(bench.plan("rapid,rapid", ""),
+                         [("rapid", "rapid", {}), ("rapid", "rapid", {})])
 
     def test_limits_become_rapid_labels(self):
         self.assertEqual(bench.plan("rapid", "640, 576"),

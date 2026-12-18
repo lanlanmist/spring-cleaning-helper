@@ -5,15 +5,6 @@ import sys
 # V4 S5.5b 删掉 Tk 后这里不再调 SetProcessDPIAware：Qt 自己会设 per-monitor v2，
 # 先调旧 API 反而让它的 SetProcessDpiAwarenessContext 失败并刷警告。
 
-# --- 屏蔽 Paddle 杂讯（必须在 import paddleocr 之前设置才生效） ---
-# paddleocr 的导入与模型加载已移到 ocr_engine.get_ocr()（懒加载），
-# 但环境变量仍需在这里、早于任何 paddleocr 导入就设好
-os.environ.update({
-    "FLAGS_use_onednn": "0",
-    "FLAGS_enable_pir_api": "0",
-    "PADDLE_DISABLE_PIR": "1",
-})
-
 # --- 基础目录：PyInstaller 冻结后锚定 exe 所在目录，源码运行时为项目目录 ---
 if getattr(sys, "frozen", False):
     BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
@@ -21,13 +12,11 @@ else:
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # --- 全局常量 ---
-APP_VERSION = "大扫除小助手 V3.4"
+APP_VERSION = "大扫除小助手 V4.0"
 PARAMS_FILE = os.path.join(BASE_DIR, "params.json")
 ADB_DIR = os.path.join(BASE_DIR, "adb")
 SHOT_DIR = os.path.join(BASE_DIR, "screenshots")
 LOG_DIR = os.path.join(BASE_DIR, "logs")
-# 内置 OCR 模型目录（随 exe 发布，避免目标机器联网下载）；不存在则走默认缓存
-MODEL_DIR = os.path.join(BASE_DIR, "paddle_models")
 
 # 状态机关键词（按优先级判定）
 WORD_GROUP_END = "再来一组"   # 一组做完的结果页
@@ -42,6 +31,10 @@ WORD_LOADING = "加载中"        # 判分页刚出现时残留的加载提示�
 
 # 默认参数（毫秒）
 DEFAULT_PROMPT = "请给出这道题的答案。只给出选项，不用给出解析。不需要给出任何分析过程，只给出答案选项。如果单选，给出一个大写字母选项；如果多选，选项间用逗号隔开：\n"
+# 简答题（S22）：题干问的是“这个风险该怎么防”，要的是一段 50 字内的中文。
+# 不能沿用上面那串“只给字母”的指令——真机上那样问只会回一个字母，得 10 分。
+DEFAULT_ESSAY_PROMPT = ("这是简答题，请直接用不超过50个字作答：只输出答案本身，"
+                        "不要解释、不要分点、不要写“答：”。\n题目：")
 DEFAULT_AI_WAIT_MS = 10000     # 等待外部 AI 作答
 DEFAULT_CLICK_RESPONSE_MS = 2000  # 点击按钮后等待页面响应
 DEFAULT_STEP_MS = 300          # 操作间微延迟

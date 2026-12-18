@@ -15,7 +15,7 @@ TOOLS = os.path.join(ROOT, "tools")
 
 
 def load_audit():
-    """按文件路径加载，避免把 tools 目录塞进 sys.path（会和 paddleocr 的 tools 抢名字）。"""
+    """按文件路径加载，避免把 tools 目录塞进 sys.path（会和第三方包自带的同名子包抢名字）。"""
     spec = importlib.util.spec_from_file_location(
         "_test_audit_screens", os.path.join(TOOLS, "audit_screens.py"))
     module = importlib.util.module_from_spec(spec)

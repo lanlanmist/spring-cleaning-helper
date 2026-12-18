@@ -45,7 +45,7 @@ from app_state import (STATE_GROUP_END, STATE_PAUSED_OFFLINE, STATE_QUESTION,
                        STATE_RECONNECTING, STATE_RESULT, STATE_SUBMITTED,
                        STATE_UNKNOWN, RunConfig)
 from core.aibridge import AiAnswerSource, AiBridge
-from core.answer.source import BrowserAnswerSource
+from core.answer.source import BrowserAnswerSource, EssayAnswerSource
 from core.app import RunWorkspace, build_session
 from core.flow import SupermodeFlow
 from core.hooks import LogHooks, SessionHooks
@@ -589,9 +589,16 @@ class AutomationModel(QObject):
         cfg = self._cfg
         hooks = AutomationHooks(self)
         workspace = self._workspace
+        essay_answerer = None
         if self._run_mode == MODE_BROWSER:
             # 内置浏览器那条：不截图、不 OCR AI 窗口，只有发题 / 盯页面 / 读回复
             answerer = BrowserAnswerSource(
+                self._browser, cfg, hooks=LogHooks(self._note),
+                sleep=self._stop.wait, should_stop=self._stop.is_set,
+                fatal=self._fatal_stop)
+            # 简答题（S22）：同一个浏览器，答案要的是一段文字；外部 AI 窗口
+            # 那条只有 OCR 选项字母，做不了简答，所以只在这里造
+            essay_answerer = EssayAnswerSource(
                 self._browser, cfg, hooks=LogHooks(self._note),
                 sleep=self._stop.wait, should_stop=self._stop.is_set,
                 fatal=self._fatal_stop)
@@ -611,7 +618,8 @@ class AutomationModel(QObject):
             workspace=workspace, stop_event=self._stop,
             ready=self._wait_ocr_ready,
             flow_factory=(self._make_flow if cfg.supermode.get("enabled")
-                          else None))
+                          else None),
+            essay_answerer=essay_answerer)
 
     def _make_flow(self, device):
         """超能模式的编排：把**同一个**设备交给 Spine，Session 那边只认动作。
@@ -662,12 +670,14 @@ class AutomationModel(QObject):
             return bool(value)
 
         prompt = getattr(p, "prompt", "") if p is not None else ""
+        essay_prompt = (getattr(p, "essayPrompt", "") if p is not None else "")
         supermode = {}
         if p is not None and hasattr(p, "supermode_config"):
             # 超能模式段：整段快照（工作线程不再回头读模型）
             supermode = dict(p.supermode_config() or {})
         return RunConfig(
             prompt=(prompt or "").strip(),
+            essay_prompt=(essay_prompt or "").strip(),
             ai_wait_ms=number("aiWait", config.DEFAULT_AI_WAIT_MS),
             click_response_ms=number("clickResponse",
                                      config.DEFAULT_CLICK_RESPONSE_MS),

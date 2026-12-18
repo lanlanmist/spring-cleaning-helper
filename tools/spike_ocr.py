@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""S3 探针：同一批真图分别跑 Paddle 与 RapidOCR，落 JSON 供对比。
+"""S3 探针：同一批真图跑 RapidOCR，落 JSON 供对比（历史留档工具）。
 
-用途：换引擎前先量「加载耗时 / 逐图耗时 / 判分页答案是否一致 / 答题页选项是否一致」，
-结论记录在 `docs/S3_OCR_SPIKE.md`。S3 3.0b 补答题页金标、3.3 出正式 bench 时继续复用。
+用途：量「加载耗时 / 逐图耗时 / 判分页答案 / 答题页选项是否一致」，
+结论记录在 `docs/S3_OCR_SPIKE.md`。V4.0 移除 Paddle 后实际只跑 RapidOCR。
 
 用法（在项目根目录）：
-    python tools/spike_ocr.py paddle              # 走产品同一条 core.ocr 路径，测试探针口径
+    python tools/spike_ocr.py                     # 默认 rapid、1 倍缩放、带方向分类
     python tools/spike_ocr.py rapid 1             # RapidOCR，1 倍缩放，带方向分类
     python tools/spike_ocr.py rapid 1 ncls        # 关掉方向分类（默认候选）
 
@@ -66,7 +66,7 @@ def analyze(lines, frame_h, frame_w):
 
 
 def main():
-    which = sys.argv[1] if len(sys.argv) > 1 else "paddle"
+    which = sys.argv[1] if len(sys.argv) > 1 else "rapid"
     upscale = float(sys.argv[2]) if len(sys.argv) > 2 else 1
     use_cls = not (len(sys.argv) > 3 and sys.argv[3] == "ncls")
     start = time.perf_counter()

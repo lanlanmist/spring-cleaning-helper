@@ -307,9 +307,8 @@ class FourPagesTest(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_quiz_prompt_two_way(self):
         page = self.open_page("quiz")
-        areas = self.children_of(page, "TextArea")
-        self.assertEqual(len(areas), 1)
-        area = areas[0]
+        area = page.findChild(QObject, "promptArea")
+        self.assertIsNotNone(area, "QuizPage 应有 objectName=promptArea（选择题指令）")
         self.assertEqual(area.property("text"), self.models.params.prompt)
 
         # 控件 → 模型（QML 的 onTextChanged 写回）
@@ -322,6 +321,29 @@ class FourPagesTest(unittest.TestCase):
         self.models.params.prompt = "只回数字"
         self.app.processEvents()
         self.assertEqual(area.property("text"), "只回数字")
+
+    def test_quiz_essay_prompt_two_way(self):
+        """S22：简答题指令单独一栏，与选择题那栏各写各的。"""
+        page = self.open_page("quiz")
+        area = page.findChild(QObject, "essayPromptArea")
+        self.assertIsNotNone(area,
+                             "QuizPage 应有 objectName=essayPromptArea（简答题指令）")
+        params = self.models.params
+        before = params.essayPrompt
+        self.addCleanup(setattr, params, "essayPrompt", before)
+        self.assertEqual(area.property("text"), params.essayPrompt)
+
+        # 控件 → 模型：只动简答那一串，选择题那串不受影响
+        choice_before = params.prompt
+        area.setProperty("text", "这是简答题，50 字内作答")
+        self.app.processEvents()
+        self.assertEqual(params.essayPrompt, "这是简答题，50 字内作答")
+        self.assertEqual(params.prompt, choice_before)
+
+        # 模型 → 控件（essayPromptChanged → pull）
+        params.essayPrompt = "这是简答题，40 字内作答"
+        self.app.processEvents()
+        self.assertEqual(area.property("text"), "这是简答题，40 字内作答")
 
     def test_quiz_subjects_field_two_way(self):
         """S11：刷题清单文本框 —— 默认值回填、敲键写回、模型改动再回填。"""
@@ -345,6 +367,31 @@ class FourPagesTest(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(field.property("text"),
                          params.supermodeSubjectsDefault)
+
+    def test_quiz_essay_subjects_field_two_way(self):
+        """S22：「刷题科目」分成两行——简答那一行同样双向绑定。"""
+        page = self.open_page("quiz")
+        field = page.findChild(QObject, "quizEssaySubjectsField")
+        self.assertIsNotNone(field,
+                             "QuizPage 应有 objectName=quizEssaySubjectsField")
+        self.assertIsNotNone(page.findChild(QObject, "quizEssaySubjectsDefault"),
+                             "简答那一行也要有一颗「恢复默认」")
+        params = self.models.params
+        self.addCleanup(setattr, params, "supermodeEssaySubjects",
+                        params.supermodeEssaySubjectsDefault)
+        self.assertEqual(field.property("text"), params.supermodeEssaySubjects)
+
+        field.setProperty("text", "[风险传导]")
+        self.app.processEvents()
+        self.assertEqual(params.supermodeEssaySubjects, "[风险传导]")
+        self.assertEqual(params.supermodeSubjects,
+                         params.supermodeSubjectsDefault,
+                         "改简答那一行不该动到选择题那一行")
+
+        params.supermodeEssaySubjects = params.supermodeEssaySubjectsDefault
+        self.app.processEvents()
+        self.assertEqual(field.property("text"),
+                         params.supermodeEssaySubjectsDefault)
 
     def test_quiz_run_buttons_are_wired(self):
         """S5.5：启动 / 停止 / 一键标定 / 四个单点按钮全部接在 Automation 上。"""

@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """把 tools/ocr_smoke.py 打成 onefile exe，并在干净目录里跑一遍。
 
-这是 S3 3.4 的打包实验入口：V3 时期放弃 PyInstaller 是 paddle 时代的结论
-（`--collect-all Cython/skimage/imgaug`、`--hidden-import pyclipper/shapely/lmdb/...`
-一路补到模型加载仍失败），换 RapidOCR 后依赖面只剩 onnxruntime + 3 个 onnx，
-所以重新验证。判定标准是「干净目录双击能出文本」，不是「构建成功」。
+这是 S3 3.4 的打包实验入口：V3 时期放弃 PyInstaller 的结论针对的是旧 OCR 引擎
+（依赖面庞大、`--collect-all`/`--hidden-import` 一路补到模型加载仍失败），换 RapidOCR
+后依赖面只剩 onnxruntime + 3 个 onnx，所以重新验证。判定标准是「干净目录双击能出文本」，
+不是「构建成功」。
 
 用法（项目根目录）：
     python tools/build_smoke.py              # 产品形态：模型与样图一起打进 exe
@@ -42,7 +42,7 @@ ASSET = os.path.join(ROOT, "screenshots", "20261124_141353", "截图", "001_1414
 MODEL_FILES = ("ch_PP-OCRv4_det_infer.onnx",
                "ch_PP-OCRv4_rec_infer.onnx",
                "ch_ppocr_mobile_v2.0_cls_infer.onnx")
-# 这些模块与 rapid 链路无关，留着只会让 exe 变胖（paddle 的 DLL 尤其巨大）
+# 这些模块与 rapid 链路无关，留着只会让 exe 变胖（旧 OCR 引擎的 DLL 尤其巨大，V4.0 已移除）
 EXCLUDES = ("paddle", "paddleocr", "paddlepaddle", "torch", "matplotlib",
             "pandas", "scipy", "PySide6", "PyQt5", "tkinter", "IPython")
 

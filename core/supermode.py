@@ -292,6 +292,7 @@ class Card(object):
     group: str = ""
     inferred: bool = False          # 目标格没读到、按完成率反推出来的（S19）
     aggregate: bool = False         # 数字只拿到「大科目」汇总（科目维度，不能反推）
+    essay: bool = False             # S22：这张卡是简答题（聊天页，CDP 驱动）
 
     @property
     def headroom(self):
@@ -729,6 +730,27 @@ def quiz_page(lines):
     return kind, index, total
 
 
+# 简答陪练聊天页的 OCR 特征（S22）：底部是「按住说话」（语音模式），解析完
+# 右下角是「下一题」。两个都有才算——只认「下一题」会把选择题判分页也算进来，
+# 只认「陪练」会在任务列表（卡片名就叫风险传导陪练）上误判。
+ESSAY_VOICE_WORD = "按住说话"
+ESSAY_TITLE_WORD = "陪练"
+ESSAY_NEXT_WORD = "下一题"
+
+
+def essay_page(lines):
+    """这一屏是不是简答陪练聊天页（OCR 判据，只给“退出去没”兜底用）。
+
+    简答题真正的状态判定走 CDP（`core/essay.py`）；这里只回答一件事：
+    按返回之后还赖在聊天页上吗。判据宽一点没关系——多退一次总比停在
+    聊天页上被当成“没有任务卡了”收工强。
+    """
+    texts = " ".join(text for _box, text in lines or ())
+    if ESSAY_VOICE_WORD in texts:
+        return True
+    return ESSAY_TITLE_WORD in texts and ESSAY_NEXT_WORD in texts
+
+
 # ======================================================================
 # 页面稳定性（dHash）
 # ======================================================================
@@ -879,8 +901,9 @@ def _step_entries(raw):
 def normalize_config(raw):
     """`params.supermode` 归一化：**管到的键**填全，没管的键原样留着。
 
-    只碰 `enabled` / `package` / `steps` / `data_source` / `subjects` 五个键；
-    `expand_depth`、`max_refresh` 之类留给 S7.6，手改过的值不许被这里抹掉。
+    只碰 `enabled` / `package` / `steps` / `data_source` / `subjects` /
+    `essay_subjects` 六个键；`expand_depth`、`max_refresh` 之类留给 S7.6，
+    手改过的值不许被这里抹掉。
 
     缺省即“开着、走 CDP、包名用默认那个”（S10 按用户要求改的口径）：
     超能模式是主用法，默认关掉等于每台机器第一次跑都要先去答题页打开一次。
@@ -897,6 +920,8 @@ def normalize_config(raw):
     source = str(data.get("data_source") or "").strip().lower()
     out["data_source"] = source if source in DATA_SOURCES else DEFAULT_SOURCE
     out["subjects"] = _subjects_text(data.get("subjects"))
+    # 简答题清单（S22）：与选择题同一套写法，缺省 `[风险传导]`
+    out["essay_subjects"] = _essay_subjects_text(data.get("essay_subjects"))
     return out
 
 
@@ -910,6 +935,15 @@ def _subjects_text(value):
         return subjects.DEFAULT_TEXT
     if not isinstance(value, str):
         return subjects.DEFAULT_TEXT
+    return value.strip()
+
+
+def _essay_subjects_text(value):
+    """简答题清单（S22）：缺省 `[风险传导]`；显式空串保留（= 不刷简答题）。"""
+    if value is None:
+        return subjects.DEFAULT_ESSAY_TEXT
+    if not isinstance(value, str):
+        return subjects.DEFAULT_ESSAY_TEXT
     return value.strip()
 
 

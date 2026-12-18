@@ -44,6 +44,10 @@ SOURCE_FILES = (
     "requirements.txt",
     "requirements-full.txt",
     "LICENSE",
+    # OCR 模型：随发布与镜像入仓（共 ~16MB），GitHub Actions 云构建需要它们
+    "models/rapid/ch_PP-OCRv4_det_infer.onnx",
+    "models/rapid/ch_PP-OCRv4_rec_infer.onnx",
+    "models/rapid/ch_ppocr_mobile_v2.0_cls_infer.onnx",
 )
 # 参与发布的包目录（新增包必须加到这里），按 SYNC_EXTS 递归同步
 # ui/ 于 V4 S5.1 纳入：里面的 .qml 是界面本体，漏同步就是双击即白窗
@@ -55,7 +59,8 @@ SYNC_NAMES = ("qmldir",)
 # 只镜像到 git 工作区、不进入用户发布目录的开发资产
 MIRROR_DIRS = ("docs", "tests", "tools")
 # 发布目录里手工维护、不参与同步的文件
-RELEASE_ONLY = ("README.md", "CHANGELOG.md", ".gitignore")
+# params.example.json 是默认参数模板（CI 构建前复制为 params.json；params.json 本身被 gitignore）
+RELEASE_ONLY = ("README.md", "CHANGELOG.md", ".gitignore", "params.example.json")
 # 发布目录里允许存在、也不需要提示的产物
 IGNORED_EXTRA = ("__pycache__", "logs", "params.json")
 ADB_DIR = "adb"
@@ -231,8 +236,9 @@ def check_adb(include_adb):
 
 def report_extra():
     """发布目录里不在白名单内的文件（仅提示，不删除）。"""
-    allowed = set(SOURCE_FILES) | set(RELEASE_ONLY) | set(SOURCE_DIRS) \
-        | {ADB_DIR}
+    # SOURCE_FILES 可能带子目录（如 models/rapid/*.onnx），按顶层名算已纳管目录
+    allowed = set(RELEASE_ONLY) | set(SOURCE_DIRS) | {ADB_DIR} \
+        | {rel.split("/", 1)[0] for rel in SOURCE_FILES}
     extra = sorted(n for n in os.listdir(RELEASE)
                    if n not in allowed and n not in IGNORED_EXTRA)
     for name in extra:

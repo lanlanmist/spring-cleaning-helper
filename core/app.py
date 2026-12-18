@@ -101,7 +101,7 @@ class RunWorkspace:
 def build_session(adb, config, hooks, *, answerer, workspace=None,
                   device=None, lock=None, clock=None, waiter=None,
                   stop_event=None, ready=None, shot_saver=None,
-                  flow_factory=None, cdp=None):
+                  flow_factory=None, cdp=None, essay_answerer=None):
     """把一次运行的现场装成 Session。
 
     `device` 不传时按 adb + hooks 新建（`lock` 与预览线程共用同一把）；
@@ -112,6 +112,10 @@ def build_session(adb, config, hooks, *, answerer, workspace=None,
     `cdp` 不传且参数快照里 `supermode.data_source == "cdp"` 时，这里按
     `AdbService` 造一个 `core.cdp.Cdp`（S7.8）：取题先读 DOM，读不到 Session
     自己回退 OCR。显式传 `cdp` 优先，测试与诊断脚本用它注入桩。
+
+    `essay_answerer`（S22）：简答题的文本答案来源（`question -> 一段话`）。
+    只有内置浏览器那条能给文字，外部 AI 窗口只能 OCR 出选项字母，所以不传
+    就等于“这一轮不刷简答题”——`Session` 会在起跑时把这件事告诉编排。
 
     S8 起手机掉线不再当场算失败：Session 拿同一个 `adb` 现造 `Reconnector`，
     等它回来（上限取 `config.reconnect_timeout_min`），回来先重建上面这个
@@ -143,4 +147,5 @@ def build_session(adb, config, hooks, *, answerer, workspace=None,
         shot_dir=workspace.shot_dir if workspace is not None else None,
         flow=flow,
         cdp=cdp,
+        essay_answerer=essay_answerer,
     )

@@ -635,8 +635,12 @@ class Cdp(object):
         return False
 
     # ------------------------------------------------------------------
-    def _read(self, what, action):
-        """跑一次取值；失败先重连再试一遍（App 重启后 pid 会变）。"""
+    def _read(self, what, action, quiet=False):
+        """跑一次取值；失败先重连再试一遍（App 重启后 pid 会变）。
+
+        `quiet` 关掉每次的耗时日志：简答题是 0.4s 轮询一次（`core/essay.py`），
+        一行一次会把界面日志刷满，真正有信息量的那几行反被埋掉。
+        """
         last = None
         for attempt in range(1, READ_RETRIES + 1):
             if self.ws is None:
@@ -649,7 +653,9 @@ class Cdp(object):
             except RETRY_ERRORS as e:
                 last = CdpError(str(e))
             else:
-                self.log("CDP 读%s：%.0f ms" % (what, (self._clock() - started) * 1000))
+                if not quiet:
+                    self.log("CDP 读%s：%.0f ms"
+                             % (what, (self._clock() - started) * 1000))
                 return data
             self.close()
             if attempt < READ_RETRIES:
@@ -670,8 +676,13 @@ class Cdp(object):
         return self._read("页面", lambda ws: ws.eval_json(JS_NODES))
 
     def evaluate(self, expr, cmd_api=False):
-        """执行任意 JS（诊断用，返回字符串）。"""
-        return self._read("表达式", lambda ws: ws.evaluate(expr, cmd_api))
+        """执行任意 JS（诊断用，返回字符串）。
+
+        与 `quiz()` / `nodes()` 的差别是不打每次的耗时日志：简答题的轮询
+        全走这里，一次一行会把日志刷满（失败仍然会打）。
+        """
+        return self._read("表达式", lambda ws: ws.evaluate(expr, cmd_api),
+                          quiet=True)
 
 
 # ---------------------------------------------------------------------------

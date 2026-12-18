@@ -844,6 +844,42 @@ class QuizPageTest(unittest.TestCase):
         self.assertEqual(got, ("判断题", None, None))
 
 
+class EssayPageTest(unittest.TestCase):
+    """S22 简答聊天页的 OCR 判据：只用来兜底“按返回之后还赖在这一页吗”。"""
+
+    def test_voice_bar_alone_is_enough(self):
+        # 题干逐字生成时没有「下一题」，但底部「按住说话」在
+        self.assertTrue(sm.essay_page([
+            (box(60, 700, 900, 760), "[题目：]请说明风险传导的路径"),
+            (box(600, 2900, 900, 2960), "按住说话"),
+        ]))
+
+    def test_title_plus_next_is_enough_when_text_mode_is_on(self):
+        # 切到文字模式后「按住说话」不在了，靠标题与「下一题」认
+        self.assertTrue(sm.essay_page([
+            (box(300, 120, 800, 180), "风险传导陪练"),
+            (box(1100, 2600, 1300, 2660), "下一题"),
+        ]))
+
+    def test_quiz_result_page_is_not_an_essay_page(self):
+        """选择题判分页也有「下一题」，但没有「陪练」。"""
+        self.assertFalse(sm.essay_page([
+            (box(160, 340, 360, 392), "单选题"),
+            (box(1100, 2600, 1300, 2660), "下一题"),
+        ]))
+
+    def test_dashboard_card_name_alone_is_not_enough(self):
+        """任务列表里那张卡就叫「风险传导陪练」——只看标题会误判。"""
+        self.assertFalse(sm.essay_page([
+            (box(60, 1075, 700, 1130), "风险传导陪练"),
+            (box(60, 1140, 500, 1190), "0 / 30 题"),
+        ]))
+
+    def test_empty_lines(self):
+        self.assertFalse(sm.essay_page([]))
+        self.assertFalse(sm.essay_page(None))
+
+
 class StepTextTest(unittest.TestCase):
     """步骤链的两种表示：`steps`（dict 列表）⇄ 一行字。"""
 
@@ -901,6 +937,9 @@ class ConfigTest(unittest.TestCase):
             self.assertEqual(got["data_source"], "cdp")
             # S11：刷题清单缺省就填用户给的那一串
             self.assertEqual(got["subjects"], sm.subjects.DEFAULT_TEXT)
+            # S22：简答题清单缺省只有「风险传导」
+            self.assertEqual(got["essay_subjects"],
+                             sm.subjects.DEFAULT_ESSAY_TEXT)
 
     def test_empty_subject_list_is_kept(self):
         """显式空串 = 不筛选，不能被归一化改回默认清单。"""
@@ -909,6 +948,17 @@ class ConfigTest(unittest.TestCase):
                          sm.subjects.DEFAULT_TEXT)
         self.assertEqual(sm.normalize_config({"subjects": 42})["subjects"],
                          sm.subjects.DEFAULT_TEXT)
+
+    def test_empty_essay_list_means_no_essay(self):
+        """S22：简答题清单显式留空 = 这一轮不刷简答题。"""
+        self.assertEqual(sm.normalize_config({"essay_subjects": ""})
+                         ["essay_subjects"], "")
+        self.assertEqual(sm.normalize_config({"essay_subjects": None})
+                         ["essay_subjects"], sm.subjects.DEFAULT_ESSAY_TEXT)
+        self.assertEqual(sm.normalize_config({"essay_subjects": 42})
+                         ["essay_subjects"], sm.subjects.DEFAULT_ESSAY_TEXT)
+        self.assertEqual(sm.normalize_config({"essay_subjects": " [风险传导] "})
+                         ["essay_subjects"], "[风险传导]")
 
     def test_unmanaged_keys_survive(self):
         """`expand_depth` / `max_refresh` 留给 S7.6，这里不许抹掉。"""

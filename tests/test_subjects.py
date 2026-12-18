@@ -101,5 +101,31 @@ class MatchTest(unittest.TestCase):
                             "子项顺序不同就是另一条规则")
 
 
+class EssayParseTest(unittest.TestCase):
+    """S22：简答题清单与选择题同一套写法，只多一个 `essay` 标记。"""
+
+    def test_default_essay_text_is_risk_transmission(self):
+        self.assertEqual(subjects.DEFAULT_ESSAY_TEXT, "[风险传导]")
+
+    def test_essay_flag_is_set_by_parse(self):
+        rules = subjects.parse(subjects.DEFAULT_ESSAY_TEXT, essay=True)
+        self.assertEqual([rule.name for rule in rules], ["风险传导"])
+        self.assertTrue(rules[0].essay)
+        self.assertFalse(subjects.parse("[风险传导]")[0].essay,
+                         "默认（选择题）解析不带简答标记")
+
+    def test_essay_flag_is_part_of_identity(self):
+        """同一串字，选择题规则与简答题规则不是同一条。"""
+        self.assertNotEqual(subjects.parse("[风险传导]", essay=True)[0],
+                            subjects.parse("[风险传导]")[0])
+        self.assertEqual(len({subjects.parse("[风险传导]", essay=True)[0],
+                              subjects.parse("[风险传导]")[0]}), 2)
+
+    def test_essay_rule_matches_the_same_way(self):
+        rule = subjects.parse("[风险传导]", essay=True)[0]
+        self.assertTrue(rule.matches("风险传导"))
+        self.assertFalse(rule.matches("重点业务"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,15 +1,11 @@
 """OCR 引擎的薄壳：真正的选择逻辑在 core.ocr（V4 S3 迁移）。
 
-历史上这里直接懒加载 PaddleOCR 单例；3.1 之后引擎可按 params.json 在
-Paddle / Rapid 之间切换，单例、预热与就绪状态都搬到了 core/ocr/__init__.py，
-本模块只保留旧的函数名，让 ocr_app / ocr_app_tk / vision 的 import 不用改。
+单例、预热与就绪状态都在 core/ocr/__init__.py；V4.0 起只保留 RapidOCR
+（PaddleOCR 无法打包成 exe，已移除）。本模块保留旧的函数名，让
+vision 等调用方的 import 不用改。
 
-返回值形态变了：`get_ocr()` 现在返回 core.ocr.base.OcrEngine 适配器，
-`.ocr(frame, cls=False)` 给的是扁平的 [(box, (text, score)), ...]，
-不再有 Paddle 那层 `result[0]` 嵌套。取文字请用 core.ocr.base.text_lines。
-
-注意：屏蔽 Paddle 杂讯的环境变量由 config.py 在 import 时注入，
-本模块先 import config（经 core.ocr 延迟导入再过一遍），顺序不能颠倒。
+`get_ocr()` 返回 core.ocr.base.OcrEngine 适配器，`.ocr(frame, cls=False)`
+给的是扁平的 [(box, (text, score)), ...]。取文字请用 core.ocr.base.text_lines。
 """
 
 from core import ocr as engine_pool

@@ -2244,13 +2244,35 @@ CalibrationMixin)`，业务约 2100 行全挂在 `self` 上，S4 一行未动。
   105.4s / 目录 584.0MB，`--self-check` 5.6s「结果：通过」+ QML 载入 1.38s/+2.1s）；
   成品首启即生成 `logs/run_20261204_152623.log`（首行 `>>> 日志文件：…`），日志里
   **不再有**「已启用全局 Esc 监听」——全局钩子确实没了。
-- 之后：S9 打包发版
+- [x] **S22 简答题 / K80 插屏 / 服务端报错重试 / V4.0 发版准备**（2026-12-18，
+  `v4-s22-essay-and-popup`）：
+  - 简答题自动作答：`core/essay.py` 与答题/超能流程接入（简答题科目、作答、交卷）；
+    `tests/test_essay.py`
+  - 插屏广告关闭键漏检（K80）：`core/popup.py` 关闭键半径改按径向剖面峰值自适应，
+    `core/spine.py` 处理入场/淡出动画吞点；`tests/test_popup.py`
+  - 简答题服务端「服务出错，请重试」：`core/essay.py` 新增 `JS_RETRY`，`_watch` 轮询
+    最多 3 次点 `.erro img` 重试并防连点，遗留报错不重答同一题
+  - 移除 PaddleOCR（多次验证确认无法打包成 exe）：删 `core/ocr/paddle_engine.py`，
+    `core/ocr/__init__.py` 只留 rapid（`ENGINES=("rapid",)`，旧配置
+    `ocr_engine: "paddle"` 自动回落 rapid），`config.py` 清 Paddle 环境变量与
+    `MODEL_DIR`，`ocr_engine.py`/`core/ocr/{base,rapid_engine}.py`/`tools/check_gold.py`
+    清 Paddle 字样；`tests/test_ocr_provider.py` 删 `PaddleEngineTest` 并改断言；
+    `requirements.txt` 去掉 paddle 链、补 `rapidocr-onnxruntime`/`onnxruntime`；
+    `requirements-full.txt` 在干净 Python 3.9 venv 重新生成（40 项、无 paddle；旧清单
+    改名 `requirements-full.v3.4.bak.txt` 留档，旧 `.venv` 改名 `.venv-v3.4-backup` 留档）
+  - 发版准备：`config.APP_VERSION` → V4.0；`tools/sync_release.py` 纳入 `models/rapid`
+    三个 onnx 与 `params.example.json`；发布目录新增 `params.example.json`、重写
+    README V4.0、CHANGELOG 加 V4.0 节；新增 `release/notes/v4.0.0.md`；镜像仓新增
+    `.github/workflows/build-exe.yml`（GitHub Actions 云构建 Windows onedir exe）
+  - 验收：干净 `.venv`（Python 3.9，按新 `requirements.txt` + pyinstaller 安装）全量
+    **1220 tests OK**；`check_gold.py rapid` 字母 **8/8**、题干相似度 **1.000**
+- 之后：S9 打包发版（GitHub Actions 云构建 + Release 挂 zip）
 
 ### 9.3 挂账不改
 
 - 单题 ≤1200ms：接受现状（`v4-s3-motion-cache` 的四条路已实测否证）
 - AI 对银行制度细节的准确率：工具链不管；上下文方案用户已否决
-- `paddle` provider：保留到 S9 打包时再删
+- `paddle` provider：**已移除**（2026-12-18）。多次验证确认 PaddleOCR 无法打包成 exe，V4.0 起只保留 RapidOCR：`core/ocr/paddle_engine.py` 已删、`ENGINES=("rapid",)`、`requirements.txt` 去掉 paddle 链；旧 `params.json` 里的 `ocr_engine: "paddle"` 自动回落 rapid（全量 1220 tests OK，金标 rapid 8/8）
 - 五选一：代码已宽容到 H（`MAX_OPTION_LETTERS`），但**还没有真机五选一页面**；遇到再补真图夹具
 - Qt 首帧：S5.2 时点 1.29s（热）/ 1.58s（冷），基线（空 Window）就要 0.70s，
   组件编译与实例化再吃 0.55s；已试过删 Controls / 换 RHI 后端（无收益），

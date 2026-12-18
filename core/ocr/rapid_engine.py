@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """RapidOCR 适配器：把 [[box, text, score], ...] 归一成 (box, (text, score))。
 
-RapidOCR 1.x 的返回是裸三元组，Paddle 是 [[box, (text, score)], ...] 再套
-一层列表；产品侧只认 core.ocr.base 的扁平协议，差异都收在这里。
+RapidOCR 1.x 的返回是裸三元组 [[box, text, score], ...]，兼容旧形态
+[[box, (text, score)], ...]；产品侧只认 core.ocr.base 的扁平协议，差异都收在这里。
 
 `upscale` 是 S3 实测留下的开关：整页放大 1 倍就够用（2 倍以上更慢且不稳），
 默认 1 不缩放；放大后由本模块把坐标除回原图尺寸，调用方看到的仍是原图坐标。
@@ -87,7 +87,7 @@ def impl_kwargs(options=None):
 
 
 def build(options=None):
-    """加载 RapidOCR（模型 ~15MB，比 Paddle 快一个量级）。"""
+    """加载 RapidOCR（内置模型 ~15MB）。"""
     options = dict(options or {})
     kwargs = impl_kwargs(options)
     kwargs.update(model_paths(options.get("model_dir")))

@@ -26,6 +26,7 @@ import re
 import time
 
 from adb_service import AdbError
+from core import popup
 from core import supermode as sm
 from core.hooks import NULL_HOOKS, emit
 from core.vision import engine_ocr
@@ -36,6 +37,10 @@ PAGE_TIMEOUT_S = 15.0         # 等“稳定 + 加载完”的总上限（含每
 SCROLL_TRIES = 2              # 找不到词时上/下各滚两屏
 SCROLL_SETTLE_S = 0.6         # 滚完等惯性停下
 BACK_MAX = 6                  # 回首页最多按 6 次返回
+POPUP_TRIES = 2               # 启动后最多探几层插屏浮层（有的海报叠两层）
+POPUP_SETTLE_S = 0.6          # 认出浮层后等它站住（入场动画期间点击会被吞）
+POPUP_GONE_S = 3.0            # 点完关闭键后，等遮罩消失的上限
+POPUP_GONE_INTERVAL_S = 0.4   # 等它消失时两帧的间隔
 
 # 首页特征词：用来判断“已经在首页了吗”。别用会出现在二级页的词
 # （「学习强行」「我的任务」在子页面标题里也有），「存贷款实况」只属于首页。
@@ -127,11 +132,89 @@ class Spine:
         **启动不等于回首页**：实机上 `monkey` 只把 App 调到前台，不重置页面——
         上次停在「我的任务」，再启动还是那一页（S7.3 取证时就是这样，第 1 步
         「学习强行」直接找不到了）。所以启动之后统一走一遍 `go_home`。
+
+        启动之后还要先探一次插屏浮层（S22.1）：冷启动会盖一张培训海报，
+        它不响应返回键，又把首页特征词挡住——不点掉，`go_home` 会一路按
+        6 次返回直退到桌面。`wait_page` / `go_home` 里也各挂了一道，因为
+        广告不保证在启动那一刻就出现（真机日志里是十几秒后才盖上来的）。
         """
         if not self.launch_app(package, activity):
             return False
         self.wait_page()
+        self.dismiss_popup()
+        if self.go_home(home_words=home_words, package=package):
+            return True
+        # 兜底：万一返回键已经把 App 顶掉了，重新拉回前台再来一遍。
+        if not self.launch_app(package, activity):
+            return False
+        self.wait_page()
+        self.dismiss_popup()
         return self.go_home(home_words=home_words, package=package)
+
+    def dismiss_popup(self, tries=POPUP_TRIES):
+        """探插屏浮层的关闭键，认出来就点掉；返回是否点过。
+
+        截图 → `core.popup` 找暗遮罩上的白色细圆环 → 点圆心 → 等它消失 →
+        再探一次（有的海报关掉一层还有一层）。认不出来就原样返回，不点任何
+        东西——聊天页、键盘、任务列表上的白图标都过不了那几道判据
+        （`core/popup.py` 顶部有取值依据）。
+        """
+        tapped = False
+        for _ in range(tries):
+            frame = self.device.screencap()
+            if frame is None:
+                return tapped
+            if not self._dismiss_on(frame):
+                return tapped
+            tapped = True
+        return tapped
+
+    def _dismiss_on(self, frame):
+        """这一帧上有插屏关闭键就点掉；点过返回 True（调用方该重新看一屏）。
+
+        单独拎出来是为了能挂到**任何已经拿到帧**的地方（`wait_page`、`go_home`）：
+        真机取证（2026-12-10 `logs/run_20261210_093252.log`）里广告不是启动那
+        一刻出现，而是启动十几秒后、导航第一步正等页面时才盖上来——只在
+        `open_app` 里探一次会漏掉，然后整轮卡在「找不到学习强行」。
+        """
+        if frame is None:
+            return False
+        spot = popup.find_close_button(frame)
+        if spot is None:
+            return False
+        # 海报是带着入场动画盖下来的：环的白像素一出现判据就命中了，那一刻按钮
+        # 往往还没接上点击（K80 真机上这一下被吞掉，白点一次）。等它站住，在新
+        # 抓的一帧上重新定位再点。
+        self._sleep(POPUP_SETTLE_S)
+        frame = self.device.screencap()
+        spot = popup.find_close_button(frame) if frame is not None else None
+        if spot is None:            # 自己退掉了，什么也不用点
+            return False
+        self._log("认出一层盖住首页的浮层，点它的关闭键：(%.0f, %.0f)"
+                  % (spot[0], spot[1]))
+        if not self.device.tap(spot, "关闭浮层"):
+            return False
+        if not self._wait_popup_gone():
+            self.wait_stable(quiet=True)
+        return True
+
+    def _wait_popup_gone(self, timeout_s=POPUP_GONE_S,
+                         interval_s=POPUP_GONE_INTERVAL_S):
+        """等遮罩**真的退掉**，而不是“画面不动了”。
+
+        海报关掉时有淡出动画：布局没变，dHash 距离就是 0，`wait_stable` 立刻
+        判“稳定”，下一轮又把这层半透明的遮罩认成浮层、在同一个坐标再点一次——
+        那时按钮已经没了，点击落到首页卡片上（K80 真机 2026-12-10 就这么点到了
+        “实时动账”那一栏）。所以点完要盯着它消失。
+        """
+        deadline = self._clock() + timeout_s
+        while True:
+            frame = self.device.screencap()
+            if frame is not None and popup.find_close_button(frame) is None:
+                return True
+            if self._clock() >= deadline:
+                return False
+            self._sleep(interval_s)
 
     # ------------------------------------------------------------------
     # 看屏
@@ -177,9 +260,14 @@ class Spine:
         `wait_stable` 只看画面动没动，而“加载中...”是静止的：实机上点进
         「学习强行」后三帧 dHash 距离全 0，整屏却只有 5 行、正中写着加载中。
         所以稳定之后还要问一句 `looks_loading`；还在加载就再等一轮，直到超时。
+
+        顺手看一眼**插屏浮层**（S22.1）：这里本来就要截图，判据又便宜
+        （`core.popup` 只算屏幕中间靠下那一块），所以每等到一屏都探一次。
+        广告会在启动后十几秒的任何时刻盖上来，只在启动那一刻探一次必然会漏。
         """
         deadline = self._clock() + timeout_s
         rounds = 0
+        dismissed = 0
         while True:
             rounds += 1
             self.wait_stable(quiet=True)
@@ -187,6 +275,9 @@ class Spine:
             if frame is None:
                 self._log("等页面就绪时截图失败。")
                 return None, []
+            if dismissed < POPUP_TRIES and self._dismiss_on(frame):
+                dismissed += 1
+                continue          # 遮罩没了才谈得上“这一屏是什么”
             if not sm.looks_loading(lines):
                 if rounds > 1:
                     self._log("页面已就绪（等了 %d 轮）。" % rounds)
@@ -288,24 +379,33 @@ class Spine:
         了（前台变成 `com.huawei.android.launcher`）。所以每按一次都要
         重新判断——已经看见首页特征词就停；前台包名换掉（退出了 App）
         也立刻停，不要继续按。
+
+        看见插屏浮层就**点它的关闭键，而不是按返回**（S22.1）：插屏不响应返回
+        键，白按六次只会退出 App。点掉之后返回键一次都不用花。
         """
-        for attempt in range(max_back + 1):
+        presses = 0
+        taps = 0
+        while True:
             frame, lines = self.look()
             if frame is None:
                 return False
             if any(sm.find_text(lines, word) for word in home_words):
-                if attempt:
-                    self._log("已回到 App 首页（按了 %d 次返回）。" % attempt)
+                if presses:
+                    self._log("已回到 App 首页（按了 %d 次返回）。" % presses)
                 return True
-            if attempt and package:
+            if taps < POPUP_TRIES and self._dismiss_on(frame):
+                taps += 1
+                continue
+            if presses and package:
                 current = self.current_package()
                 if current and current != package:
                     self._log("前台已变成 %s，说明退出了 App，停止按返回。" % current)
                     return False
-            if attempt == max_back:
+            if presses >= max_back:
                 break
             self._log("不在首页，按一次返回。")
             self.shell(["shell", "input", "keyevent", "4"])
             self.wait_stable(quiet=True)
+            presses += 1
         self._log("按了 %d 次返回仍未看到首页特征词。" % max_back)
         return False

@@ -138,7 +138,11 @@ class SessionExporter:
             for letter in sorted(options):
                 lines.append(f"- {letter}. {options[letter] or '（未识别到文本）'}")
         lines.append("")
-        lines.append(f"**正确答案：{record.get('correct') or MISSING_CORRECT}**")
+        # 简答题（S22）：App 不给官方答案，记录里只有我方作答的文本
+        if record.get("answer"):
+            lines.append(f"**作答：{record['answer']}**")
+        else:
+            lines.append(f"**正确答案：{record.get('correct') or MISSING_CORRECT}**")
         lines.append("")
         return lines
 
@@ -191,7 +195,8 @@ class SessionExporter:
             question = record.get("question") or ""
             if len(question) > MAX_CELL_CHARS:
                 question = question[:MAX_CELL_CHARS] + "…（已截断）"
-            content = answer_content(record)
+            # 简答题（S22）没有选项字母，「答案内容」直接写我方作答的文本
+            content = record.get("answer") or answer_content(record)
             if len(content) > MAX_CELL_CHARS:
                 content = content[:MAX_CELL_CHARS] + "…（已截断）"
             sheet.append([record["index"], record.get("time", ""),

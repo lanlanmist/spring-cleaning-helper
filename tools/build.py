@@ -67,7 +67,7 @@ ADB_DIR = os.path.join(ROOT, "adb")
 # 那边手工维护），否则退回主目录
 SIDECARS = ("params.json", "LICENSE", "README.md", "CHANGELOG.md", "adb", "models/rapid")
 
-# 与打出来的东西无关的大件：paddle 链（S3 起走 RapidOCR，默认引擎不再用它）、
+# 与打出来的东西无关的大件：旧 OCR 引擎链（V4.0 已移除，保留排除项以防环境残留）、
 # 科学计算栈与其它 GUI 框架。留着只会让目录膨胀几百 MB。
 # 注意 shapely / skimage 不能砍：rapidocr 的模块级 import 里有 shapely，
 # 砍了会在「OCR 预热」这一步报 `No module named 'shapely'`（自检抓到的）

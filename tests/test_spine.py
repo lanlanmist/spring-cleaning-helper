@@ -14,6 +14,7 @@ import unittest
 
 import numpy as np
 
+from core import popup
 from core import spine as spine_mod
 from core import supermode as sm
 
@@ -28,6 +29,28 @@ def make_frame(left):
 
 def box(x0, y0, x1, y1):
     return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+
+def make_mask_frame(left, ring=None):
+    """480x216 的“浮层帧”：左半 `left`、右半 `255-left`（保住 dHash 差异）。
+
+    `ring=(cx, cy)` 时按真机结构画一枚白细环 + 白 ×（暗底、环外全暗），
+    好让 `core.popup` 真的认出来——这条链不该靠打桩绕过判据。
+    """
+    height, width = 480, 216
+    img = np.zeros((height, width, 3), dtype="uint8")
+    img[:, :width // 2] = left
+    img[:, width // 2:] = 255 - left
+    if ring is not None:
+        cx, cy = ring
+        radius = max(6, int(round(height * popup.RING_RATIO)))
+        yy, xx = np.mgrid[0:height, 0:width]
+        distance = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+        img[np.abs(distance - radius) <= 1.5] = 255
+        for step in range(-3, 4):
+            for dx, dy in ((step, step), (step, -step)):
+                img[cy + dy, cx + dx] = 255
+    return img
 
 
 class ScriptedDevice(object):
@@ -157,6 +180,76 @@ class LaunchTest(unittest.TestCase):
         spine, _device = build(make_pages([(10, [])]))
         self.assertFalse(spine.launch_app())
         self.assertIn("无法启动 App", spine.logs.text())
+
+
+class PopupTest(unittest.TestCase):
+    """启动后的插屏浮层（S22.1）：认出来就点掉，认不出来什么都不点。"""
+
+    HOME = "存贷款实况"
+
+    def home_page(self):
+        return {"frame": make_mask_frame(60),
+                "lines": [(box(20, 20, 200, 60), self.HOME)]}
+
+    def test_popup_is_tapped_before_looking_for_home(self):
+        """浮层盖住首页时，先点它的关闭键——按返回是关不掉插屏的。"""
+        popup_page = {"frame": make_mask_frame(10, ring=(60, 389)),
+                      "lines": []}
+        pages = [popup_page, self.home_page()]
+        spine, device = build(pages, start=0,
+                              on_tap=lambda d: setattr(d, "index", 1))
+        self.assertTrue(spine.open_app(package="com.jnbank.jnsg"))
+        self.assertEqual(len(device.taps), 1, "只点一下关闭键")
+        name, pos = device.taps[0]
+        self.assertEqual(name, "关闭浮层")
+        self.assertLessEqual(abs(pos[0] - 60), 8)
+        self.assertLessEqual(abs(pos[1] - 389), 8)
+        self.assertIn("认出一层盖住首页的浮层", spine.logs.text())
+        self.assertNotIn("keyevent", " ".join(" ".join(call)
+                                              for call in spine.shell_calls))
+
+    def test_no_popup_means_no_tap(self):
+        spine, device = build([self.home_page()])
+        self.assertTrue(spine.open_app(package="com.jnbank.jnsg"))
+        self.assertEqual(device.taps, [], "首页不该被误当成浮层")
+
+    def test_popup_appearing_later_is_tapped_while_waiting(self):
+        """广告不保证在启动那一刻出现：导航中途盖上来也要点掉。
+
+        真机 2026-12-10（`logs/run_20261210_093252.log`）就是这样丢的：
+        启动后第 6 秒还没广告，回首页之后才盖上来，第一步「学习强行」直接
+        找不着——`wait_page` 每等到一屏顺手看一眼才兜得住。
+        """
+        popup_page = {"frame": make_mask_frame(10, ring=(60, 389)),
+                      "lines": []}
+        later = {"frame": make_mask_frame(120),
+                 "lines": [(box(20, 20, 200, 60), self.HOME),
+                           (box(20, 120, 200, 170), "学习强行")]}
+        spine, device = build([self.home_page(), popup_page, later], start=0,
+                              on_tap=lambda d: setattr(d, "index", 2))
+        self.assertTrue(spine.open_app(package="com.jnbank.jnsg"))
+        self.assertEqual(device.taps, [], "这之前还没有浮层")
+
+        self.assertTrue(spine.tap_text("学习强行"))
+        self.assertEqual([name for name, _pos in device.taps],
+                         ["关闭浮层", "学习强行"])
+
+    def test_go_home_dismisses_popup_instead_of_pressing_back(self):
+        """插屏不响应返回键：看见它就点 ×，别把 6 次返回全花在它身上。"""
+        popup_page = {"frame": make_mask_frame(10, ring=(60, 389)),
+                      "lines": []}
+        spine, device = build([popup_page, self.home_page()], start=0,
+                              on_tap=lambda d: setattr(d, "index", 1))
+        self.assertTrue(spine.go_home(package="com.jnbank.jnsg"))
+        self.assertEqual(len(device.taps), 1)
+        self.assertEqual(device.taps[0][0], "关闭浮层")
+        self.assertNotIn("keyevent", " ".join(" ".join(call)
+                                              for call in spine.shell_calls))
+
+    def test_screencap_failure_does_not_raise(self):
+        spine, device = build([self.home_page()])
+        device.fail_caps = True
+        self.assertFalse(spine.dismiss_popup())
 
 
 class WaitStableTest(unittest.TestCase):

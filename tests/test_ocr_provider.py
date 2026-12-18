@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""OCR provider：两种引擎的返回结构归一，以及 core.ocr 的选引擎 / 缓存 / 失败缓存。
+"""OCR provider：RapidOCR 返回结构归一，以及 core.ocr 的引擎名回落 / 缓存 / 失败缓存。
 
-全部用假实现（假 impl、假 builder），不 import paddleocr 或 rapidocr，
+全部用假实现（假 impl、假 builder），不 import rapidocr，
 毫秒级跑完——真模型加载三十秒，不能进单元测试。
 """
 
@@ -14,7 +14,7 @@ import numpy as np
 
 import ocr_engine
 from core import ocr as ocr_pool
-from core.ocr import paddle_engine, rapid_engine
+from core.ocr import rapid_engine
 from core.ocr.base import text_lines
 
 BOX = [[10, 20], [110, 20], [110, 48], [10, 48]]
@@ -61,27 +61,6 @@ class RapidEngineTest(unittest.TestCase):
         self.assertEqual(engine.ocr(FRAME, cls=True), [])
 
 
-class PaddleEngineTest(unittest.TestCase):
-    class _Impl:
-        def __init__(self, raw):
-            self.raw = raw
-            self.cls_seen = "未调用"
-
-        def ocr(self, frame, cls=False):
-            self.cls_seen = cls
-            return self.raw
-
-    def test_nested_result_flattened(self):
-        impl = self._Impl([[[BOX, ("题干", 0.9)], [BOX, ("A", 0.8)]]])
-        lines = paddle_engine.PaddleEngine(impl).ocr(FRAME, cls=False)
-        self.assertEqual(text_lines(lines), [(BOX, "题干"), (BOX, "A")])
-        self.assertFalse(impl.cls_seen)
-
-    def test_empty_pages(self):
-        for raw in ([], [None]):
-            self.assertEqual(paddle_engine.PaddleEngine(self._Impl(raw)).ocr(FRAME), [])
-
-
 class RapidBuildOptionsTest(unittest.TestCase):
     """ocr_engine_options -> RapidOCR 构造参数：前缀分发规则由包内决定，这里钉住映射。"""
 
@@ -107,7 +86,6 @@ class RapidBuildOptionsTest(unittest.TestCase):
 class ModelPathTest(unittest.TestCase):
     def test_missing_dir_falls_back(self):
         self.assertEqual(rapid_engine.model_paths(MISSING_DIR), {})
-        self.assertEqual(paddle_engine.model_kwargs(MISSING_DIR), {})
 
     def test_rapid_needs_all_three_models(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -122,12 +100,13 @@ class ModelPathTest(unittest.TestCase):
 
 class EngineNameTest(unittest.TestCase):
     def test_default_and_unknown(self):
-        # 3.4 起默认引擎是 rapid（paddle 只作可选回退）
+        # V4.0 移除 Paddle 后只剩 rapid；旧配置里的 paddle 自动回落
         self.assertEqual(ocr_pool.DEFAULT_ENGINE, "rapid")
+        self.assertEqual(ocr_pool.ENGINES, ("rapid",))
         self.assertEqual(ocr_pool.engine_name({}), "rapid")
         self.assertEqual(ocr_pool.engine_name({"ocr_engine": "nope"}), "rapid")
         self.assertEqual(ocr_pool.engine_name({"ocr_engine": "RAPID"}), "rapid")
-        self.assertEqual(ocr_pool.engine_name({"ocr_engine": "paddle"}), "paddle")
+        self.assertEqual(ocr_pool.engine_name({"ocr_engine": "paddle"}), "rapid")
 
     def test_options_only_dict(self):
         self.assertEqual(ocr_pool.engine_options(
@@ -158,20 +137,20 @@ class EnginePoolTest(unittest.TestCase):
 
     def test_same_engine_is_cached(self):
         self._use_builder(lambda name, options: name + "-engine")
-        first = ocr_pool.get_engine({"ocr_engine": "paddle"})
-        second = ocr_pool.get_engine({"ocr_engine": "paddle",
+        first = ocr_pool.get_engine({"ocr_engine": "rapid"})
+        second = ocr_pool.get_engine({"ocr_engine": "rapid",
                                       "ocr_engine_options": {"use_cls": True}})
         self.assertIs(first, second)
         self.assertEqual(len(self.built), 1)
 
-    def test_switching_rebuilds_with_its_own_options(self):
+    def test_legacy_paddle_name_falls_back_to_rapid(self):
         self._use_builder(lambda name, options: name)
         self.assertEqual(ocr_pool.get_engine({"ocr_engine": "rapid",
                                               "ocr_engine_options": {"upscale": 2}}),
                          "rapid")
         self.assertEqual(self.built, [("rapid", {"upscale": 2})])
-        self.assertEqual(ocr_pool.get_engine({"ocr_engine": "paddle"}), "paddle")
-        self.assertEqual(len(self.built), 2)
+        self.assertEqual(ocr_pool.get_engine({"ocr_engine": "paddle"}), "rapid")
+        self.assertEqual(len(self.built), 1)
 
     def test_failure_cached_without_retry(self):
         def explode(name, options):

@@ -14,6 +14,11 @@
 写法宽容：方括号可省（`研发陪练(LINUX|JAVA)`）、全角括号与竖线、顿号、斜杠、
 逗号都当分隔符。**空串 = 不筛选**，退回老规则（已练习最少的那张卡）。
 
+S22 起清单分两类：选择题（本文件原来的写法）与**简答题**（默认 `[风险传导]`）。
+两类各一行字、各排各的队，靠 `Rule.essay` 记住这一条属于哪一类——简答题的
+页面是聊天页、由 CDP 驱动，和选择题的答题页完全不是一套动作，编排必须能
+一眼分开。
+
 归一化与 `core.supermode.normalize` 同口径（NFKC + 去空白 + 小写），但本模块
 不 import 它：`normalize_config` 要 import 这里的默认值，反向 import 成环。
 """
@@ -23,6 +28,8 @@ import unicodedata
 
 # 默认清单：用户给的例子，直接当默认值
 DEFAULT_TEXT = "[重点业务][科技法规][研发陪练](LINUX|JAVA|SQL)"
+# 简答题默认清单（S22）：风险传导陪练是聊天页，答法见 `core/essay.py`
+DEFAULT_ESSAY_TEXT = "[风险传导]"
 
 # `[名字](子项|子项)`；方括号内的名字不缺字符，圆括号可有可无
 BRACKET_RE = re.compile(r"[\[［]([^\]］]+)[\]］]\s*(?:[(（]([^)）]*)[)）])?")
@@ -40,13 +47,15 @@ def norm(text):
 
 
 class Rule(object):
-    """一条科目规则：顶级科目名 + 可选子项白名单。"""
+    """一条科目规则：顶级科目名 + 可选子项白名单 + 属于哪一类题型。"""
 
-    __slots__ = ("name", "children")
+    __slots__ = ("name", "children", "essay")
 
-    def __init__(self, name, children=()):
+    def __init__(self, name, children=(), essay=False):
         self.name = (name or "").strip()
         self.children = tuple(c for c in children if c)
+        # S22：简答题的页面是聊天页、由 CDP 驱动，和选择题完全两套动作
+        self.essay = bool(essay)
 
     @property
     def key(self):
@@ -63,13 +72,15 @@ class Rule(object):
         return "[%s](%s)" % (self.name, "|".join(self.children))
 
     def __eq__(self, other):
-        return isinstance(other, Rule) and self.key == other.key
+        return (isinstance(other, Rule) and self.key == other.key
+                and self.essay == other.essay)
 
     def __hash__(self):
-        return hash(self.key)
+        return hash(self.key + (self.essay,))
 
     def __repr__(self):                    # 调试用
-        return "Rule(%r, %r)" % (self.name, self.children)
+        return "Rule(%r, %r, essay=%r)" % (self.name, self.children,
+                                           self.essay)
 
     def matches(self, title, group=""):
         """这张卡属不属于本规则。
@@ -92,13 +103,13 @@ class Rule(object):
         return title == name
 
 
-def _rule(name, children_text=None):
+def _rule(name, children_text=None, essay=False):
     children = () if children_text is None else tuple(
         part for part in CHILD_SPLIT_RE.split(children_text) if part)
-    return Rule(name, children)
+    return Rule(name, children, essay=essay)
 
 
-def parse(text):
+def parse(text, essay=False):
     """一行字 → 规则列表（按用户写的顺序）。认不出/空串返回空列表。"""
     if not isinstance(text, str):
         return []
@@ -108,7 +119,7 @@ def parse(text):
         return []
     rules = []
     for name, children in BRACKET_RE.findall(source):
-        rules.append(_rule(name, children if children else None))
+        rules.append(_rule(name, children if children else None, essay=essay))
     if not rules:
         for chunk in TOP_SPLIT_RE.split(source):
             chunk = chunk.strip()
@@ -116,9 +127,9 @@ def parse(text):
                 continue
             hit = CHUNK_RE.match(chunk)
             if hit:
-                rules.append(_rule(hit.group(1), hit.group(2)))
+                rules.append(_rule(hit.group(1), hit.group(2), essay=essay))
             else:
-                rules.append(_rule(chunk))
+                rules.append(_rule(chunk, essay=essay))
     # 去重保序：手滑把同一个科目写两遍不该刷两轮
     out = []
     for rule in rules:

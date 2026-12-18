@@ -20,9 +20,8 @@ def _load_backfill():
     """按文件路径加载回填工具。
 
     不能用 `from tools import backfill_answers`：那要求 `tools/` 是常规包，
-    而根目录的常规包 `tools` 会遮蔽 paddleocr 自带的同名包（paddleocr 内部
-    会 `from tools.infer import ...`），导致 OCR 引擎无法导入。所以 tools/
-    保持无 `__init__.py` 的命名空间目录，测试按文件路径加载。
+    而根目录的常规包 `tools` 会遮蔽第三方包自带的同名子包，导致解析/导入
+    异常。所以 tools/ 保持无 `__init__.py` 的命名空间目录，测试按文件路径加载。
     """
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     path = os.path.join(root, "tools", "backfill_answers.py")

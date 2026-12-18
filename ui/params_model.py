@@ -6,7 +6,7 @@ Tk 侧是"控件值即真相"——要用参数就去读控件；QML 的控件�
 
     载入 → 校验/夹取 → 暴露成 Qt 属性 → 改动攒 800ms → 原子写回
 
-写回只碰**受管键**（界面管得到的 16 个），`ocr_engine`、`ui_window` 这类手调项
+写回只碰**受管键**（界面管得到的那十几个），`ocr_engine`、`ui_window` 这类手调项
 原样保留——与 Tk 的 `_write_params` 同口径，两个外壳交替启动不会互相抹键。
 
 `params.supermode` 是其中一个**段**（S7.5）：它不在上面两张字段表里，而是整段
@@ -28,7 +28,8 @@ from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 from app_state import PARAMS_SAVE_DEBOUNCE_MS
 from config import (APP_VERSION, DEFAULT_AI_WAIT_MS, DEFAULT_CLICK_RESPONSE_MS,
-                    DEFAULT_QUESTION_LIMIT, DEFAULT_RECONNECT_TIMEOUT_MIN,
+                    DEFAULT_ESSAY_PROMPT, DEFAULT_QUESTION_LIMIT,
+                    DEFAULT_RECONNECT_TIMEOUT_MIN,
                     DEFAULT_SCROLL_SETTLE_MS,
                     DEFAULT_SCRCPY_OPTIONS, DEFAULT_STEP_MS, SCRCPY_OPTIONS)
 from core import subjects as subject_list
@@ -36,6 +37,8 @@ from core import supermode as sm
 from ui import settings, theme
 
 PROMPT_KEY = "prompt"
+# 简答题的指令（S22）：与选择题那串“只给字母”的分开存，答案来源各读各的
+ESSAY_PROMPT_KEY = "essay_prompt"
 THEME_KEY = "ui_theme"
 SCRCPY_KEY = "scrcpy_options"
 MODE_KEY = "ai_mode"
@@ -151,6 +154,7 @@ class ParamsModel(QObject):
     questionLimitChanged = Signal()
     reconnectTimeoutChanged = Signal()
     promptChanged = Signal()
+    essayPromptChanged = Signal()      # 简答题指令（S22），与 promptChanged 同款
     themeKeyChanged = Signal()
     topmostChanged = Signal()
     saveRecordsChanged = Signal()
@@ -200,10 +204,12 @@ class ParamsModel(QObject):
             if not ok and key in raw:
                 self._invalid.add(key)
             self._data[key] = flag
-        prompt = raw.get(PROMPT_KEY)
-        self._data[PROMPT_KEY] = prompt if isinstance(prompt, str) else ""
-        if not isinstance(prompt, str) and PROMPT_KEY in raw:
-            self._invalid.add(PROMPT_KEY)
+        # 两串指令（S22）：选择题 / 简答题，认不出类型的记进 `_invalid` 不覆写
+        for key in (PROMPT_KEY, ESSAY_PROMPT_KEY):
+            text = raw.get(key)
+            self._data[key] = text if isinstance(text, str) else ""
+            if key in raw and not isinstance(text, str):
+                self._invalid.add(key)
         self._theme = theme.from_params(raw)
         if THEME_KEY in raw and raw.get(THEME_KEY) != self._theme:
             self._invalid.add(THEME_KEY)
@@ -236,6 +242,7 @@ class ParamsModel(QObject):
         """要写进 params.json 的受管键（prompt 去尾空白；`_invalid` 不参与）。"""
         data = dict(self._data)
         data[PROMPT_KEY] = self._data[PROMPT_KEY].strip()
+        data[ESSAY_PROMPT_KEY] = self._data[ESSAY_PROMPT_KEY].strip()
         data[THEME_KEY] = self._theme
         data[MODE_KEY] = self._mode
         data[SCRCPY_KEY] = list(self._scrcpy)
@@ -342,6 +349,29 @@ class ParamsModel(QObject):
         self._touch(PROMPT_KEY)
 
     prompt = Property(str, _get_prompt, _set_prompt, notify=promptChanged)
+
+    def _get_essay_prompt(self):
+        return self._data[ESSAY_PROMPT_KEY]
+
+    def _set_essay_prompt(self, value):
+        text = "" if value is None else str(value)
+        if text == self._data[ESSAY_PROMPT_KEY]:
+            self._invalid.discard(ESSAY_PROMPT_KEY)
+            return
+        self._data[ESSAY_PROMPT_KEY] = text
+        self._invalid.discard(ESSAY_PROMPT_KEY)
+        self.essayPromptChanged.emit()
+        self._touch(ESSAY_PROMPT_KEY)
+
+    essayPrompt = Property(str, _get_essay_prompt, _set_essay_prompt,
+                           notify=essayPromptChanged)
+
+    def _get_essay_prompt_default(self):
+        """界面「恢复默认」用的那串字（与选择题的默认指令不同）。"""
+        return DEFAULT_ESSAY_PROMPT
+
+    essayPromptDefault = Property(str, _get_essay_prompt_default,
+                                  constant=True)
 
     def _get_theme(self):
         return self._theme
@@ -499,6 +529,25 @@ class ParamsModel(QObject):
     supermodeSubjectsDefault = Property(str, _get_sm_subjects_default,
                                         constant=True)
 
+    def _get_sm_essay_subjects(self):
+        """简答题清单（S22）：同上面那行的写法，空串 = 不刷简答题。"""
+        return self._supermode.get("essay_subjects") or ""
+
+    def _set_sm_essay_subjects(self, value):
+        # 与选择题同一口径：显式空串保留，只有缺键才由归一化补默认
+        self._set_supermode(essay_subjects="" if value is None
+                            else str(value).strip())
+
+    supermodeEssaySubjects = Property(str, _get_sm_essay_subjects,
+                                      _set_sm_essay_subjects,
+                                      notify=supermodeChanged)
+
+    def _get_sm_essay_subjects_default(self):
+        return subject_list.DEFAULT_ESSAY_TEXT
+
+    supermodeEssaySubjectsDefault = Property(str, _get_sm_essay_subjects_default,
+                                             constant=True)
+
     def _get_sm_use_cdp(self):
         return self._supermode.get("data_source") == "cdp"
 
@@ -538,6 +587,7 @@ class ParamsModel(QObject):
         for signal_name in _SIGNALS.values():
             getattr(self, signal_name).emit()
         self.promptChanged.emit()
+        self.essayPromptChanged.emit()
         self.themeKeyChanged.emit()
         self.aiModeChanged.emit()
         self.scrcpyOptionsChanged.emit()

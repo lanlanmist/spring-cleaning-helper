@@ -1,17 +1,16 @@
 # -*- coding: utf-8 -*-
-"""OCR 引擎的统一入口：按 params.json 选 Paddle 还是 Rapid，懒加载 + 后台预热。
+"""OCR 引擎的统一入口：RapidOCR，懒加载 + 后台预热。
 
-V4 S3 的结论是 RapidOCR 全面优于 Paddle（快一个量级、单文件可打包），3.3 已用
-纯净 venv 验证 paddle 可以完全不装；自 3.4 起**默认值翻到 rapid**，paddle 只作为
-可选回退（旧 params.json 里写 paddle 依然能跑，但需要真的装了 paddleocr）。
+V4 起只用 RapidOCR（ONNX Runtime）：快一个量级、模型可随程序打包；
+PaddleOCR 无法打成 exe，已在 V4.0 移除。旧 params.json 里写
+`ocr_engine: "paddle"` 会自动回落到 rapid，不需要改旧配置。
 
-引擎实例按名字缓存：`get_engine()` 连续调用返回同一个对象；params 里的
-`ocr_engine` 改了（或测试调用 `reset()`）才会换引擎。切引擎不做卸载，
-只丢引用，旧模型由 GC 回收。
+引擎实例按名字缓存：`get_engine()` 连续调用返回同一个对象；测试调用
+`reset()` 会清掉缓存（加载失败也会缓存异常，避免反复尝试拖慢流程）。
 
 params.json 相关字段：
-    "ocr_engine": "rapid"（默认）|"paddle"
-    "ocr_engine_options": {"use_cls": true, "upscale": 1, "model_dir": "..."}
+    "ocr_engine": "rapid"（唯一可用值；其它值一律回落到 rapid）
+    "ocr_engine_options": {"use_cls": false, "upscale": 1, "model_dir": "..."}
 """
 
 import json
@@ -19,7 +18,7 @@ import threading
 import time
 
 DEFAULT_ENGINE = "rapid"
-ENGINES = ("paddle", "rapid")
+ENGINES = ("rapid",)
 
 _lock = threading.Lock()
 _instance = None
@@ -54,12 +53,9 @@ def engine_options(params=None):
 
 
 def _builder(name):
-    """取某个引擎的构造函数；模块级 import 留在这里，避免同时加载两个 OCR 包。"""
-    if name == "rapid":
-        from core.ocr import rapid_engine
-        return rapid_engine.build
-    from core.ocr import paddle_engine
-    return paddle_engine.build
+    """取引擎构造函数；模块级 import 留在这里，避免导入期加载 OCR 包 / 模型。"""
+    from core.ocr import rapid_engine
+    return rapid_engine.build
 
 
 def get_engine(params=None):

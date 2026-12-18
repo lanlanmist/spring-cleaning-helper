@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""OCR 冒烟：只依赖 rapidocr（完全不碰 paddle），用来判定「换引擎后能不能打成单文件 exe」。
+"""OCR 冒烟：只用 rapidocr，用来判定「换引擎后能不能打成单文件 exe」。
 
 它同时是 S3 3.3 的纯净 venv 冒烟和 3.4 的 onefile 冒烟入口：两条验收跑的是同一份代码，
 只是前者用 python 跑源码、后者用打包出来的 exe 跑。
@@ -98,7 +98,7 @@ def describe_rapidocr():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="RapidOCR 冒烟（不含 paddle）")
+    parser = argparse.ArgumentParser(description="RapidOCR 冒烟")
     parser.add_argument("--img", help="要识别的图片路径")
     parser.add_argument("--models", help="外置模型目录（三个 onnx）")
     parser.add_argument("--repeat", type=int, default=1, help="重复识别次数，取平均")

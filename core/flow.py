@@ -47,6 +47,12 @@ S18（2026-12-03 用户反馈“卡在题目页、像是返回失败”）：组
 按完不校验，把这一屏交回 `_turn`，最后读成“读到 0 张任务卡 → 没有要刷的科目”，
 20 题就收工。现在结果页改点页面上的「返回」按钮，按完还要确认真的离开了
 练习页，没离开就再退一次。
+
+S22（2026-12-09 用户要求）：科目清单分两类——选择题（老流程）与**简答题**
+（默认 `[风险传导]`）。简答题点进去是聊天页，`sm.quiz_page()` 永远认不出，
+所以这一类的进卡校验不走“题型标签 + 1/5”，改为直接把这一屏交给 `Session`
+的 CDP 简答流程（`core/essay.py`）。两类各自排队、选择题优先；简答题还要
+`essay_ready`（CDP + 内置浏览器答案来源都在）才排得上，否则连试都不试。
 """
 
 from config import WORD_GROUP_END
@@ -108,6 +114,15 @@ class SupermodeFlow(object):
         raw = self.config.get("subjects")
         self.subjects_text = raw if isinstance(raw, str) else subject_list.DEFAULT_TEXT
         self.rules = subject_list.parse(self.subjects_text)
+        # 简答题清单（S22）：与选择题同一套写法，默认 `[风险传导]`
+        raw_essay = self.config.get("essay_subjects")
+        self.essay_text = (raw_essay if isinstance(raw_essay, str)
+                           else subject_list.DEFAULT_ESSAY_TEXT)
+        self.essay_rules = subject_list.parse(self.essay_text, essay=True)
+        # 简答题能不能刷：要 CDP 读写聊天页 + 内置浏览器给文本答案，两样都在
+        # 才置 True（Session 起跑时设）。False 时简答规则一条都不排。
+        self.essay_ready = False
+        self.subject_essay = False
 
         self.refreshes = 0         # 已用掉的重进次数
         self.cards = 0             # 已进过的答题页张数
@@ -150,12 +165,18 @@ class SupermodeFlow(object):
     def _log_subjects(self):
         """起跑时把清单念一遍：配错了不用等跑完才发现。"""
         if self.rules:
-            self._log("超能模式：只刷 %s。" % subject_list.summary(self.rules))
+            self._log("超能模式：选择题只刷 %s。" % subject_list.summary(self.rules))
         elif self.subjects_text:
-            self._log("超能模式：科目清单认不出（%s），这一轮不筛选。"
+            self._log("超能模式：选择题清单认不出（%s），这一类不筛选。"
                       % self.subjects_text)
         else:
-            self._log("超能模式：科目清单为空，这一轮按“已练习最少”挑卡。")
+            self._log("超能模式：选择题清单为空，这一类按“已练习最少”挑卡。")
+        if self.essay_rules and self.essay_ready:
+            self._log("超能模式：简答题只刷 %s。"
+                      % subject_list.summary(self.essay_rules))
+        elif self.essay_rules:
+            self._log("超能模式：简答题清单是 %s，但这次没接上 CDP / 内置浏览器，"
+                      "不刷简答题。" % subject_list.summary(self.essay_rules))
 
     # ------------------------------------------------------------------
     # 五个动作
@@ -274,8 +295,15 @@ class SupermodeFlow(object):
             else:
                 self._log("超能模式：「%s」读不到任务目标，进卡后按本组题数补算。"
                           % self.subject)
+        # 题目类型跟着卡走：简答题的页在 `_enter_next` 里不走答题页那一套
+        self.subject_essay = bool(getattr(card, "essay", False))
         self.target, self.practiced = card.target, card.practiced
         self._last_key = key
+
+    @property
+    def essay_active(self):
+        """当前科目是不是简答题（`Session` 据此分流到 CDP 问答流程）。"""
+        return bool(self.subject_essay)
 
     def _needs(self, card):
         """这张卡还要不要刷：已达标/读不到目标就跳过（跳过一次记一次日志）。"""
@@ -321,22 +349,42 @@ class SupermodeFlow(object):
         return card
 
     def _choose(self, cards, prefer=None):
-        """按清单顺序挑第一张要刷的卡；`prefer` 给的科目优先（本科目继续）。"""
+        """按清单顺序挑第一张要刷的卡；`prefer` 给的科目优先（本科目继续）。
+
+        选择题清单先排、简答后排（S22）：同一张卡同时被两类清单写到时按
+        选择题处理，不会因为两个页面的判据不同而反复横跳。简答题没接上
+        CDP / 内置浏览器时（`essay_ready` 为假）整队跳过。
+        """
         pool = [card for card in cards if card.action is not None]
-        if not self.rules:
-            return self._legacy_pick(pool)
         if prefer:
             for card in pool:
                 if self._key(card) == prefer and self._needs(card):
+                    # 重进同一科：题型沿用当前科目（换组不换类型）
+                    card.essay = self.subject_essay
                     return card
-        for rule in self.rules:
+        if not self.rules:
+            # 选择题清单为空 = 这一类不筛选，走老规则挑“已练习最少”。清单里写到
+            # 的简答卡不参与这一档：它们要进的是聊天页，当选择题点进去必然失败。
+            legacy = [card for card in pool if not self._essay_match(card)]
+            if legacy:
+                return self._legacy_pick(legacy)
+        rules = list(self.rules)
+        if self.essay_ready:
+            rules += list(self.essay_rules)
+        for rule in rules:
             for card in pool:
                 if not rule.matches(card.title, card.group):
                     continue
                 self._canonical(card, rule)
+                card.essay = rule.essay
                 if self._needs(card):
                     return card
         return None
+
+    def _essay_match(self, card):
+        """这张卡是不是简答题清单里写的那一类。"""
+        return any(rule.matches(card.title, card.group)
+                   for rule in self.essay_rules)
 
     def _legacy_pick(self, pool):
         """清单为空时的老规则：已练习最少的卡，跳过刚离开的那张。
@@ -347,7 +395,11 @@ class SupermodeFlow(object):
         fresh = [card for card in pool
                  if self._key(card) != self._last_key
                  and self._key(card) not in self.spent]
-        return self.dashboard.pick(fresh or pool)
+        picked = self.dashboard.pick(fresh or pool)
+        if picked is not None:
+            # 老规则只挑选择题卡：卡对象会跨轮复用，上一轮标成简答的残值要擦掉
+            picked.essay = False
+        return picked
 
     # ------------------------------------------------------------------
     # 内部：导航
@@ -455,11 +507,12 @@ class SupermodeFlow(object):
             return False
         return sm.find_text(lines, RESULT_BACK) is not None
 
-    @staticmethod
-    def _still_in_quiz(lines):
-        """还在练习页吗：答题页（题型 + 进度）或「再来一组」结果页都算。"""
-        return sm.quiz_page(lines) is not None \
-            or SupermodeFlow._result_page(lines)
+    def _still_in_quiz(self, lines):
+        """还在练习页吗：答题页（题型 + 进度）、「再来一组」结果页，或简答聊天页。"""
+        if sm.quiz_page(lines) is not None or self._result_page(lines):
+            return True
+        # S22：简答聊天页没有题型标签也没有 1/5，按它自己的特征认
+        return self.subject_essay and sm.essay_page(lines)
 
 
     def _enter_next(self, lines, prefer=None):
@@ -477,9 +530,20 @@ class SupermodeFlow(object):
             return None, []
         self.cards += 1
         self._begin(card)
-        frame, lines = self.dashboard.enter(card)
+        frame, lines = self.dashboard.enter(card,
+                                           expect_essay=self.subject_essay)
         if not lines:
             return None, []
+        if self.subject_essay:
+            # 简答题点进去是聊天页：没有题型标签与 1/5，交给 Session 的 CDP
+            # 流程一题一题作答；预算已经按卡上的任务目标冻结好了
+            self._log("超能模式：进入简答题「%s」，用 CDP 逐题作答。" % self.subject)
+            if not self.budget:
+                self.budget = sm.auto_limit(card.target, 0)
+                if self.budget:
+                    self._log("超能模式：「%s」按任务目标算上限 %d 题。"
+                              % (self.subject, self.budget))
+            return frame, lines
         kind = sm.quiz_page(lines)
         if kind is None:
             self._log("超能模式：点进去的这一屏不是答题页，先停在这里。")

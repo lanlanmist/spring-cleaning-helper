@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""双引擎金标 A/B：同一份语料、同一条产品解析路径，只换 OCR 引擎。
+"""RapidOCR 金标基准：同一份语料、同一条产品解析路径，量准确率与耗时。
 
-`check_gold.py` 只回答「命中几个」；这里回答「为什么」——同一张图两个引擎各认出
+`check_gold.py` 只回答「命中几个」；这里回答「为什么」——每张图认出了
 多少行、字母差在哪、每次调用花了多少毫秒。逐行 diff 按文本行序列比对，两侧独有的
 行都列出来：丢整行说明是漏检，同一行文字不同说明是识别错字。
 
@@ -10,14 +10,14 @@
 
 `--rapid-limit` 用来量「速度换召回」：det 的短边下限（包内默认 736）决定推理面积，
 是唯一能真正换速度的旋钮（3.2 结论，见 docs/S3_OCR_SPIKE.md §8.1）。
+V4.0 起只剩 RapidOCR，不再有第二个引擎做基线；带档位的跑法与第一个结果（默认 rapid）对比。
 
 用法（项目根目录）：
-    python tools/bench_ocr.py                        # paddle 与 rapid 都跑
-    python tools/bench_ocr.py --engines rapid        # 只跑 rapid
+    python tools/bench_ocr.py                        # 跑 rapid 基线
     python tools/bench_ocr.py --rapid-limit 640,576  # 追加 det 档位，得曲线
     python tools/bench_ocr.py --json _bench.json     # 另存逐条明细
 
-退出码：0 正常；3 某个 rapid 档位的解析成功率低于 paddle（3.3 的硬验收）。
+退出码：0 正常；3 某个 rapid 档位的解析成功率低于基线（3.3 的硬验收）。
 """
 
 import argparse
@@ -52,8 +52,8 @@ DIFF_MAX = 6        # 逐行 diff 每侧最多列几行
 def _load_check_gold():
     """同口径的唯一来源按文件路径加载。
 
-    不能 `import check_gold`——那要把 tools 目录塞进 sys.path，会和 paddleocr
-    内部的 tools 抢名字（v4-s3-spike 那次 `import paddleocr` 崩掉就是这个）。
+    不能 `import check_gold`——那要把 tools 目录塞进 sys.path，会和第三方包
+    自带的同名 tools 子包抢名字（v4-s3-spike 那次就因此导入失败）。
     """
     spec = importlib.util.spec_from_file_location(
         "_bench_check_gold", os.path.join(TOOLS, "check_gold.py"))
@@ -114,8 +114,7 @@ def diff_lines(left, right):
 def plan(engines, rapid_limits):
     """命令行展开成 [(标签, 引擎名, options), ...]。
 
-    limit 档位只对 rapid 有意义（paddle 的 det 尺寸不在本项目控制范围内），
-    所以带档位的跑法一律追加在列表尾部、标签带 @数值。
+    limit 档位只对 rapid 有意义，所以带档位的跑法一律追加在列表尾部、标签带 @数值。
     """
     names = [name.strip() for name in (engines or "").split(",") if name.strip()]
     todo = [(name, name, {}) for name in names]
@@ -207,17 +206,15 @@ def print_engine(result):
 
 
 def print_compare(results):
-    """每个非 paddle 档位都和 paddle 比一次；返回 [(标签, base 汇总, 该档汇总)]。"""
-    base = next((item for item in results if item["label"] == "paddle"), None)
-    if base is None:
+    """每个非基线的档位都和第一个结果（默认 rapid）比一次；返回 [(标签, base 汇总, 该档汇总)]。"""
+    if not results:
         return []
+    base = results[0]
     base_summary = summarize(base["rows"])
     verdicts = []
-    for result in results:
-        if result is base:
-            continue
+    for result in results[1:]:
         summary = summarize(result["rows"])
-        print(f"\n对比 paddle -> {result['label']}")
+        print(f"\n对比 {base['label']} -> {result['label']}")
         print(f"  解析成功率 {base_summary['hit']}/{base_summary['scored']}"
               f" -> {summary['hit']}/{summary['scored']}")
         if base_summary["mean_ms"]:
@@ -268,9 +265,9 @@ class Tee:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="双引擎金标 A/B")
-    parser.add_argument("--engines", default="paddle,rapid",
-                        help="逗号分隔，默认 paddle,rapid")
+    parser = argparse.ArgumentParser(description="RapidOCR 金标基准")
+    parser.add_argument("--engines", default="rapid",
+                        help="逗号分隔的引擎名（V4.0 只有 rapid）")
     parser.add_argument("--rapid-limit", default="",
                         help="逗号分隔的 det 短边档位（如 640,576）；"
                              "不传则只用包内默认 736")
@@ -303,10 +300,8 @@ def run(args):
         results.append(result)
 
     verdicts = print_compare(results)
-    left = next((item for item in results if item["label"] == "paddle"), None)
-    right = next((item for item in results if item["label"] == "rapid"), None)
-    if left and right and not args.no_diff:
-        print_diff(left, right)
+    if len(results) >= 2 and not args.no_diff:
+        print_diff(results[0], results[1])
 
     if args.json:
         out = os.path.join(ROOT, args.json)
@@ -319,7 +314,7 @@ def run(args):
     failed = [label for label, base_summary, summary in verdicts
               if summary["hit"] < base_summary["hit"]]
     if failed:
-        print(f"\nFAIL: {', '.join(failed)} 的解析成功率低于 paddle")
+        print(f"\nFAIL: {', '.join(failed)} 的解析成功率低于基线")
         return 3
     print("\nOK")
     return 0

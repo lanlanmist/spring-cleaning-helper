@@ -13,9 +13,10 @@
 
 import unittest
 
-from config import AI_RETRY_TIP, AUTO_AI_WAIT_S
+from config import AI_RETRY_TIP, AUTO_AI_WAIT_S, DEFAULT_ESSAY_PROMPT
 from core.answer import pagejs
-from core.answer.source import BrowserAnswerSource
+from core.answer.source import (BrowserAnswerSource, EssayAnswerSource,
+                                clean_essay)
 from core.answer.wait import Probe
 
 OPTIONS = {"A": {"text": "封装"}, "B": {"text": "继承"},
@@ -26,10 +27,11 @@ class Cfg:
     """RunConfig 的最小替身：这几个字段是本模块唯一读的。"""
 
     def __init__(self, prompt="请给出答案。", ai_wait_ms=15000,
-                 delay_auto=False):
+                 delay_auto=False, essay_prompt=""):
         self.prompt = prompt
         self.ai_wait_ms = ai_wait_ms
         self.delay_auto = delay_auto
+        self.essay_prompt = essay_prompt
 
 
 class FakeClock:
@@ -481,6 +483,86 @@ class ComposeTest(SourceTestCase):
         source, _browser, _logs = self.make(
             [idle()], cfg=Cfg(ai_wait_ms=9000, delay_auto=True))
         self.assertEqual(source._timeout_s(), AUTO_AI_WAIT_S)
+
+
+class CleanEssayTest(unittest.TestCase):
+    """S22：AI 的回复要压成能直接粘进聊天框的一行答案。"""
+
+    def test_prefix_and_markdown_are_stripped(self):
+        self.assertEqual(clean_essay("**答案：**加强客户身份识别"),
+                         "加强客户身份识别")
+
+    def test_line_breaks_fold_into_one_line(self):
+        """聊天框是单行 textarea，换行会被吞掉，所以先并成一行。"""
+        self.assertEqual(clean_essay("风险按层级传导\n最终落到客户"),
+                         "风险按层级传导 最终落到客户")
+
+    def test_tail_explanation_is_dropped(self):
+        self.assertEqual(clean_essay("逐级传导至客户。\n解析：因为…"),
+                         "逐级传导至客户。")
+
+    def test_code_fence_is_unwrapped(self):
+        self.assertEqual(clean_essay("```\n分级管控\n```"), "分级管控")
+
+    def test_long_answer_is_trimmed_at_a_sentence_end(self):
+        # 第一句在 80 字的后半段收尾：宁可短一句，也不把一句话劈成两半
+        text = "风险逐级传导" * 8 + "。" + "补充说明" * 20
+        got = clean_essay(text)
+        self.assertLessEqual(len(got), 80)
+        self.assertEqual(got, "风险逐级传导" * 8 + "。")
+
+    def test_empty_text(self):
+        self.assertEqual(clean_essay(""), "")
+        self.assertEqual(clean_essay(None), "")
+
+
+class EssaySourceTest(SourceTestCase):
+    """S22：同一个内置浏览器，答案要的是一段文字而不是选项字母。"""
+
+    def make_essay(self, probes, reply="", cfg=None, logs=None):
+        browser = FakeBrowser(probes, reply=reply)
+        clock = FakeClock()
+        logs = logs if logs is not None else []
+        source = EssayAnswerSource(browser, cfg or Cfg(), clock=clock,
+                                   sleep=clock.sleep, log=logs.append)
+        return source, browser, logs
+
+    def test_answer_comes_back_as_one_line_text(self):
+        source, _browser, logs = self.make_essay(
+            [idle(), generating()] + [answer("答案：风险逐级传导，最终落到客户。")] * 8)
+        self.assertEqual(source("请说明风险传导的路径"),
+                         "风险逐级传导，最终落到客户。")
+        self.assertTrue(any("简答题答案：" in line for line in logs))
+
+    def test_prompt_is_the_essay_one_and_has_no_option_lines(self):
+        source, browser, _logs = self.make_essay(
+            [idle(), generating()] + [answer("分级管控")] * 8)
+        source("请说明风险传导的路径", {"A": {"text": "封装"}})
+        sent = browser.sent[0]
+        self.assertIn(DEFAULT_ESSAY_PROMPT.splitlines()[0], sent,
+                      "默认用 config 里的简答指令，不是选择题那串")
+        self.assertTrue(sent.endswith("请说明风险传导的路径"))
+        self.assertNotIn("A. 封装", sent)
+
+    def test_hand_written_essay_prompt_wins(self):
+        source, browser, _logs = self.make_essay(
+            [idle(), generating()] + [answer("分级管控")] * 8,
+            cfg=Cfg(essay_prompt="这是简答题，50 字内作答"))
+        source("题干")
+        self.assertEqual(browser.sent[0], "这是简答题，50 字内作答\n题干")
+
+    def test_short_answer_is_not_treated_as_placeholder(self):
+        """简答答案可能就四个字，不能按选择题那条“短文本=占位词”丢掉。"""
+        source, _browser, _logs = self.make_essay(
+            [idle()] + [answer("分级管控")] * 8)
+        self.assertEqual(source("题干"), "分级管控")
+
+    def test_empty_reply_returns_none(self):
+        source, _browser, logs = self.make_essay(
+            [idle(), generating()] + [Probe(False, "", True)] * 200,
+            cfg=Cfg(ai_wait_ms=3000))
+        self.assertIsNone(source("题干"))
+        self.assertTrue(any("没有可用的文字答案" in line for line in logs))
 
 
 if __name__ == "__main__":

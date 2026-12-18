@@ -82,8 +82,12 @@ class Dashboard(object):
             self._log("挑中「%s」：%s" % (card.title, card.summary()))
         return card
 
-    def enter(self, card):
-        """点卡上的「前往答题」，等新页面就绪；返回 `(frame, lines)`。"""
+    def enter(self, card, expect_essay=False):
+        """点卡上的「前往答题」，等新页面就绪；返回 `(frame, lines)`。
+
+        `expect_essay`（S22）：这张卡是简答题，点进去是聊天页而不是答题页，
+        所以不用“题型标签 + 1/5”校验——那一屏的判据在 `core/essay.py` 里。
+        """
         if card is None or card.action is None:
             self._log("这张卡没有「前往答题」按钮，点不了。")
             return None, []
@@ -93,6 +97,9 @@ class Dashboard(object):
             self._log("点击没有成功。")
             return None, []
         frame, lines = self.spine.wait_page()
+        if expect_essay:
+            self._log("已进入简答题陪练页（聊天页，交给 CDP 逐题作答）。")
+            return frame, lines
         kind = sm.quiz_page(lines)
         if kind is None:
             self._log("这一屏不像答题页（没找到题型标签），先不交出去。")

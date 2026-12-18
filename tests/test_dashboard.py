@@ -141,6 +141,22 @@ class EnterTest(unittest.TestCase):
         dashboard.enter(card)
         self.assertIn("不像答题页", "\n".join(spine.logs.lines))
 
+    def test_enter_essay_card_does_not_demand_a_quiz_page(self):
+        """S22：简答题点进去是聊天页，没有题型标签也不该判“不像答题页”。"""
+        chat = [(bx(300, 120, 800, 180), "风险传导陪练"),
+                (bx(600, 2900, 900, 2960), "按住说话")]
+        pages = home_pages()
+        pages[-1] = make_pages([(100, chat)])[0]
+        spine, _device = build(pages, on_tap=step_page, steps_shell=SHELL)
+        dashboard = Dashboard(spine)
+        dashboard.open(PACKAGE)                    # 先走到「我的任务」页
+        card = sm.Card(title="风险传导", y=1231, action=(914.0, 1231.0))
+        frame, lines = dashboard.enter(card, expect_essay=True)
+        self.assertIsNotNone(frame)
+        self.assertEqual(chat, lines)
+        self.assertIn("已进入简答题陪练页", "\n".join(spine.logs.lines))
+        self.assertNotIn("不像答题页", "\n".join(spine.logs.lines))
+
 
 class LocateTest(unittest.TestCase):
     """S11：找卡要能翻屏——坐标只对当前这一屏有效，认到哪屏就在哪屏点。"""

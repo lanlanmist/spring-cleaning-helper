@@ -133,6 +133,27 @@ class SessionExporterTest(unittest.TestCase):
                          f"编译型语言{CONTENT_SEPARATOR}用 JVM 运行")
         self.assertEqual(sheet.cell(row=2, column=6).value, "A,C")
 
+    def test_essay_record_writes_our_own_answer(self):
+        """S22：简答题不给官方答案，md 里写的是我方作答的那段话。"""
+        exporter = self.export()
+        exporter.add({"qtype": "简答题", "question": "请说明风险传导的路径",
+                      "options": {}, "correct": "",
+                      "answer": "风险逐级传导，最终落到客户。"})
+        exporter.finalize()
+        text = self.read_md()
+        self.assertIn("**作答：风险逐级传导，最终落到客户。**", text)
+        self.assertNotIn(MISSING_CORRECT, text)
+
+    @unittest.skipUnless(HAS_OPENPYXL, "未安装 openpyxl")
+    def test_essay_record_xlsx_content_is_the_answer(self):
+        exporter = self.export()
+        exporter.add({"qtype": "简答题", "question": "请说明风险传导的路径",
+                      "options": {}, "correct": "", "answer": "风险逐级传导。"})
+        sheet = self.load_xlsx().active
+        self.assertEqual("风险逐级传导。", sheet.cell(row=2, column=5).value)
+        self.assertEqual("简答题", sheet.cell(row=2, column=3).value)
+        self.assertIn(sheet.cell(row=2, column=6).value, (None, ""))
+
     def test_md_appends_in_order(self):
         exporter = self.export()
         exporter.add(record(question="第一题"))

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""用人工金标核对「选项字母集合 + 题干开头」，可切 paddle / rapid 对比。
+"""用人工金标核对「选项字母集合 + 题干开头」（RapidOCR）。
 
 金标在 `tests/fixtures/gold_answers.json`，由人眼看图逐条填写（S3 3.0b）。
 两项指标分开看，才能区分是 OCR 的问题还是解析的问题：
@@ -19,7 +19,7 @@ S5.5b 删除，等价实现现在是 `core.vision`）：全屏解析后选项不
 
 用法（项目根目录）：
     python tools/check_gold.py rapid
-    python tools/check_gold.py paddle --mode full --json _gold_paddle.json
+    python tools/check_gold.py rapid --mode full --json _gold_rapid.json
 """
 
 import argparse
@@ -148,7 +148,7 @@ def make_ocr(name, options=None):
 
 def main():
     parser = argparse.ArgumentParser(description="金标核对（letters + q_head）")
-    parser.add_argument("engine", choices=("rapid", "paddle"))
+    parser.add_argument("engine", choices=("rapid",))
     parser.add_argument("--mode", choices=("vision", "full", "band"),
                         default="vision",
                         help="vision=App 现状（默认） full=只看全屏 "

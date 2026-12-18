@@ -55,9 +55,10 @@ disabled`、DeepSeek 的 `aria-disabled=true`），拿它要求"稳定"的结果
 交给提纯——与 S6a 的约定一致，不猜、不无限等。
 """
 
+import re
 import time
 
-from config import AI_RETRY_TIP, AUTO_AI_WAIT_S
+from config import AI_RETRY_TIP, AUTO_AI_WAIT_S, DEFAULT_ESSAY_PROMPT
 from core.answer import pagejs
 from core.answer.extract import extract_answer, looks_multi
 from core.answer.wait import (POLL_S, STABLE_POLLS, STOPPED, STABLE, TIMEOUT,
@@ -126,20 +127,24 @@ class _FreshProbe:
     """
 
     def __init__(self, owner, baseline, letters=None, now=None, count=0,
-                 msg_id=""):
+                 msg_id="", placeholder_len=PLACEHOLDER_MAX_LEN):
         self._owner = owner
         self._baseline = baseline
         self._baseline_count = int(count or 0)
         self._baseline_id = str(msg_id or "")
         self._letters = [str(x) for x in (letters or ()) if str(x)]
         self._now = now or (lambda: 0.0)
+        # 简答题（S22）传 0：短答案（“加强校验”）是正常答案，不是占位词
+        self._placeholder_len = int(placeholder_len)
         self.changed = False
         self._last = None
         self._changed_at = None
 
     def _placeholder(self, text):
         """短文本里连一个选项字母都没有 → 站点的占位词（信息整理中/搜索中）。"""
-        if len(text) >= PLACEHOLDER_MAX_LEN:
+        if self._placeholder_len <= 0:
+            return False
+        if len(text) >= self._placeholder_len:
             return False
         upper = text.upper()
         return not any(letter.upper() in upper for letter in self._letters)
@@ -403,3 +408,113 @@ class BrowserAnswerSource:
             self._fatal(message)
         except Exception:                           # noqa: BLE001 —— 不停机也要能收尾
             pass
+
+
+# ---------------------------------------------------------------------------
+# 简答题（S22）：同一套“发、等、读”，要的却是一段文字
+# ---------------------------------------------------------------------------
+# App 的输入框不是作文本用的：AI 在 50 字内答完就够，读到长答案时截到 80 字，
+# 优先在句号/分号处断开，别把一句话劈成两半
+ESSAY_MAX_CHARS = 80
+_ESSAY_FENCE_RE = re.compile(r"```[A-Za-z0-9+#._-]*\n?(.*?)```", re.S)
+_ESSAY_PREFIX_RE = re.compile(r"^\s*(?:答案|回答|答|简答)\s*[:：]\s*")
+# AI 习惯在答案后面补一段“解析：…”，那不是要粘进答题框的内容
+_ESSAY_TAIL_RE = re.compile(r"\n\s*(?:解析|解释|说明|理由|备注)\s*[:：]")
+_ESSAY_STRIP = " \t-*•>#"
+
+
+def clean_essay(text, max_chars=ESSAY_MAX_CHARS):
+    """AI 回复 → 能直接粘进聊天框的一行答案。
+
+    真机上 AI 会带 markdown 粗体、代码围栏、列表符号，偶尔还先来一句
+    “答案：”或补一段“解析：”。聊天框是单行 textarea，换行会被吞掉，
+    所以这里压成一行、去掉格式、剥掉套话，再按字数截断。
+    """
+    out = _ESSAY_FENCE_RE.sub(lambda match: match.group(1), text or "")
+    out = _ESSAY_TAIL_RE.split(out, 1)[0]
+    out = out.replace("**", "").replace("`", "")
+    lines = [line.strip(_ESSAY_STRIP) for line in out.splitlines()]
+    out = " ".join(part for part in lines if part)
+    out = _ESSAY_PREFIX_RE.sub("", out).strip()
+    out = re.sub(r"\s+", " ", out).strip()
+    try:
+        limit = int(max_chars or 0)
+    except (TypeError, ValueError):
+        limit = ESSAY_MAX_CHARS
+    if limit > 0 and len(out) > limit:
+        cut = out[:limit]
+        for mark in "。；！？.;":
+            at = cut.rfind(mark)
+            if at >= limit // 2:
+                cut = cut[:at + 1]
+                break
+        out = cut.strip()
+    return out
+
+
+class EssayAnswerSource(BrowserAnswerSource):
+    """简答题的答案来源：同一个内置浏览器，答案要的是一段文字。
+
+    与选择题那条的差别只在两头：发出去的题面用 `essay_prompt`（“这是简答题，
+    50 字内直接回答”），收回来的回复交给 `clean_essay()` 压成一行。中间的
+    “等上一轮结束 / 别把旧回复当新回复 / 发不出去就停机”全部继承父类——
+    这些坑与题型无关，选择题真机踩过的，简答题一样会踩。
+    """
+
+    def __call__(self, question_text, options=None, miss=0):
+        """问一次内置浏览器；读不到返回 None（上层跳过本题）。"""
+        if self._should_stop():
+            return None
+        before = self._ensure_idle()
+        if before is None:
+            return None
+
+        baseline = self._reply_text()
+        result = self._send(self._compose_essay(question_text))
+        if not pagejs.send_ok(result):
+            hint = ("登录态可能已失效，请到“AI 网页”页登录后再跑。"
+                    if result == pagejs.NO_SEND else "")
+            self._log("内置浏览器没能发出简答题（%s），本题跳过。%s"
+                      % (pagejs.describe(result), hint))
+            if result == pagejs.NO_SEND:
+                self._stop_run("内置浏览器发不出简答题（点了发送键但输入框里的字"
+                               "没被收走），本次任务已停止。请到“AI 网页”页确认"
+                               "已登录、且页面上能手动把题发出去。")
+            return None
+
+        self._wait_started(baseline, before.count)
+        started = self._now()
+        fresh = _FreshProbe(self, baseline, letters=(), now=self._now,
+                            count=before.count, msg_id=before.msg_id,
+                            placeholder_len=0)
+        status, reply = self._make_waiter(fresh).run()
+        grace = 0
+        while (status == TIMEOUT and not fresh.changed
+               and grace < GRACE_ROUNDS and self._still_generating()):
+            grace += 1
+            self._log("等了 %.0fs 页面还在生成（一个新字都没吐），再宽限 %.0fs…"
+                      % (self._now() - started, self._timeout_s()))
+            status, reply = self._make_waiter(fresh).run()
+        waited = self._now() - started
+        if status == STOPPED:
+            return None
+        if baseline and not fresh.changed:
+            self._log("没等到新回复（页面上还是上一题的答案），本题跳过。")
+            return None
+        answer = clean_essay(reply)
+        if not answer:
+            head = " ".join(str(reply or "").split())[:200]
+            self._log("内置浏览器的回复里没有可用的文字答案（等待 %.1fs）：%s"
+                      % (waited, head or "（空回复）"))
+            return None
+        self._log("简答题答案：%s（等待 %.1fs，%s）"
+                  % (answer, waited,
+                     "稳定" if status == STABLE else "到上限，按部分结果"))
+        return answer
+
+    def _compose_essay(self, question_text):
+        """简答的题面：简答专用的 prompt + 题干（不带选项行）。"""
+        prompt = (getattr(self.cfg, "essay_prompt", "")
+                  or DEFAULT_ESSAY_PROMPT).strip()
+        question = str(question_text or "").strip()
+        return "\n".join(part for part in (prompt, question) if part)

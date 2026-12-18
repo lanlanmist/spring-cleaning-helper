@@ -18,6 +18,7 @@ import numpy as np
 from config import AI_ANSWER_MAX_MISS
 from core.session import Session
 from tests.fakes import FakeAdb, FakeClock, RecordingHooks
+from tests.test_essay import FakeCdp, FakePage
 from tests.test_session_fsm import run_config
 
 FRAME = np.zeros((1000, 600, 3), dtype=np.uint8)
@@ -46,6 +47,10 @@ class FakeFlow:
         self.limit = limit
         self.token = token
         self.subject = subject
+        # S22：简答题开关。默认关着，简答用例自己打开——其余用例仍走 OCR 状态机
+        self.essay_ready = False
+        self.essay_active = False
+        self.essay_rules = []
 
     def auto_limit(self):
         return self.limit
@@ -297,6 +302,90 @@ class PendingTest(unittest.TestCase):
         self.assertFalse(session.run_once())      # ocr 返回空 → 本轮失败
         self.assertEqual(1, adb.screencaps)
         self.assertIn("OCR 识别失败或无内容", hooks.texts())
+
+
+class FakeExporter(object):
+    """只收记录，不落盘。"""
+
+    def __init__(self):
+        self.records = []
+
+    def add(self, record):
+        self.records.append(record)
+
+    def finalize(self):
+        pass
+
+
+class EssayRoundTest(unittest.TestCase):
+    """S22：简答科目不走 OCR 状态机，交给 CDP 一问一答。
+
+    聊天页上的事全在 `tests/test_essay.py`；这里测接线：哪一轮该分流、答完怎么
+    记账、答不上来几次会换科目。
+    """
+
+    def make_essay(self, page, flow=None, cfg=None, cdp=None,
+                   answerer=None):
+        flow = flow if flow is not None else FakeFlow((None, []))
+        flow.essay_active = True
+        flow.essay_ready = True
+        hooks = RecordingHooks()
+        clock = FakeClock()
+        session = Session(
+            FakeAdb([FRAME]), cfg or run_config(), hooks,
+            ocr=lambda frame: [],
+            clock=clock.now, waiter=clock.advance, flow=flow,
+            cdp=cdp if cdp is not None else FakeCdp(page),
+            essay_answerer=answerer or (lambda question: "风险逐级传导。"))
+        return session, hooks, flow
+
+    def test_round_answers_one_question_through_cdp(self):
+        page = FakePage(["请说明风险传导的路径", "第二题"])
+        session, hooks, _flow = self.make_essay(page)
+        self.assertTrue(session.run_once())
+        self.assertEqual(1, session.stats["answered"])
+        self.assertEqual(["风险逐级传导。"], page.sent)
+        self.assertIn("简答题已作答（本次共 1 题）：风险逐级传导。", hooks.texts())
+
+    def test_record_is_marked_as_an_essay_question(self):
+        page = FakePage(["请说明风险传导的路径", "第二题"])
+        session, _hooks, _flow = self.make_essay(page)
+        exporter = FakeExporter()
+        session.exporter = exporter
+        session.run_once()
+        record = exporter.records[0]
+        self.assertEqual("简答题", record["qtype"])
+        self.assertEqual("请说明风险传导的路径", record["question"])
+        self.assertEqual("风险逐级传导。", record["answer"])
+        self.assertEqual({}, record["options"])
+        self.assertEqual("", record["correct"])
+
+    def test_unreadable_rounds_skip_the_subject(self):
+        """题干一直加载不出来：试满次数就按老规矩退出重进，而不是整轮停死。"""
+        page = FakePage(["一题"], load_polls=10 ** 6)
+        session, hooks, flow = self.make_essay(
+            page, cfg=run_config(question_limit_enabled=False))
+        for _ in range(AI_ANSWER_MAX_MISS - 1):
+            self.assertFalse(session.run_once())
+        self.assertFalse(session.run_once())
+        self.assertEqual(["skip_subject"], flow.calls)
+        self.assertIn("简答题：等「题干加载完成」超时", hooks.texts())
+
+    def test_prepare_essay_needs_cdp_and_a_text_answer_source(self):
+        flow = FakeFlow((None, []))
+        flow.essay_rules = ["[风险传导]"]
+        session, hooks, _adb = make(flow=flow)
+        session._prepare_essay()
+        self.assertFalse(flow.essay_ready)
+        self.assertIn("简答题需要「CDP 取题通道」", hooks.texts())
+
+    def test_prepare_essay_marks_the_flow_ready(self):
+        flow = FakeFlow((None, []))
+        flow.essay_rules = ["[风险传导]"]
+        session, hooks, _flow = self.make_essay(FakePage(["一题"]), flow=flow)
+        session._prepare_essay()
+        self.assertTrue(flow.essay_ready)
+        self.assertNotIn("简答题需要", hooks.texts())
 
 
 if __name__ == "__main__":

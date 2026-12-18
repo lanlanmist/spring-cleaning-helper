@@ -25,8 +25,8 @@ try:
 
     from adb_service import AdbError
     from app_state import PARAMS_SAVE_DEBOUNCE_MS
-    from config import (DEFAULT_QUESTION_LIMIT, DEFAULT_SCRCPY_OPTIONS,
-                        SCRCPY_OPTIONS)
+    from config import (DEFAULT_ESSAY_PROMPT, DEFAULT_QUESTION_LIMIT,
+                        DEFAULT_SCRCPY_OPTIONS, SCRCPY_OPTIONS)
     from tests.fakes import FakeAdb
     from ui import params_model, theme
     from ui.device_model import DeviceModel
@@ -303,6 +303,35 @@ class ParamsModelTest(ModelTestCase):
         model.flush()
         self.assertEqual(_read(self.path)["supermode"]["subjects"], "",
                          "空串 = 不筛选，不能被归一化改回默认")
+
+    def test_essay_subject_list_defaults_and_round_trips(self):
+        """S22：简答题清单缺省只有 `[风险传导]`，空串照原样存（= 不刷简答）。"""
+        model = self.make()
+        self.assertEqual("[风险传导]", model.supermodeEssaySubjects)
+        self.assertEqual(model.supermodeEssaySubjectsDefault,
+                         model.supermodeEssaySubjects)
+
+        model.supermodeEssaySubjects = "[风险传导][案例分析]"
+        model.flush()
+        self.assertEqual("[风险传导][案例分析]",
+                         _read(self.path)["supermode"]["essay_subjects"])
+
+        model.supermodeEssaySubjects = ""
+        model.flush()
+        self.assertEqual("", _read(self.path)["supermode"]["essay_subjects"],
+                         "空串 = 不刷简答题，不能被归一化改回默认")
+
+    def test_essay_prompt_is_a_separate_key(self):
+        model = self.make()
+        self.assertEqual("", model.essayPrompt,
+                         "文件里没写就是空串，由答案来源退回 config 默认")
+        self.assertEqual(DEFAULT_ESSAY_PROMPT, model.essayPromptDefault)
+
+        model.essayPrompt = "这是简答题，50 字内作答"
+        model.flush()
+        data = _read(self.path)
+        self.assertEqual("这是简答题，50 字内作答", data["essay_prompt"])
+        self.assertEqual("请给出答案。", data["prompt"], "两串指令各存各的")
 
     def test_supermode_signal_fires_once_per_real_change(self):
         model = self.make()
