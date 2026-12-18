@@ -27,11 +27,17 @@ SLOT_LETTER_RE = re.compile(r'^\s*([A-H])\s*[.。．:：]?\s*$')
 OPTION_PREFIX_RE = re.compile(r'^\s*([A-H])\s*[.。．:：]')
 # 严格前缀：整个框只是 "A."（前缀与内容分框）
 OPTION_PREFIX_STRICT_RE = re.compile(r'^\s*([A-H])\s*[.。．:：]\s*$')
-# 水印特征：完整日期 2026-08-04、5 位以上数字串、残缺日期片段 08-04 21:29
+# 选项字母上限：题库目前四选一，代码按用户要求“做一点宽容”预留到 H
+MAX_OPTION_LETTERS = 8
+# 水印特征：完整日期 2026-08-04、残缺日期片段 08-04 21:29、整行纯长数字串
+# （水印里 “8033 57385” 这种）。注意长数字不能按“含 5 位数”判——选项正文里
+# 常出现 11000、10500 这类值；2026-11-27 真机那道 SQL 题四个选项因此全被丢掉，
+# 只剩一个 “00”，豆包只能答“题目不完整”。
 WATERMARK_RE = re.compile(
     r'(20\d{2}\s*[-./]\s*\d{1,2}\s*[-./]\s*\d{1,2}'
-    r'|\b\d{5,}\b'
+    r'|^\s*\d{5,}(?:\s+\d{5,})*\s*$'
     r'|^\s*\d{1,2}\s*[-./]\s*\d{1,2}\s+\d{1,2}[:：]\d{2})')
+
 
 QUESTION_MARKER = "题目"
 HINT_WORD = "查看提示"
@@ -39,6 +45,23 @@ TYPE_WORDS = ("单选题", "多选题", "选择题", "判断题")
 # 选项文本开头混入的水印数字片段（如 "D.22将循环..." 中的 22、"A:8- ..."）
 OPTION_LEAD_DIGITS_RE = re.compile(
     r'^(?:\d{1,4}|[A-H])[:：]?\s*\d{0,2}\s*[-./]\s*')
+# 行首噪声符号：点号之外，OCR 还会把竖带字母旁的中点/圆点/引号混进
+# 选项正文（真机 1125："·B：显示当前操作系统的名称"、'". D:RHEL'）。
+# "-" 故意不收：选项正文常以 "-rwxr-xr-x"、"-l" 这类短横开头。
+OPTION_NOISE = ".。．:：·•・\"'“”‘’"
+LEAD_NOISE_CHARS = '[' + re.escape(OPTION_NOISE) + ']'
+# 与前缀粘连的孤立点号（". D:free -m" 里的点 + 空格）
+LEAD_JUNK_SPACE_RE = re.compile(r'^\s*' + LEAD_NOISE_CHARS + r'+\s+')
+# 噪声符号紧贴下一个字母前缀（"．D：所有人都可访问"、"·B：…"）
+LEAD_JUNK_PREFIX_RE = re.compile(
+    r'^\s*' + LEAD_NOISE_CHARS + r'+(?=[A-H]\s*[.。．:：])')
+# 字母框被 OCR 读成标点后留下的行首残段：q003 的 "：正确"、q002 的
+# "，要求用户单独查看SDK隐私政策"。只收全角标点——ASCII 的 "." 与 "-"
+# 可能是正文（".NET 框架"、"-rwxr-xr-x"），不能无条件削。
+LEAD_PUNCT_RESIDUE_RE = re.compile(r'^\s*[，、；：。．！？…·•・》」』］】）]+')
+# 行首 ASCII 点残渣：真机 1125 第六轮 q003 的判断题选项读成 ".正确"（字母框残影）。
+# 只削“点后面紧跟中文”的情况——".NET 框架" 这类正文点后是英文，不能用。
+LEAD_DOT_CJK_RE = re.compile(r'^\s*[.．]+\s*(?=[\u4e00-\u9fa5])')
 # 代码块语言标签（"sql"/"python" 等独立成框）与"复制"按钮
 CODE_LANG_TAGS = ("sql", "python", "java", "javascript", "c++", "shell", "go")
 CODE_COPY_WORD = "复制"
@@ -102,9 +125,71 @@ def group_rows(ocr_lines, gap_threshold, band_right=0.0):
 
 
 def _clean_option_text(text):
-    """去掉选项前缀残留与开头混入的水印数字。"""
+    """去掉选项前缀残留与开头混入的水印数字。
+
+    题库自带的选项正文常常也带字母前缀（"A:df -h"），OCR 又把左侧字母
+    框与正文读成一框（"D.. D:free -m"），所以前缀要反复剥：先按完整
+    前缀剥，再削掉夹在中间的孤立点号，直到不再变化。
+    """
+    text = text.strip()
+    for _ in range(3):
+        stripped = OPTION_PREFIX_RE.sub("", text, count=1).strip()
+        if stripped == text:
+            break
+        text = stripped
+    text = LEAD_JUNK_SPACE_RE.sub("", text)
+    text = LEAD_JUNK_PREFIX_RE.sub("", text)
     text = OPTION_PREFIX_RE.sub("", text, count=1).strip()
+    text = LEAD_PUNCT_RESIDUE_RE.sub("", text).strip()
+    text = LEAD_DOT_CJK_RE.sub("", text).strip()
     return OPTION_LEAD_DIGITS_RE.sub("", text)
+
+
+def _append_text(text, frag):
+    """把折行/拆框的片段拼到选项正文后面，同一段字不重复拼。
+
+    真机 1125 q002 的 "B.集"：字母框与正文首字连成一框，正文行本身又被
+    单独识别出来，于是 "集" 以残段形式再来一遍，选项成了
+    "集中展示SDK名称和处理规则 集"。
+
+    短片段的重复只认首尾：真机 2026-11-27 的 SQL 题 A 选项折成
+    "...9500,120" + "00"，"00" 夹在 "9000"、"120" 中间，按“出现在
+    别处就算重复”会把折行的尾数整段丢掉——宁可多拼一次。接缝两边
+    都是数字时不空格（"120" + "00" → "12000"）。
+    """
+    frag = (frag or "").strip()
+    if not frag:
+        return text
+    if not text:
+        return frag
+    if len(frag) <= 3 and (text.startswith(frag) or text.endswith(frag)):
+        return text
+    sep = "" if (text[-1].isdigit() and frag[0].isdigit()) else " "
+    return (text + sep + frag).strip()
+
+
+def _fill_orphans(options, q_rows, max_dy):
+    """把题干区里“丢了字母框”的选项行补回空选项。
+
+    真机 q003：A 行的字母框没被识别，剩下的 "A:df -h" 落进了题干区
+    （选项区起点从 B 算起），选项 A 于是为空，AI 只能瞎猜。题干区里以
+    "X:" 开头、且纵向正对着该槽位的行，本质就是那一行选项，直接认领。
+    """
+    for letter, info in options.items():
+        if info["text"]:
+            continue
+        best, best_dy = None, None
+        for r in q_rows:
+            m = OPTION_PREFIX_RE.match(r["text"].strip())
+            if not m or m.group(1) != letter:
+                continue
+            dy = abs(r["y"] - info["pos"][1])
+            if dy > max_dy or (best_dy is not None and dy >= best_dy):
+                continue
+            best, best_dy = r, dy
+        if best is not None:
+            info["text"] = _clean_option_text(best["text"])
+    return options
 
 
 def _merge_visual_lines(rows, threshold):
@@ -134,9 +219,78 @@ def _clean_qline(text):
         return None
     # 行首行号（"1 SELECT ..."）与"题目"标记
     t = LINE_NO_RE.sub("", t)
-    t = re.sub(r'[【\[（(]?\s*题目\s*[:：]?\s*[】\])）]?', '', t)
+    t = re.sub(r'[【\[（(]?\s*题目\s*[:：]?\s*[】\]）)］〗」]?', '', t)
     t = t.replace(HINT_WORD, "").strip()
     return t or None
+
+
+# 被屏幕右缘切断的代码行，行尾常挂在这些“还没写完”的符号上：真机 q005 的
+# `static void clear() { System.out.` 就断在点号。“;”与“,”不在此列——以
+# 分号结尾的代码行通常是写完了的（"cache.clear();"），列进来只会误报。
+CODE_OPEN_TAIL_CHARS = ".,=+-*/<>|&(（[［{【"
+# 成对符号：截断会让其中一边落进屏幕外面
+CODE_PAIRS = (("(", ")"), ("（", "）"), ("[", "]"),
+              ("［", "］"), ("{", "}"), ("【", "】"))
+
+
+def _ascii_ratio(text):
+    """文本里 ASCII 字符的占比；中文自动换行行很低，代码行接近 1。"""
+    return sum(1 for ch in text if ord(ch) < 128) / len(text) if text else 0.0
+
+
+def _tail_open(text):
+    """行尾是不是“话没说完”：挂在开放符号上，或括号/引号没配对。"""
+    t = text.rstrip()
+    if not t:
+        return False
+    if t[-1] in CODE_OPEN_TAIL_CHARS:
+        return True
+    if any(t.count(a) != t.count(b) for a, b in CODE_PAIRS):
+        return True
+    return t.count('"') % 2 == 1 or t.count("'") % 2 == 1
+
+
+def edge_cut_lines(ocr_lines, frame_w, frame_h, layout=DEFAULT_LAYOUT):
+    """疑似被屏幕右缘切断的代码行（文本按 y 升序）。
+
+    代码块不自动换行，超出屏幕右缘的部分会被裁掉，行尾于是挂在开放符号上
+    （`System.out.`），或括号没配对（`main(String[]`）。中文题干自动换行后
+    右边界同样贴着页边（实测 0.89~0.93 屏宽），所以必须再要一个 ASCII 占比
+    条件把它们排除——代码行是 1.00，中文行 ≤0.67。
+
+    返回的文本与 `question_text` 里的行串同源（同一套视觉行重排 + 清洗），
+    调用方可以直接做子串定位。
+    """
+    clean = [(box, t) for box, t in ocr_lines if not is_noise(t)]
+    band_right = frame_w * layout.option_band_ratio
+    rows = group_rows(clean, frame_h * layout.row_tol_ratio, band_right)
+    if not rows:
+        return []
+    tol = frame_h * layout.merge_tol_ratio
+    groups, cur = [], []
+    for r in sorted(rows, key=lambda r: r["y"]):
+        # 与簇首行比、不是与簇内末行比——与 _merge_visual_lines 完全一致，
+        # 否则行距密集的代码块会聚类不同，拼出的行串就位不到题干里
+        if cur and abs(r["y"] - cur[0]["y"]) > tol:
+            groups.append(cur)
+            cur = []
+        cur.append(r)
+    if cur:
+        groups.append(cur)
+
+    hints = []
+    for group in groups:
+        text = _clean_qline(" ".join(r["text"] for r in
+                                     sorted(group, key=lambda r: r["x0"])))
+        if not text:
+            continue
+        if max(r["x1"] for r in group) < frame_w * layout.code_edge_ratio:
+            continue
+        if _ascii_ratio(text) < layout.code_ascii_ratio:
+            continue
+        if _tail_open(text):
+            hints.append(text)
+    return hints
 
 
 def _is_option_like(r, band_right):
@@ -187,6 +341,95 @@ def extract_slots_from_band(band_lines):
     return sorted(found.items(), key=lambda kv: kv[1])
 
 
+def _extend_tail_options(options, zone, frame_w, frame_h, used=None,
+                         layout=DEFAULT_LAYOUT):
+    """末位选项的字母框丢了、正文却还带着 "E:" 前缀时，按前缀补出槽位。
+
+    全屏只认到 ABCD、竖带也没读出 E 时，E 行会躺在内容列里：就近归属要么
+    把它并到 D 上、要么按行距直接丢掉，AI 于是少一个选项（与 1125 第五轮
+    Q5 丢 C 属同一类问题，只是发生在末尾）。只认“紧跟在末行下方、带下一个
+    字母前缀”的行，宁可漏补也不误吞正文；补满 MAX_OPTION_LETTERS 即停。
+
+    used 传入时，补出来的行会登记进去，后续“内容行就近归属”不再重复拼。
+    """
+    if not options:
+        return options
+    rows = sorted(zone, key=lambda r: r["y"])
+    last_letter = max(options)
+    limit = chr(ord("A") + MAX_OPTION_LETTERS - 1)
+    while last_letter < limit:
+        ys = [info["pos"][1] for info in options.values()]
+        gaps = sorted(b - a for a, b in zip(ys, ys[1:]))
+        gap = (gaps[len(gaps) // 2] if gaps
+               else frame_h * layout.default_row_gap_ratio)
+        need = chr(ord(last_letter) + 1)
+        last_y = options[last_letter]["pos"][1]
+        cands = []
+        for r in rows:
+            if used is not None and id(r) in used:
+                continue
+            m = OPTION_PREFIX_RE.match(r["text"].strip())
+            if not m or m.group(1) != need:
+                continue
+            if not last_y + gap * 0.3 <= r["y"] <= last_y + gap * 2.5:
+                continue
+            body = _clean_option_text(r["text"])
+            if len(body) >= 4 and body in options[last_letter]["text"]:
+                continue      # 这行已经被并进末位选项，不能再造一个槽位
+            cands.append(r)
+        if not cands:
+            break
+        row = min(cands, key=lambda r: abs(r["y"] - (last_y + gap)))
+        options[need] = {"text": _clean_option_text(row["text"]),
+                         "pos": (frame_w / 2, row["y"])}
+        if used is not None:
+            used.add(id(row))
+        last_letter = need
+    return options
+
+
+def _attribute_rows(anchors, rows, row_gap, layout=DEFAULT_LAYOUT):
+    """把正文行归属到选项，返回 {字母: 拼好的文本}。
+
+    anchors: [(字母, y)] 选项行的 y 锚点；
+    rows: 待归属的正文行（调用方已按来源筛过、尚未归属的）。
+    两条路径（竖带槽位、前缀拟合）共用这一份归属规则：真机 2026-11-27
+    的 SQL 题，A 的正文被折成 "...9500,120" 与 "00" 两行，第二次
+    修复只改了槽位路径，实际生效的却是前缀路径——两处各写一遍就会
+    差半拍。按 y 排序后再归属，折行的片段才按阅读顺序拼。
+
+    归属按**区间**算，不看“谁离我最近”：同一天整组回归的第 2 题，C 折成
+    4 行，第 4 行（"gs;"）距 C 的锚点 120px、距下一项 D 的锚点只有 60px，
+    “最近”规则把它塞到了 D 前面（导出成 "D. gs; D:SELECT …"）；第 3 题
+    的 D 也折成 4 行，第 4 行（"department"）超出 0.6 倍行距被直接丢掉。
+    选项是自上而下的块，锚点到下一个锚点之间就是它的地盘；只有最后
+    一项没有下一锚点截断，另用一整倍行距挡住页脚。
+    """
+    texts = {letter: "" for letter, _ in anchors}
+    if not anchors or not rows:
+        return texts
+    ordered = sorted(anchors, key=lambda a: a[1])
+    tolerance = row_gap * 0.25          # 正文行比锚点略高也算本项（同一行）
+    last_letter = ordered[-1][0]
+    for r in sorted(rows, key=lambda row: row["y"]):
+        y = r["y"]
+        picked = None
+        for letter, anchor_y in ordered:
+            if y + tolerance < anchor_y:
+                break
+            picked = (letter, anchor_y)
+        if picked is None:
+            # 比第一个锚点还高：只有贴得够近才收（整行被 OCR 抬高的情形）
+            nearest = min(ordered, key=lambda a: abs(a[1] - y))
+            if abs(nearest[1] - y) > row_gap * layout.row_gap_match_ratio:
+                continue
+            picked = nearest
+        elif picked[0] == last_letter and y - picked[1] > row_gap:
+            continue
+        texts[picked[0]] = _append_text(texts[picked[0]], r["text"])
+    return texts
+
+
 def _options_from_slots(slot_hint, content_rows, band_extra, frame_w, frame_h,
                         layout=DEFAULT_LAYOUT):
     """按竖带槽位组装选项：槽位给字母与点击 y，文本就近归属。
@@ -200,23 +443,49 @@ def _options_from_slots(slot_hint, content_rows, band_extra, frame_w, frame_h,
     gaps = [b - a for a, b in zip(ys, ys[1:])]
     row_gap = (sorted(gaps)[len(gaps) // 2] if gaps
                else frame_h * layout.default_row_gap_ratio)
-    options = {letter: {"text": "", "pos": (frame_w / 2, y)}
-               for letter, y in slot_hint}
     extra_rows = [r for r in band_extra
                   if r.get("_force")
                   or (r["x1"] - r["x0"]) > frame_w * layout.band_wide_ratio]
-    for r in content_rows + extra_rows:
-        nearest = min(slot_hint, key=lambda slot: abs(slot[1] - r["y"]))
-        if abs(nearest[1] - r["y"]) <= row_gap * layout.row_gap_match_ratio:
-            info = options[nearest[0]]
-            info["text"] = (info["text"] + " " + r["text"]).strip()
+    texts = _attribute_rows(slot_hint, content_rows + extra_rows,
+                            row_gap, layout)
+    return {letter: {"text": _clean_option_text(texts.get(letter, "")),
+                     "pos": (frame_w / 2, y)}
+            for letter, y in slot_hint}
+
+
+def _strip_option_tail(question_text, options):
+    """削掉题干末尾重复的选项行。
+
+    真机 q017：A 的字母框没识别，整行 "A:存放用户主目录" 落进题干区，
+    随后被 _fill_orphans 认领回选项——题干与选项就各有一份，导出的题面
+    也会带着这个尾巴。只削带字母前缀的末尾行（如 "A:xxx"），宁可漏削
+    也不误伤正常题干；削完不足原长一半则放弃。
+    """
+    text = question_text or ""
     for info in options.values():
-        info["text"] = _clean_option_text(info["text"])
-    return options
+        body = info["text"].strip()
+        if len(body) < 2:
+            continue
+        m = re.search(r'\s*[A-H]\s*[.。．:：]\s*' + re.escape(body) + r'\s*$',
+                      text)
+        if m and m.start() >= len(text) * 0.5:
+            text = text[:m.start()].rstrip()
+    return text
 
 
 def parse_question_page(ocr_lines, frame_w, frame_h, slot_hint=None,
                         layout=DEFAULT_LAYOUT):
+    """解析答题页（对外入口）：切出题干与选项后清一次题干尾巴。
+
+    参数与返回值同 _parse_question_page_body。
+    """
+    question_text, options = _parse_question_page_body(
+        ocr_lines, frame_w, frame_h, slot_hint, layout)
+    return _strip_option_tail(question_text, options), options
+
+
+def _parse_question_page_body(ocr_lines, frame_w, frame_h, slot_hint=None,
+                              layout=DEFAULT_LAYOUT):
     """解析答题页。
 
     slot_hint: 左侧字母竖带直读出的槽位 [(字母, y), ...]。提供时跳过
@@ -300,8 +569,17 @@ def parse_question_page(ocr_lines, frame_w, frame_h, slot_hint=None,
     if hint_idx < len(rows):
         zone = rows[q_area_end:hint_idx]
     else:
-        zone = [r for r in rows[q_area_end:]
-                if r["y"] < frame_h * layout.option_zone_end_ratio]
+        # 无“查看提示”时只能按屏高截断，防页脚按钮混进选项；但长题会把
+        # 选项整体挤到屏底（真机 q004 是代码填空题，A/B/C 正文落在屏高
+        # 81%~99%），这一刀会把 zone 切成空、三个选项文本全空。竖带槽位
+        # 是“选项确实在这里”的直接证据，有它就以后一个槽位为准放宽。
+        limit = frame_h * layout.option_zone_end_ratio
+        if slot_hint:
+            limit = max(limit, slot_hint[-1][1]
+                        + frame_h * layout.row_tol_ratio)
+        zone = [r for r in rows[q_area_end:] if r["y"] < limit]
+        if not zone and slot_hint:
+            zone = rows[q_area_end:]
     if not zone:
         if slot_hint:
             return question_text, _options_from_slots(slot_hint, [], [],
@@ -337,9 +615,13 @@ def parse_question_page(ocr_lines, frame_w, frame_h, slot_hint=None,
         for p in prefix_rows:
             if p["rest"]:
                 extra.append(dict(p["row"], text=p["rest"], _force=True))
-        return question_text, _options_from_slots(slot_hint, content_rows,
-                                                  extra, frame_w, frame_h,
-                                                  layout)
+        options = _options_from_slots(slot_hint, content_rows, extra,
+                                      frame_w, frame_h, layout)
+        # 竖带也没读出末位字母时，正文里的 "E:" 前缀是最后一根线索
+        _extend_tail_options(options, zone, frame_w, frame_h, layout=layout)
+        return question_text, _fill_orphans(
+            options, rows[q_idx:q_area_end],
+            frame_h * layout.default_row_gap_ratio * layout.slot_search_ratio)
 
     if not prefix_rows:
         # 完全无前缀（如纯判断题）：按顺序兜底分配
@@ -349,7 +631,9 @@ def parse_question_page(ocr_lines, frame_w, frame_h, slot_hint=None,
     #     大间隔），否则取间隔众数（选项纵向等间距） ---
     ys_pairs = sorted((ord(p["letter"]) - ord("A"), p["row"]["y"])
                       for p in prefix_rows)
-    if len(ys_pairs) >= 3:
+    # 两点也要拟合：只认到 A 与 D 两个前缀时（q001 的 B/C 字母框全丢），
+    # 直接拿 y 差当行距会放大三倍，后续槽位位置全错。
+    if len(ys_pairs) >= 2:
         n = len(ys_pairs)
         mx = sum(x for x, _ in ys_pairs) / n
         my = sum(y for _, y in ys_pairs) / n
@@ -371,8 +655,8 @@ def parse_question_page(ocr_lines, frame_w, frame_h, slot_hint=None,
     origins = [p["row"]["y"] - (ord(p["letter"]) - ord("A")) * row_gap
                for p in prefix_rows]
     y_origin = sum(origins) / len(origins)
-    n_slots = min(8, max(ord(p["letter"]) - ord("A") + 1
-                         for p in prefix_rows))
+    n_slots = min(MAX_OPTION_LETTERS,
+                  max(ord(p["letter"]) - ord("A") + 1 for p in prefix_rows))
 
     letter_rows = []   # [letter, y, 初始文本]
     used = set()
@@ -397,9 +681,14 @@ def parse_question_page(ocr_lines, frame_w, frame_h, slot_hint=None,
                                       > frame_w * layout.band_wide_ratio
                                       else 1, abs(r["y"] - ey)))
             r = cands[0]
-            # 窄框（水印）仅借用其 y 定位，文本不带入
-            wide = (r["x1"] - r["x0"]) > frame_w * layout.band_wide_ratio
-            letter_rows.append([letter, r["y"], r["text"] if wide else ""])
+            # 竖带内的窄框（字母残影/点）仅借用其 y 定位，文本不带入；但正文
+            # 列里的窄框是真短选项——真机 1125 第五轮 q005 的 C 字母框全丢，
+            # 正文 "退休返聘人员" 只有 295px，比 0.3 × 屏宽（324px）少 29px
+            # 就被当成水印丢了，选项文本成了（未识别到文本）
+            wide = ((r["x1"] - r["x0"]) > frame_w * layout.band_wide_ratio
+                    or r["x0"] > band_right)
+            keep_text = wide or OPTION_PREFIX_RE.match(r["text"].strip())
+            letter_rows.append([letter, r["y"], r["text"] if keep_text else ""])
             used.add(id(r))
         else:
             letter_rows.append([letter, ey, ""])
@@ -408,14 +697,25 @@ def parse_question_page(ocr_lines, frame_w, frame_h, slot_hint=None,
     options = {lr[0]: {"text": lr[2], "pos": (frame_w / 2, lr[1])}
                for lr in letter_rows}
 
+    # 末位选项字母框丢失（E 只以 "E:xxx" 落在内容列）：先按前缀补槽位，
+    # 免得下面把它并到 D 的正文里
+    _extend_tail_options(options, [r for r in content_rows + band_extra
+                                   if id(r) not in used],
+                         frame_w, frame_h, used, layout)
+
     # --- 内容行就近归属（选项内容折行/拆框都归到最近的选项行） ---
-    for r in content_rows:
-        if id(r) in used:
-            continue
-        nearest = min(letter_rows, key=lambda lr: abs(lr[1] - r["y"]))
-        if abs(nearest[1] - r["y"]) <= row_gap * layout.row_gap_match_ratio:
-            info = options[nearest[0]]
-            info["text"] = (info["text"] + " " + r["text"]).strip()
+    # 锚点用 options 里的 pos：_extend_tail_options 刚补进来的末位选项
+    # 只在 options 里，letter_rows 还没有它。
+    texts = _attribute_rows(
+        sorted((letter, info["pos"][1]) for letter, info in options.items()),
+        [r for r in content_rows if id(r) not in used],
+        row_gap, layout)
+    for letter, info in options.items():
+        info["text"] = _append_text(info["text"], texts.get(letter, ""))
+
+    # 字母框丢失、整行被划进题干（真机 q003 的 A）：按槽位认领回来
+    _fill_orphans(options, rows[q_idx:q_area_end],
+                  row_gap * layout.slot_search_ratio)
 
     for info in options.values():
         info["text"] = _clean_option_text(info["text"])

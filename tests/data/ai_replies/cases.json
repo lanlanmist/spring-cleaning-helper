@@ -1,0 +1,197 @@
+{
+  "note": "S6a 提取规则语料。source 标 '构造' 的是按各站网页常见回复格式写的；S6b 真机跑完后由 tools/ 把 logs/ai_replies/*.txt 导出成同结构追加到这里。expect 为 null 表示'必须判不出答案'——不猜是硬约束。",
+  "cases": [
+    {
+      "id": "deepseek_explicit",
+      "source": "构造（DeepSeek 网页常见格式）",
+      "options": {"A": "封装", "B": "继承", "C": "多态", "D": "重载"},
+      "reply": "这是一道面向对象基础题。\n\n正确答案：B\n\n解析：继承（Inheritance）允许子类复用父类的属性和方法，是代码复用的主要手段。",
+      "expect": "B"
+    },
+    {
+      "id": "kimi_colon",
+      "source": "构造（Kimi 网页常见格式）",
+      "options": {"A": "编译期", "B": "运行期", "C": "加载期", "D": "链接期"},
+      "reply": "答案: C",
+      "expect": "C"
+    },
+    {
+      "id": "deepseek_selected",
+      "source": "构造",
+      "options": {"A": "顺序存储", "B": "链式存储", "C": "索引存储", "D": "散列存储"},
+      "reply": "综合题干中'随机访问'与'插入删除代价'两个条件来看，故选 A。",
+      "expect": "A"
+    },
+    {
+      "id": "final_answer_wei",
+      "source": "构造",
+      "options": {"A": "TCP", "B": "UDP", "C": "ICMP", "D": "ARP"},
+      "reply": "根据题干描述，该协议保证可靠传输，最终答案为 D",
+      "expect": "D"
+    },
+    {
+      "id": "bare_letter",
+      "source": "构造（部分站点只回一个字母）",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "B",
+      "expect": "B"
+    },
+    {
+      "id": "bold_letter",
+      "source": "构造",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "**C**",
+      "expect": "C"
+    },
+    {
+      "id": "heading_answer",
+      "source": "构造",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "### 答案：A",
+      "expect": "A"
+    },
+    {
+      "id": "multi_commas",
+      "source": "构造",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "答案：A,C",
+      "multi": true,
+      "expect": "AC"
+    },
+    {
+      "id": "multi_dun",
+      "source": "构造",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "答案：A、B、D",
+      "multi": true,
+      "expect": "ABD"
+    },
+    {
+      "id": "multi_single_hit",
+      "source": "构造（多选模式下 AI 只给了一个）",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "答案：C",
+      "multi": true,
+      "expect": "C"
+    },
+    {
+      "id": "inline_mention",
+      "source": "构造",
+      "options": {"A": "封装", "B": "继承", "C": "多态", "D": "重载"},
+      "reply": "从概念上看，选项 B 是继承，符合题意。",
+      "expect": "B"
+    },
+    {
+      "id": "analysis_then_answer",
+      "source": "构造",
+      "options": {"A": "栈", "B": "队列", "C": "堆", "D": "树"},
+      "reply": "这道题考查线性结构的基本特征。\n\n先进先出的结构是队列，后进先出的是栈，二者常被混淆。\n\n正确答案是：B",
+      "expect": "B"
+    },
+    {
+      "id": "multi_turn_last_wins",
+      "source": "构造（AI 自己更正过）",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "我先给的是 B。\n\n重新核对题干后，正确答案是：D",
+      "expect": "D"
+    },
+    {
+      "id": "code_block_decoy",
+      "source": "构造（解析里贴了代码）",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "先看这段代码：\n\n```python\nA = B + 1\nprint(A)\n```\n\n所以答案是 D。",
+      "expect": "D"
+    },
+    {
+      "id": "punctuation_line",
+      "source": "构造",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "B。",
+      "expect": "B"
+    },
+    {
+      "id": "fullwidth_letter",
+      "source": "构造（输入法全角）",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "答案：Ｂ",
+      "expect": "B"
+    },
+    {
+      "id": "judge_positive",
+      "source": "构造（判断题）",
+      "options": {"A": "正确", "B": "错误"},
+      "reply": "这个说法是正确的。",
+      "expect": "A"
+    },
+    {
+      "id": "judge_negative",
+      "source": "构造（判断题）",
+      "options": {"A": "正确", "B": "错误"},
+      "reply": "该说法错误，正确的描述应当是子类可以扩展父类。",
+      "expect": "B"
+    },
+    {
+      "id": "judge_not_correct",
+      "source": "构造（判断题）",
+      "options": {"A": "正确", "B": "错误"},
+      "reply": "这个说法不正确。",
+      "expect": "B"
+    },
+    {
+      "id": "judge_letter_fallback",
+      "source": "构造（判断题只回字母）",
+      "options": {"A": "正确", "B": "错误"},
+      "reply": "答案：B",
+      "expect": "B"
+    },
+    {
+      "id": "judge_yes_no",
+      "source": "构造（判断题选项为是/否）",
+      "options": {"A": "是", "B": "否"},
+      "reply": "是的，符合定义。",
+      "expect": "A"
+    },
+    {
+      "id": "english_only",
+      "source": "构造（纯英文干扰）",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "The final answer is related to Git workflow, not to this question.",
+      "expect": null
+    },
+    {
+      "id": "option_echo",
+      "source": "构造（只复述选项，没有结论）",
+      "options": {"A": "封装", "B": "继承", "C": "多态", "D": "重载"},
+      "reply": "选项 A. 封装、B. 继承、C. 多态 都属于面向对象的特征。",
+      "expect": null
+    },
+    {
+      "id": "out_of_range",
+      "source": "构造（回了本题没有的字母）",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "答案：E",
+      "expect": null
+    },
+    {
+      "id": "no_conclusion",
+      "source": "构造（AI 承认答不出）",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "这道题需要结合上下文理解，暂无法给出确定答案。",
+      "expect": null
+    },
+    {
+      "id": "guessing",
+      "source": "构造（AI 在猜）",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "我猜是 B，但不确定。",
+      "expect": null
+    },
+    {
+      "id": "empty_reply",
+      "source": "构造（页面还没出字）",
+      "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+      "reply": "",
+      "expect": null
+    }
+  ]
+}

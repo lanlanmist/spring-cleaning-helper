@@ -1,0 +1,54 @@
+{
+    "app_version": "大扫除小助手 V4.0",
+    "prompt": "请给出答案。单选给出一个大写字母选项；多选选项间用逗号隔开：",
+    "essay_prompt": "这是简答题，请直接用不超过50个字作答：只输出答案本身，不要解释、不要分点、不要写“答：”。\n题目：",
+    "delay_ai_wait_ms": 15000,
+    "delay_click_response_ms": 2000,
+    "delay_step_ms": 300,
+    "delay_scroll_settle_ms": 2000,
+    "delay_auto": true,
+    "question_limit": 10,
+    "question_limit_enabled": false,
+    "reconnect_timeout_min": 10,
+    "save_session_records": true,
+    "save_result_screens": true,
+    "save_question_screens": true,
+    "auto_scroll_bottom": true,
+    "ai_site": "doubao",
+    "ai_mode": "browser",
+    "browser_hidden_during_run": true,
+    "supermode": {
+        "enabled": true,
+        "package": "com.jnbank.jnsg",
+        "steps": [
+            {
+                "find": "学习强行"
+            },
+            {
+                "find": "信息技术部"
+            },
+            {
+                "find": "我的任务"
+            }
+        ],
+        "data_source": "cdp",
+        "expand_depth": 2,
+        "max_refresh": 3,
+        "subjects": "[重点业务][科技法规][研发陪练](LINUX|JAVA|SQL)",
+        "essay_subjects": "[风险传导]"
+    },
+    "ui_theme": "light",
+    "window_topmost": false,
+    "preview_visible": false,
+    "ocr_engine": "rapid",
+    "ocr_engine_options": {
+        "use_cls": false,
+        "upscale": 1
+    },
+    "scrcpy_options": [
+        "stay_awake",
+        "screen_off",
+        "high_fps",
+        "high_bitrate"
+    ]
+}
